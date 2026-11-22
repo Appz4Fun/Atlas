@@ -268,6 +268,7 @@ fn a_zip_of_many() -> Vec<u8> {
     zip_of(&files)
 }
 
+#[cfg(feature = "zip")]
 #[test]
 fn a_zip_directory_longer_than_its_last_article_is_read_from_the_articles_it_spans() {
     const PIECE: usize = 64 << 10;

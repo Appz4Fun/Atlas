@@ -5,6 +5,7 @@ use crate::archive::testkit::{
     r4_block, r4_file, r4_file_fields, r4_main, r5_block, r5_end, r5_file, r5_main, rar4, rar5, sz_wrap, vint,
 };
 
+#[cfg(feature = "zip")]
 #[test]
 fn aes_previews_remain_unauthenticated_even_when_all_plaintext_is_available() {
     let (file, plain) = crate::archive::testkit::authenticated_aes_nzb();

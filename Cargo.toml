@@ -57,8 +57,9 @@ memmap2 = "0.9"
 libc = "0.2"
 crc32fast = "1"
 nntmux-yenc = { git = "https://github.com/xbmc4lyfe/newznab-tmux", rev = "8dade08ca0372e046af2bd9d3040e23a47379bd4" }
-zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
-zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
+# ZIP listing and decryption, and RAR/AES decryption (zipfast's crypto). Optional behind the `zip` feature.
+zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013", optional = true }
+zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013", optional = true }
 # PAR2 parsing and GF(2) CRC algebra; atlas::parity wraps it. Only the parsing/algebra side is used, so
 # "parallel" (rayon) and "mmap" (memmap2) stay off until Atlas calls repair.
 par-rs = { git = "https://github.com/xbmc4lyfe/par-rs", rev = "4e91c872882a2e39bb95a96b7dcfc14a6c8959fc", default-features = false }
@@ -84,8 +85,11 @@ keyring = { version = "3.6", features = ["async-secret-service", "async-io", "cr
 
 [features]
 # AC-3 and E-AC-3 audio prints through the external `filmcraft-ac3` crate; `just build-no-ac3` leaves it out
-default = ["ac3"]
+default = ["ac3", "zip"]
 ac3 = ["dep:filmcraft-ac3"]
+# ZIP archives (listing, password tests, decryption) and the AES that RAR and ZIP decryption need. Without it, ZIP
+# archives are not listed and encrypted RAR or ZIP content is not decrypted.
+zip = ["dep:zipfast", "dep:zipview"]
 
 [profile.release]
 lto = "thin"

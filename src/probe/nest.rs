@@ -560,6 +560,9 @@ fn decrypt_entry(
                 Err("no decoder for this yet")
             }
         }
+        #[cfg(not(feature = "zip"))]
+        "ZIP" => return Err("ZIP decryption needs the zip feature"),
+        #[cfg(feature = "zip")]
         "ZIP" => {
             let (dec, actual_method, unauthenticated) = if let Some((strength, actual)) = head.zip_aes {
                 let full_payload = head.packed == Some(packed_slice.len() as u64);

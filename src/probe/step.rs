@@ -590,6 +590,7 @@ impl Step for ProbeStep {
                                 archive::Format::Rar4 | archive::Format::Rar5 => {
                                     archive::rar::list(&front).password_check
                                 }
+                                #[cfg(feature = "zip")]
                                 archive::Format::Zip => archive::zip::list_head(&front).password_check,
                                 _ => None,
                             };
