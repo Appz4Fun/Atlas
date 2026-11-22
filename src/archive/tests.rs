@@ -4,6 +4,7 @@ use crate::archive::names::*;
 use crate::archive::select::*;
 use crate::store::FileInfo;
 
+#[cfg(feature = "zip")]
 mod password_budget_tests {
     use super::*;
     use crate::release_info::{PasswordBudgetExhausted, PasswordCandidateBudget, find_verified_password_with_budget};
@@ -434,6 +435,7 @@ mod rar_tests {
     }
 }
 
+#[cfg(feature = "zip")]
 mod zip_tests {
     use super::*;
     use crate::archive::zip;
@@ -908,6 +910,7 @@ mod select_tests {
         assert_eq!(heads[0].tail.filename, "x.03");
     }
 
+    #[cfg(feature = "zip")]
     #[test]
     fn rar5_header_and_stream_decryption_with_password() {
         let hpsw = std::fs::read("tests/fixtures/rar5/rar5-hpsw.rar").unwrap();
@@ -975,6 +978,7 @@ mod select_tests {
         );
     }
 
+    #[cfg(feature = "zip")]
     #[test]
     fn nzb_meta_password_and_rar4_and_zip_decryption() {
         let nzb_xml = br#"<?xml version="1.0" encoding="utf-8"?>
@@ -1246,6 +1250,7 @@ fn rar5_hp_keeps_its_salt_and_check_as_the_twin() {
 }
 
 /// A stored ZIP entry with a DOS time and the given extras, local header first, its directory entry second.
+#[cfg(feature = "zip")]
 fn zip_with(name: &[u8], data: &[u8], time: u16, date: u16, extra: &[u8], made_by: u16) -> (Vec<u8>, Vec<u8>) {
     let crc = crc32(data);
     let local = [
@@ -1282,6 +1287,7 @@ fn zip_with(name: &[u8], data: &[u8], time: u16, date: u16, extra: &[u8], made_b
     (local, central)
 }
 
+#[cfg(feature = "zip")]
 #[test]
 fn zip_gives_the_packers_zone_owner_and_host() {
     // 14:30:20 local, 13:30:20 UTC: the packer was an hour east
@@ -1311,6 +1317,7 @@ fn zip_gives_the_packers_zone_owner_and_host() {
     assert_eq!((head.files[0].host_os, head.zone), (None, Some(3600)));
 }
 
+#[cfg(feature = "zip")]
 #[test]
 fn a_zip_without_a_utc_time_keeps_only_its_local_time_for_the_guess() {
     let (time, date) = ((14 << 11 | 30 << 5 | 10) as u16, ((2024 - 1980) << 9 | 3 << 5 | 10) as u16);
@@ -1408,6 +1415,7 @@ fn collapsed_volumes_keep_no_parts_crc() {
     assert_eq!(rows[1].crc32, Some(3));
 }
 
+#[cfg(feature = "zip")]
 #[test]
 fn garbage_after_a_marker_reads_without_a_panic() {
     for seed in 0u32..200 {

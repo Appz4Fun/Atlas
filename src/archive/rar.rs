@@ -887,6 +887,7 @@ pub(crate) fn rar5_record_params(area: &[u8]) -> Option<Rar5CryptParams> {
 }
 
 /// Derives RAR5's 32-byte AES-256 key, verifying `check` in the same PBKDF2 pass when present.
+#[cfg(feature = "zip")]
 pub(crate) fn derive_rar5_key(
     password: &str,
     kdf: u8,
@@ -900,6 +901,18 @@ pub(crate) fn derive_rar5_key(
     zipfast::crypto::derive_rar5_key(password, kdf, salt, chk)
 }
 
+/// Without the `zip` feature no RAR5 key can be derived, so an encrypted header or entry is not read.
+#[cfg(not(feature = "zip"))]
+pub(crate) fn derive_rar5_key(
+    _password: &str,
+    _kdf: u8,
+    _salt: &[u8; 16],
+    _check: Option<PasswordCheck>,
+) -> Option<[u8; 32]> {
+    None
+}
+
+#[cfg(feature = "zip")]
 fn sha256_first4(data: &[u8]) -> [u8; 4] {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(data);
@@ -912,6 +925,7 @@ fn sha256_first4(data: &[u8]) -> [u8; 4] {
 
 /// Decrypts one RAR5 `-hp` encrypted block header at `pos` (where the 16-byte IV sits).
 /// Returns `Ok(Some((16 + enc_hdr_len, inner_header_bytes)))`, `Ok(None)` on truncation, or `Err(())` on CRC/format failure.
+#[cfg(feature = "zip")]
 pub(crate) fn decrypt_rar5_header(data: &[u8], pos: usize, key: &[u8; 32]) -> Result<Option<(usize, Vec<u8>)>, ()> {
     let Some(first_end) = pos.checked_add(32) else { return Ok(None) };
     let (Some(iv_slice), Some(first_ct)) = (data.get(pos..pos + 16), data.get(pos + 16..first_end)) else {
@@ -958,18 +972,40 @@ pub(crate) fn decrypt_rar5_header(data: &[u8], pos: usize, key: &[u8; 32]) -> Re
     Ok(Some((total_hdr, inner.to_vec())))
 }
 
+/// Without the `zip` feature there is no AES to read a RAR5 header with, so it is treated as unreadable.
+#[cfg(not(feature = "zip"))]
+pub(crate) fn decrypt_rar5_header(_data: &[u8], _pos: usize, _key: &[u8; 32]) -> Result<Option<(usize, Vec<u8>)>, ()> {
+    Err(())
+}
+
 /// RAR3 / RAR4 key and IV derivation (`SetKey30`: 262,144 SHA-1 rounds over UTF-16LE password + 8-byte salt).
+#[cfg(feature = "zip")]
 pub(crate) fn derive_rar4_key_iv(password: &str, salt: &[u8; 8]) -> ([u8; 16], [u8; 16]) {
     zipfast::crypto::derive_rar4_key_iv(password, salt)
 }
 
+/// A RAR4 key and IV, when this build can derive them.
+#[cfg(feature = "zip")]
+fn rar4_key_iv(password: &str, salt: &[u8; 8]) -> Option<([u8; 16], [u8; 16])> {
+    Some(derive_rar4_key_iv(password, salt))
+}
+
+/// Without the `zip` feature no RAR4 key can be derived.
+#[cfg(not(feature = "zip"))]
+fn rar4_key_iv(_password: &str, _salt: &[u8; 8]) -> Option<([u8; 16], [u8; 16])> {
+    None
+}
+
 const MAX_RAR4_KDF_DERIVATIONS: usize = 8;
+// Without the zip feature no RAR4 header is decrypted, so this budget is never spent.
+#[cfg_attr(not(feature = "zip"), allow(dead_code))]
 const MAX_RAR4_ENCRYPTED_HEADERS: usize = 4_096;
 
 /// Bounded salt-to-(key, iv) cache and per-archive header/KDF budget for RAR4 `-hp` headers and entries.
 #[derive(Default)]
 pub(crate) struct Rar4KeyCache {
     entries: Vec<([u8; 8], [u8; 16], [u8; 16])>,
+    #[cfg_attr(not(feature = "zip"), allow(dead_code))]
     headers: usize,
 }
 
@@ -981,7 +1017,7 @@ impl Rar4KeyCache {
         if self.entries.len() >= MAX_RAR4_KDF_DERIVATIONS {
             return None;
         }
-        let (k, i) = derive_rar4_key_iv(password, salt);
+        let (k, i) = rar4_key_iv(password, salt)?;
         self.entries.push((*salt, k, i));
         Some((k, i))
     }
@@ -989,6 +1025,7 @@ impl Rar4KeyCache {
 
 /// Decrypts one RAR4 `-hp` encrypted block header at `pos` (where the 8-byte salt sits).
 /// The returned byte count includes the salt and padded header, relative to `pos`.
+#[cfg(feature = "zip")]
 pub(crate) fn decrypt_rar4_header(
     data: &[u8],
     pos: usize,
@@ -1005,7 +1042,18 @@ pub(crate) fn decrypt_rar4_header(
     Some((end.checked_sub(pos)?, header, salt))
 }
 
-#[cfg(test)]
+/// Without the `zip` feature no RAR4 header is decrypted.
+#[cfg(not(feature = "zip"))]
+pub(crate) fn decrypt_rar4_header(
+    _data: &[u8],
+    _pos: usize,
+    _password: &str,
+    _cache: &mut Rar4KeyCache,
+) -> Option<(usize, Vec<u8>, [u8; 8])> {
+    None
+}
+
+#[cfg(all(test, feature = "zip"))]
 mod zipfast_header_tests {
     use super::*;
 

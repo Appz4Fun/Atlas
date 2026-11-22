@@ -14,12 +14,15 @@ use crate::postprocess::step::{
 use crate::catalog_facts::{FileInfo, SegmentPick, SegmentRef};
 
 use super::names::{best_name, collapse_volumes, looks_random, stem};
+#[cfg(feature = "zip")]
 use super::ranged::Posted;
 use super::select::{self, Head, Kind};
 use super::store::{self as archive_store, SOURCE_7Z, SOURCE_NZB, SOURCE_PAR2, SOURCE_RAR, SOURCE_ZIP};
+#[cfg(feature = "zip")]
+use super::zip;
 use super::{
     ARTICLE_CAP, Format, InnerFile, Listing, NAME_SOURCE_INNER, NAME_SOURCE_PAR2, PROBE_PREFIX, RERUN_ON_INNER_FILES,
-    follow, identify, nzb, rar, sevenz, zip,
+    follow, identify, nzb, rar, sevenz,
 };
 
 /// a release named as an image keeps its file's name, soo these steps leave it be
@@ -197,7 +200,7 @@ fn nzb_stored_in(listing: &Listing, body: &[u8], password: Option<&str>) -> Opti
     (!inside.files.is_empty()).then_some((inside, pw))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "zip"))]
 mod winzip_authentication_tests {
     use super::*;
 
@@ -296,6 +299,7 @@ fn followed(
 /// take: the biggest file named as an NZB, the first of equals. None: the release isn't that, or anything stood in
 /// the way, and `deep_nzb` reads it whole as before. What's fetched and decoded comes out of `left`; every article
 /// fetched goes into `kept`, by its message-id, for that whole read not to fetch it again.
+#[cfg(feature = "zip")]
 fn zip_nzb(
     ctx: &mut StepCtx<'_>,
     files: &[FileInfo],
@@ -350,6 +354,7 @@ fn zip_nzb(
 /// One article of the release's own file by its part number, decoded, counted as reading it whole counts a trusted
 /// article: one request and its bytes. None: not indexed, not there, or past what `left` allows. What came is kept
 /// in `kept` whatever becomes of it, even a piece of another size.
+#[cfg(feature = "zip")]
 fn trusted_part(
     ctx: &mut StepCtx<'_>,
     file: &FileInfo,
@@ -1135,6 +1140,7 @@ fn budgeted(
 /// in a ZIP posted as one file, is read from the articles it spans, as zipview's `ZipIndex` asks for them. Also gives
 /// the file as read so far, for an entry to be read from by range, when its articles are of one size. Every article
 /// fetched goes into `kept`, by its message-id, for a whole read after not to fetch it again.
+#[cfg(feature = "zip")]
 fn zip_list(
     ctx: &mut StepCtx<'_>,
     head: &Head<'_>,
@@ -1182,6 +1188,7 @@ fn zip_list(
 
 /// One article of a file by its part number, decoded, within the budget, and kept in `kept`. None: it isn't indexed
 /// or didn't come.
+#[cfg(feature = "zip")]
 fn part_of(
     ctx: &mut StepCtx<'_>,
     file: &FileInfo,
@@ -1462,6 +1469,7 @@ impl Step for ListStep {
                     }
                     return with_nzb(ctx, outcome, inside, wrapper_encrypted, has_inner_nzb, pw_available, &limits);
                 }
+                #[cfg(feature = "zip")]
                 Format::Zip => {
                     // the articles read past the first, for a whole read not to fetch them again
                     let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1567,6 +1575,9 @@ impl Step for ListStep {
                 // images: stop, with at most a prefix read
                 Format::Image => return Ok(Outcome::default()),
                 // as a planned head it's an archive's name on something else: what a posted NZB lists is below
+                // without the zip feature a ZIP is no archive this build can list
+                #[cfg(not(feature = "zip"))]
+                Format::Zip => continue,
                 Format::Nzb | Format::Media | Format::Unknown => continue,
             }
         }

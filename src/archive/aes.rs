@@ -1,9 +1,12 @@
 //! AES-128, AES-192, and AES-256 (FIPS 197) for RAR4/RAR5 CBC and WinZip CTR decryption,
-//! backed by `zipfast::crypto` and `zipview`.
+//! backed by `zipfast::crypto` and `zipview` when the `zip` feature is on. Without it, every decryption here returns
+//! None, as it does for a wrong key.
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+#[cfg(feature = "zip")]
 pub struct Aes(zipfast::crypto::AesKey);
 
+#[cfg(feature = "zip")]
 impl Aes {
     pub fn new(key: &[u8]) -> Option<Self> {
         zipfast::crypto::AesKey::new(key).map(Self)
@@ -24,16 +27,30 @@ impl Aes {
 }
 
 /// AES-CBC decryption over all complete 16-byte blocks in `data`.
+#[cfg(feature = "zip")]
 pub fn decrypt_cbc(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
     zipfast::crypto::decrypt_cbc(key, iv, data)
 }
 
+/// AES-CBC decryption, unavailable without the `zip` feature.
+#[cfg(not(feature = "zip"))]
+pub fn decrypt_cbc(_key: &[u8], _iv: &[u8; 16], _data: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
 /// WinZip AES-CTR decryption (counter starts at 1 in little-endian byte order).
+#[cfg(feature = "zip")]
 pub fn decrypt_winzip_ctr(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     zipview::decrypt_winzip_ctr(key, data)
 }
 
-#[cfg(test)]
+/// WinZip AES-CTR decryption, unavailable without the `zip` feature.
+#[cfg(not(feature = "zip"))]
+pub fn decrypt_winzip_ctr(_key: &[u8], _data: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(all(test, feature = "zip"))]
 mod tests {
     use super::*;
 

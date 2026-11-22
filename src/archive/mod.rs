@@ -8,6 +8,7 @@ pub mod follow;
 pub mod link;
 pub mod names;
 pub mod nzb;
+#[cfg(feature = "zip")]
 pub mod ranged;
 pub mod rar;
 pub mod rev;
@@ -17,6 +18,7 @@ pub mod steps;
 pub mod store;
 #[doc(hidden)]
 pub mod testkit;
+#[cfg(feature = "zip")]
 pub mod zip;
 
 #[cfg(test)]
@@ -199,6 +201,7 @@ pub struct FileFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordTest {
     Rar5(rar::PasswordCheck),
+    #[cfg(feature = "zip")]
     Zip(zip::PasswordCheck),
 }
 
@@ -209,6 +212,7 @@ impl PasswordTest {
     pub fn to_bytes(self) -> Vec<u8> {
         match self {
             PasswordTest::Rar5(check) => check.to_bytes(),
+            #[cfg(feature = "zip")]
             PasswordTest::Zip(check) => {
                 let mut out = vec![Self::ZIP_TAG];
                 out.extend(check.to_bytes());
@@ -219,7 +223,10 @@ impl PasswordTest {
 
     pub fn from_bytes(b: &[u8]) -> Option<PasswordTest> {
         if b.first() == Some(&Self::ZIP_TAG) {
-            zip::PasswordCheck::from_bytes(b.get(1..)?).map(PasswordTest::Zip)
+            #[cfg(feature = "zip")]
+            return zip::PasswordCheck::from_bytes(b.get(1..)?).map(PasswordTest::Zip);
+            #[cfg(not(feature = "zip"))]
+            return None;
         } else {
             rar::PasswordCheck::from_bytes(b).map(PasswordTest::Rar5)
         }
@@ -229,6 +236,7 @@ impl PasswordTest {
     pub fn accepts(&self, password: &str) -> Option<bool> {
         match self {
             PasswordTest::Rar5(check) => check.accepts(password),
+            #[cfg(feature = "zip")]
             PasswordTest::Zip(check) => Some(check.accepts(password)),
         }
     }
@@ -237,19 +245,25 @@ impl PasswordTest {
     pub(crate) fn can_verify(&self) -> bool {
         match self {
             Self::Rar5(check) => check.kdf <= rar::MAX_KDF,
+            #[cfg(feature = "zip")]
             Self::Zip(_) => true,
         }
     }
 
     /// Whether a yes settles it. ZipCrypto's check is one byte, soo one wrong password in 256 passes.
     pub fn certain(&self) -> bool {
-        !matches!(self, PasswordTest::Zip(zip::PasswordCheck::Crypto { .. }))
+        match self {
+            #[cfg(feature = "zip")]
+            PasswordTest::Zip(zip::PasswordCheck::Crypto { .. }) => false,
+            _ => true,
+        }
     }
 
     /// Fast verification of candidate password.
     pub fn verify(&self, candidate: &str) -> bool {
         match self {
             PasswordTest::Rar5(check) => check.verify(candidate),
+            #[cfg(feature = "zip")]
             PasswordTest::Zip(check) => check.accepts(candidate),
         }
     }
@@ -258,6 +272,7 @@ impl PasswordTest {
     pub async fn verify_async(&self, candidate: &str) -> bool {
         match self {
             PasswordTest::Rar5(check) => check.verify_async(candidate).await,
+            #[cfg(feature = "zip")]
             PasswordTest::Zip(check) => {
                 let check = *check;
                 let cand = candidate.to_string();

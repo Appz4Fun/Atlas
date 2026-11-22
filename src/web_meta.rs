@@ -2118,9 +2118,11 @@ fn password_check(check: &crate::archive::PasswordTest) -> String {
     use crate::archive::PasswordTest;
     match check {
         PasswordTest::Rar5(c) => format!("RAR5 kdf 2^{}, salt {}, check {}", c.kdf, hex(&c.salt), hex(&c.check)),
+        #[cfg(feature = "zip")]
         PasswordTest::Zip(crate::archive::zip::PasswordCheck::Crypto { check, .. }) => {
             format!("ZipCrypto check byte {check:02x}")
         }
+        #[cfg(feature = "zip")]
         PasswordTest::Zip(crate::archive::zip::PasswordCheck::Aes { strength, salt, verifier }) => {
             let bits = match strength {
                 1 => 128,
@@ -2667,7 +2669,9 @@ mod tests {
             write_parts_from_facts(&mut Broken, &PartsFacts { files: 0, complete: true, rows: Vec::new() }).is_err()
         );
     }
-    use crate::archive::{PasswordTest, rar, zip};
+    #[cfg(feature = "zip")]
+    use crate::archive::zip;
+    use crate::archive::{PasswordTest, rar};
     use crate::probe::ProbeInfo;
     use crate::probe::archive::ArchiveHead;
     use crate::probe::media::{AudioTrack, MediaInfo, SubtitleTrack, VideoTrack};
@@ -3641,20 +3645,29 @@ mod tests {
 
         let rar5 = PasswordTest::Rar5(rar::PasswordCheck { kdf: 15, salt: [0xab; 16], check: [1; 8] });
         assert_eq!(password_check(&rar5), format!("RAR5 kdf 2^15, salt {}, check 0101010101010101", "ab".repeat(16)));
+        #[cfg(feature = "zip")]
         let crypto = PasswordTest::Zip(zip::PasswordCheck::Crypto { header: [0; 12], check: 0x7f });
+        #[cfg(feature = "zip")]
         assert_eq!(password_check(&crypto), "ZipCrypto check byte 7f");
+        #[cfg(feature = "zip")]
         let aes = PasswordTest::Zip(zip::PasswordCheck::Aes { strength: 1, salt: [0x11; 16], verifier: [0x22, 0x33] });
+        #[cfg(feature = "zip")]
         assert_eq!(password_check(&aes), format!("ZIP AES-128, salt {}, verifier 2233", "11".repeat(8)));
+        #[cfg(feature = "zip")]
         let aes256 =
             PasswordTest::Zip(zip::PasswordCheck::Aes { strength: 3, salt: [0x11; 16], verifier: [0x22, 0x33] });
+        #[cfg(feature = "zip")]
         assert!(password_check(&aes256).starts_with(&format!("ZIP AES-256, salt {}", "11".repeat(16))));
-        let mut f = Fixture::new();
-        f.inner.password_check = Some(crypto);
-        let html = keys_panel(&f.inputs(), &looked(volumes(2)), false).html;
-        assert!(
-            html.contains(&format!("<dt>Password check</dt><dd>{}</dd>", key_code("ZipCrypto check byte 7f"))),
-            "{html}"
-        );
+        #[cfg(feature = "zip")]
+        {
+            let mut f = Fixture::new();
+            f.inner.password_check = Some(crypto);
+            let html = keys_panel(&f.inputs(), &looked(volumes(2)), false).html;
+            assert!(
+                html.contains(&format!("<dt>Password check</dt><dd>{}</dd>", key_code("ZipCrypto check byte 7f"))),
+                "{html}"
+            );
+        }
 
         let subject = format!("[01/52] - \"{VOLUME1}\" yEnc (1/50)");
         let mut f = Fixture::new();

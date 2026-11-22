@@ -479,13 +479,21 @@ fn zip_entry(data: &[u8]) -> ArchiveHead {
     let extra = data.get(30 + name_len..30 + name_len + extra_len).unwrap_or_default();
     if let (Some(packed), Some(unpacked), false) = (le32(data, 18), le32(data, 22), later) {
         // past 4 GiB these are markers, and the extra field has the sizes. Without it they stay unknown.
+        #[cfg(feature = "zip")]
         let (long_unpacked, long_packed) = crate::archive::zip::zip64_sizes(extra, unpacked, packed);
+        // without the zip feature the extra is not read, so the markers stay the sizes
+        #[cfg(not(feature = "zip"))]
+        let (long_unpacked, long_packed) = (u64::from(unpacked), u64::from(packed));
         head.unpacked = Some(long_unpacked).filter(|size| *size != u64::from(u32::MAX));
         head.packed = Some(long_packed).filter(|size| *size != u64::from(u32::MAX));
     }
     if head.encrypted {
         if method == 99 {
-            head.zip_aes = crate::archive::zip::aes_extra(extra);
+            // without the zip feature the AES extra is not read, and the entry is not decrypted
+            #[cfg(feature = "zip")]
+            {
+                head.zip_aes = crate::archive::zip::aes_extra(extra);
+            }
         } else {
             head.zip_crypto_check = if later { data.get(11).copied() } else { data.get(17).copied() };
         }
@@ -637,6 +645,7 @@ mod tests {
         assert_eq!((head.unpacked, head.packed, head.crc32), (None, None, None));
     }
 
+    #[cfg(feature = "zip")]
     #[test]
     fn a_zip64_file_reads_its_sizes_from_the_extra_field() {
         let mut data = ZIP.to_vec();
