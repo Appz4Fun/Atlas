@@ -12,48 +12,22 @@ Every full HTML page served by the Web UI (`src/web.rs` via `page()`) **must** i
 
 Keep equivalent attribution, build/version info, and a prominent Patreon support callout (`https://www.patreon.com/cw/xbmc4lyfe`) in `README.md`.
 
-## Safe Database & Shard Reset Rule (Preserving Historical PreDB, Media, Probe & Raw Cache Data)
+## Data Folder (`~/.atlas` or `ATLAS_HOME`)
 
-When resetting/wiping the database to test fresh shard schemas **without** having to re-fetch PreDB feeds, external metadata APIs (TMDB/TVDB/TVMaze/Trakt/OMDb/OpenSubtitles), or Usenet `BODY` probes:
+Atlas stores its catalogue in PostgreSQL only (`[storage]` in `config.toml`). The SQLite catalogue is retired: the
+main header database, the release shards and their frozen files, and the `raw`, `predb`, `media`, `details` and `xref`
+sidecars (`atlas.db`, `atlas.s{N}.db`, `atlas.s{N}.frozen.db`, `atlas.raw.db`, `atlas.predb.db`, `atlas.media.db`,
+`atlas.details.db`, `atlas.xref.db`, with their `-wal`/`-shm` files and cursor files) are never opened, and the
+commands that worked on them (`--reset-shards`, `--replay-raw-predb`, `--convert`, `--compact`, `--import-main` and the
+rest listed in `src/app.rs`) are refused. Native code paths must not create any of those files; tests check this.
 
-### 1. Preferred Automated Reset Command
-1. Stop running Atlas services first:
-   ```bash
-   launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.atlas.indexer.plist ~/Library/LaunchAgents/com.atlas.web.plist
-   ```
-2. Run the built-in shard reset command (which automatically harvests all natural-keyed `release_opensubtitles`, `release_probe`, `release_cover`, `archive_release`, `archive_inner_files`, `par2_files`, `rev_volumes`, `release_fingerprint`, `release_nfo_password`, `release_stills`, `release_audio_print`, and `backfill_deepest` rows from `atlas.s0.db` / `atlas.db` into `atlas.raw.db` before removing the shards):
-   ```bash
-   atlas --reset-shards --apply
-   ```
-3. To re-parse all archived raw PreDB HTTP payloads in `atlas.raw.db` into `atlas.predb.db` after changing a PreDB parser or schema:
-   ```bash
-   atlas --replay-raw-predb --apply
-   ```
-
-### 2. Files That MUST NEVER Be Deleted During a Reset
-Always preserve these schema-independent sidecar databases and content-addressed asset directories in `~/.atlas/`:
-- **`atlas.raw.db`** (`-wal`, `-shm`): Permanent raw HTTP cache (`raw_http_cache`), raw PreDB feed log (`raw_predb_log`), and natural-keyed Usenet/hash enrichments (`raw_opensubtitles`, `raw_probes`, `raw_covers`, `raw_archives`, `raw_archive_inner_files`, `raw_par2`, `raw_par2_files`, `raw_rev_volumes`, `raw_nfo_passwords`, `raw_stills`, `raw_audio_prints`, `raw_backfill_deepest`, `raw_group_bounds`).
-- **`atlas.predb.db`** (`-wal`, `-shm`): Catalogue of PreDB release titles and feed cursors. On a manual reset, run:
-  ```sql
-  UPDATE meta SET value = 0 WHERE key = 'late_after_id';
-  ```
-- **`atlas.media.db`** (`-wal`, `-shm`): Resolved TVDB/TVMaze/Trakt/TMDB/IMDb IDs and negative cache keyed by `title_key`. On a manual reset, run:
-  ```sql
-  UPDATE media_titles SET fanout_done = 0 WHERE state = 1;
-  ```
-- **`atlas.details.db`** (`-wal`, `-shm`): Rich movie/TV metadata, cast, genres, Blu-ray dates, and ratings keyed by `(kind, tmdb_id)`.
-- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: Content-addressed picture caches (`{kind}_{tmdb_id}.jpg` and `<sha256>`); `images/` holds the pictures posted with releases (`release_images`).
-
-### 3. Files That ARE Safe to Delete on a Shard Reset (After Harvesting to `atlas.raw.db`)
-Only delete the main header database, the 8 release shards, and sealed-log segment files:
-```bash
-rm -f ~/.atlas/atlas.db ~/.atlas/atlas.db-wal ~/.atlas/atlas.db-shm \
-      ~/.atlas/atlas.s[0-7].db ~/.atlas/atlas.s[0-7].db-wal ~/.atlas/atlas.s[0-7].db-shm \
-      ~/.atlas/atlas.s[0-7].db.sealed-log-cursor \
-      ~/.atlas/atlas.s[0-7].frozen.db ~/.atlas/atlas.s[0-7].frozen.db-wal ~/.atlas/atlas.s[0-7].frozen.db-shm \
-      ~/.atlas/segment-*.log
-```
-The frozen files (`atlas.s{N}.frozen.db`) hold releases moved out of their shard with the shard's release ids, so they go with the shards: a new shard would hand the same ids out again. `--reset-shards` removes them.
+What the data folder still holds and Atlas still uses:
+- **`config.toml`** (and `gemini.json`): settings and logins. Never commit them.
+- **`article-store/`** (`articles.db`, `articles.s{N}.db`): the local article store (`src/article_local/`), still SQLite.
+  Don't delete it: PostgreSQL counts the articles in it.
+- **`header-store/`**: per-day `.nxv` header files, and the Tantivy word index under `_state/words`.
+- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: content-addressed picture caches.
+- **`nzb-spool/`**, `status.json`, `stats.json` and the logs.
 
 <!-- oxide:start -->
 ## Design system (Oxide)
