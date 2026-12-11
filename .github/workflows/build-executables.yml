@@ -17,13 +17,10 @@ jobs:
           - os: ubuntu-latest
             suffix: ""
             artifact: atlas-linux
-          - os: windows-latest
-            suffix: ".exe"
-            artifact: atlas-windows
           - os: macos-latest
             suffix: ""
             artifact: atlas-macos
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","home-linux"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -71,12 +68,6 @@ jobs:
           cp $(find releases/atlas-macos -type f -name 'atlas*' | head -1) final/atlas-macos
           chmod +x final/atlas-linux final/atlas-macos
 
-          mkdir -p final/atlas-windows
-          cp $(find releases/atlas-windows -type f -name 'atlas*' | head -1) final/atlas-windows/atlas-windows.exe
-          cp atlas.bat final/atlas-windows/atlas.bat
-          (cd final/atlas-windows && zip -r ../atlas-windows.zip .)
-          rm -rf final/atlas-windows
-
           ls -l final
 
       - name: Publish release
@@ -86,4 +77,3 @@ jobs:
           files: |
             final/atlas-linux
             final/atlas-macos
-            final/atlas-windows.zip
