@@ -156,10 +156,9 @@ usage: atlas [--selftest | --bg-indexer | --dump-ext | --restore-ext DIR]
 
 ### Prebuilt binaries
 
-When you push a release tag (`v*`), the `build-executables` workflow builds `atlas-linux`, `atlas-macos`, and `atlas-windows.zip` (the executable and an `atlas.bat` launcher) and attaches them to the GitHub release.
+When you push a release tag (`v*`), the `build-executables` workflow builds `atlas-linux` and `atlas-macos` and attaches them to the GitHub release.
 
 - **Linux and macOS:** `chmod +x atlas-linux && ./atlas-linux`
-- **Windows:** extract `atlas-windows.zip` and double-click `atlas.bat`, or run `.\atlas-windows.exe` from a terminal.
 
 ## Configure Atlas (`config.toml`)
 

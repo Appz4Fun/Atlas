@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","home-linux"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || matrix.os }}
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,8 +27,8 @@ jobs:
 
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS and
-      # Windows here
+      # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
+      # here
       - name: Start Postgres
         if: runner.os == 'Linux'
         run: |
