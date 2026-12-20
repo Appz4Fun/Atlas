@@ -1721,6 +1721,9 @@ struct Server {
     text: AtomicU64,
     /// how well it has served background bodies lately, see `Health`
     health: Mutex<Health>,
+    // Background reads have no reliable post date. Never borrow evidence
+    // between operations or mix prefix reads with complete transfers.
+    read_cost: [Mutex<nntp_rs::routing::History>; 6],
 }
 
 /// A server's rolling health for background bodies, 0 (all failing) to 1 (all answering). Each answer moves it
@@ -2411,6 +2414,7 @@ impl Pool {
                         wire: AtomicU64::new(0),
                         text: AtomicU64::new(0),
                         health: Mutex::new(Health::new(Instant::now())),
+                        read_cost: Default::default(),
                     })
                 })
                 .collect(),
@@ -3197,9 +3201,42 @@ impl Pool {
     ) -> Result<BackgroundBody> {
         self.background_source(message_id,max_bytes,read,None).await.map(|(_,body)|body)
     }
+    fn prefer_observed(&self, order: &mut [usize], read: BackgroundRead) {
+        order.sort_by_key(|&i| self.servers[i].cfg.is_fallback());
+        let split = order.partition_point(|&i| !self.servers[i].cfg.is_fallback());
+        let (normal, fallback) = order.split_at_mut(split);
+        self.prefer_within_tier(normal, read);
+        self.prefer_within_tier(fallback, read);
+    }
+
+    fn prefer_within_tier(&self, order: &mut [usize], read: BackgroundRead) {
+        let Some(&first) = order.first() else { return };
+        let now = unix_now().max(0) as u64;
+        let cost = |i: usize| {
+            self.servers[i].read_cost[read as usize].lock().unwrap().estimate(now, 6, 20)
+        };
+        let Some(mut best) = cost(first) else { return };
+        let mut winner = 0;
+        let busy = self.busy(first);
+        let health = self.health(first);
+        for (slot, &i) in order.iter().enumerate().skip(1) {
+            if self.servers[i].cfg.is_fallback() != self.servers[first].cfg.is_fallback()
+                || self.busy(i) > busy || self.health(i) < health || self.is_down(i) {
+                continue;
+            }
+            if let Some(estimate) = cost(i).filter(|e| e.improves_on(&best)) {
+                winner = slot;
+                best = estimate;
+            }
+        }
+        order[..=winner].rotate_right(1);
+    }
+
     async fn background_source(&self,message_id:&str,max_bytes:usize,read:BackgroundRead,status_limit:Option<usize>)->Result<(Option<usize>,BackgroundBody)> {
         let mut left = self.indexing_tier();
         left.sort_by(|&a, &b| self.background_rank(a).total_cmp(&self.background_rank(b)));
+        self.prefer_observed(&mut left, read);
+        let mut absent = Vec::new();
         let others: Vec<usize> = (0..self.servers.len()).filter(|i| !left.contains(i)).collect();
         left.extend(others);
         // a fallback server is asked once every other one said it hasnt the article
@@ -3259,6 +3296,7 @@ impl Pool {
                         continue;
                     }
                 };
+                let request_started = Instant::now();
                 // the body, and whether it was read to its end
                 let r = within(self.body_deadline, "BODY", async {
                     match read {
@@ -3283,6 +3321,25 @@ impl Pool {
                     }
                 })
                 .await;
+                use nntp_rs::routing::{Attempt, Outcome};
+                let elapsed = request_started.elapsed().as_micros() as u64;
+                let observation = |which: usize, micros, outcome| {
+                    let mut history = self.servers[which].read_cost[read as usize].lock().unwrap();
+                    history.record(unix_now().max(0) as u64, Attempt { outcome, micros, bytes: 0, status_us: None });
+                };
+                // Only charge a missing article when another server has it.
+                // Discard censored transfers that exceeded the caller's cap.
+                match &r {
+                    Ok((_, Some(_))) => {
+                        for (other, micros) in absent.drain(..) {
+                            observation(other, micros, Outcome::Missing);
+                        }
+                        observation(i, elapsed, Outcome::Hit);
+                    }
+                    Ok((_, None)) => {}
+                    Err(e) if says_absent(e) => absent.push((i, elapsed)),
+                    Err(_) => observation(i, elapsed, Outcome::Other),
+                }
                 match r {
                     Ok((whole, Some(body))) => {
                         self.served(i, true);
@@ -6504,6 +6561,29 @@ mod ranked_tests {
 
     fn prefer(hosts: &[&str]) -> IndexingConfig {
         IndexingConfig { prefer: hosts.iter().map(|h| h.to_string()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn background_cost_is_specific_to_the_operation() {
+        use nntp_rs::routing::{Attempt, Outcome};
+        let mut fallback = server("fill.example", 10);
+        fallback.fallback = Some(true);
+        let p = Pool::new(&[server("a.example", 10), server("b.example", 10), fallback]);
+        let mut order = vec![2, 0, 1];
+        for (i, micros) in [(0, 90000), (1, 20000)] {
+            let mut evidence = p.servers[i].read_cost[BackgroundRead::Head as usize].lock().unwrap();
+            for _ in 0..32 {
+                evidence.record(unix_now() as u64, Attempt { outcome: Outcome::Hit, micros, bytes: 0, status_us: None });
+            }
+        }
+        p.prefer_observed(&mut order, BackgroundRead::Stat);
+        assert_eq!(order, [0, 1, 2]);
+        p.prefer_observed(&mut order, BackgroundRead::Head);
+        assert_eq!(order, [1, 0, 2]);
+        p.served(1, false);
+        order = vec![2, 0, 1];
+        p.prefer_observed(&mut order, BackgroundRead::Head);
+        assert_eq!(order, [0, 1, 2]);
     }
 
     #[test]
