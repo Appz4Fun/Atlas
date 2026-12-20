@@ -236,6 +236,7 @@ dependencies = [
  "md-5 0.10.6",
  "memmap2",
  "nntmux-yenc",
+ "nntp-rs",
  "nntp-xover-engine",
  "num-bigint",
  "par-rs",
@@ -2085,6 +2086,15 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nntp-rs"
+version = "0.4.4"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=c500a257a4834413fa27847dbc496830dbeed950#c500a257a4834413fa27847dbc496830dbeed950"
+dependencies = [
+ "crc32fast",
+ "memchr",
 ]
 
 [[package]]
