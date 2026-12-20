@@ -52,6 +52,7 @@ webpki-roots = "1"
 zstd = "0.13"
 sealed-log = { path = "sealed-log" }
 nntp-xover-engine = { path = "nntp-xover-engine" }
+nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "c500a257a4834413fa27847dbc496830dbeed950", default-features = false }
 memmap2 = "0.9"
 # the header store: per-file fsync and F_FULLFSYNC, open-file limit (`nxv_store::sync`), slab log records
 libc = "0.2"
