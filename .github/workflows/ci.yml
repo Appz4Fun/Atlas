@@ -33,6 +33,13 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
 
+      # Build scripts and tests don't need the keys, so they're gone before any of that runs.
+      - name: Fetch dependencies, then remove the deploy keys
+        run: |
+          cargo fetch --locked
+          (cd nntp-xover-engine && cargo fetch --locked)
+          rm -rf "$RUNNER_TEMP/deps-ssh"
+
       # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
       # source.
       - run: cargo fmt --check
