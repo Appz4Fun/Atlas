@@ -404,7 +404,7 @@ fn deleting_a_release_clears_it_from_every_registered_table() {
             false,
         ),
         ("file_timing", "release_id", None, false),
-        ("release_indexed", "release_id", Some("insert into release_indexed(release_id,at) values($1,1)"), false),
+        ("release_indexed", "release_id", None, false),
         (
             "upload_routes",
             "origin_id",
