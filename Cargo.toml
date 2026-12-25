@@ -88,6 +88,21 @@ keyring = { version = "3.6", features = ["async-secret-service", "async-io", "cr
 default = ["ac3"]
 ac3 = ["dep:filmcraft-ac3"]
 
+[lints.rust]
+# The PostgreSQL move left helpers behind that nothing calls yet. Remove this line and what it hides when it's done.
+dead_code = "allow"
+
+[lints.clippy]
+# setting one field after another reads better in the fixtures, and some tests check how two constants relate
+assertions_on_constants = "allow"
+field_reassign_with_default = "allow"
+# several test modules include the same helpers with #[path]
+duplicate_mod = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# the decoders index their tables the way the format specifications write them
+needless_range_loop = "allow"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

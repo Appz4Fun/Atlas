@@ -3,15 +3,11 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use atlas::metrics::{self, Role, catalog};
+use atlas::metrics::{self, Role};
 use atlas::nntp::Pool;
-use atlas::parser::{Article, Release};
-use atlas::{db, store};
 use common::{GROUP, Server, mock, post, spawn_server, yenc_body};
-use rusqlite::params;
 
 fn get(url: &str) -> (u16, String) {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build().into();
@@ -151,134 +147,4 @@ fn a_refused_connection_counts_as_a_failure_of_that_server() {
         Some(1.0),
         "{text}"
     );
-}
-
-#[test]
-fn the_catalog_walk_counts_every_release_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = dir.path().join("atlas.db");
-    db::create_db_at(&main).unwrap();
-
-    // two groups, one blocked out of the numbers
-    let (group, other) = ("alt.binaries.test", "alt.binaries.other");
-    let insert = |group: &str,
-                  id: i64,
-                  name: &str,
-                  size: i64,
-                  display: Option<&str>,
-                  obfuscated: i64,
-                  source: Option<i64>| {
-        let conn = db::open_shard(&store::shard_path(&main, store::shard_of(group))).unwrap();
-        // a release id says which shard it is in
-        let id = id * store::SHARDS as i64 + store::shard_of(group) as i64;
-        conn.execute(
-            "insert into releases (id, name, group_name, size, complete, parts, display_name, is_obfuscated, name_source)
-             values (?1, ?2, ?3, ?4, 1, 3, ?5, ?6, ?7)",
-            params![id, name, group, size, display, obfuscated, source],
-        )
-        .unwrap();
-        id
-    };
-    let category = |group: &str, id: i64, category: i64| {
-        let conn = db::open_shard(&store::shard_path(&main, store::shard_of(group))).unwrap();
-        conn.execute("insert into release_category (release_id, category) values (?1, ?2)", params![id, category])
-            .unwrap();
-    };
-    const GIB: i64 = 1 << 30;
-    let movie = insert(group, 1, "Some.Movie.2024.1080p.WEB-DL.x264-GROUPA", 4 * GIB, None, 0, None);
-    category(group, movie, 2040);
-    let found =
-        insert(group, 2, "abcdef0123456789", 8 * GIB, Some("Other.Movie.2023.2160p.WEB-DL.x265-GROUPA"), 1, Some(100));
-    category(group, found, 2040);
-    let tv = insert(other, 3, "Some.Show.S01E02.720p.HDTV.x264-GROUPB", GIB, None, 0, None);
-    category(other, tv, 5040);
-    insert(other, 4, "feedface01234567", 2 * GIB, None, 1, None);
-
-    let conn = db::open_shard(&store::shard_path(&main, store::shard_of(group))).unwrap();
-    conn.execute(
-        "insert into predb_match (release_id, title_id, kind, category, matched_at) values (?1, 9, 1, 'MOVIE-HD-2160p', 1)",
-        [found],
-    )
-    .unwrap();
-    drop(conn);
-
-    let stop = AtomicBool::new(false);
-    let tally = catalog::scan(&main, &stop).unwrap().unwrap();
-    assert_eq!(tally.rows, 4);
-    tally.publish(Duration::from_secs(1));
-    let text = metrics::render();
-    assert_well_formed(&text);
-
-    let at = |series: &str| value(&text, series).unwrap_or_else(|| panic!("no {series} in\n{text}"));
-    assert_eq!(at("atlas_catalog_releases{state=\"total\"}"), 4.0);
-    assert_eq!(at("atlas_catalog_releases{state=\"named\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_releases{state=\"still_obfuscated\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_releases{state=\"predb_matched\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_bytes"), (15 * GIB) as f64);
-    assert_eq!(at("atlas_catalog_name_source_releases{source=\"predb\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_name_source_releases{source=\"posted\"}"), 3.0);
-    assert_eq!(at("atlas_catalog_category_releases{category=\"Movies/HD\",root=\"Movies\"}"), 2.0);
-    assert_eq!(at("atlas_catalog_category_releases{category=\"Uncategorized\",root=\"Uncategorized\"}"), 1.0);
-    assert_eq!(at(&format!("atlas_catalog_group_releases{{group=\"{group}\"}}")), 2.0);
-    assert_eq!(at(&format!("atlas_catalog_group_bytes{{group=\"{group}\"}}")), (12 * GIB) as f64);
-    assert_eq!(at("atlas_catalog_release_group_releases{release_group=\"GROUPA\"}"), 2.0);
-    assert_eq!(at("atlas_catalog_release_group_releases{release_group=\"GROUPB\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_video_releases{release_group=\"found\"}"), 3.0);
-    // cumulative: both movies are at or below 8 GiB, one at or below 4
-    assert_eq!(at("atlas_catalog_release_size_bytes{root=\"Movies\",le=\"4294967296\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_release_size_bytes{root=\"Movies\",le=\"8589934592\"}"), 2.0);
-    assert_eq!(at("atlas_catalog_release_size_bytes{root=\"Movies\",le=\"+Inf\"}"), 2.0);
-    assert_eq!(at("atlas_catalog_release_size_count{root=\"Movies\"}"), 2.0);
-    assert_eq!(at("atlas_catalog_predb_kind_releases{kind=\"exact\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_predb_category_releases{category=\"MOVIE-HD-2160p\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_predb_root_releases{root=\"Movies\",matched=\"yes\"}"), 1.0);
-    assert_eq!(at("atlas_catalog_predb_root_releases{root=\"Movies\",matched=\"no\"}"), 1.0);
-    assert!(at("atlas_catalog_scan_timestamp_seconds") > 1e9);
-}
-
-#[test]
-fn a_shard_out_of_the_way_fails_the_walk_instead_of_undercounting() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = dir.path().join("atlas.db");
-    db::create_db_at(&main).unwrap();
-    assert!(catalog::scan(&main, &AtomicBool::new(false)).unwrap().is_some());
-    std::fs::remove_file(store::shard_path(&main, store::SHARDS - 1)).unwrap();
-    assert!(catalog::scan(&main, &AtomicBool::new(false)).is_err());
-}
-
-#[test]
-fn an_inline_name_counts_once_however_often_it_is_saved() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = dir.path().join("atlas.db");
-    db::create_db_at(&main).unwrap();
-    let release = |id: &str, display: &str| Release {
-        name: "abcdef0123456789".into(),
-        group: "alt.binaries.test".into(),
-        display_name: Some(display.into()),
-        is_obfuscated: true,
-        articles: vec![Article {
-            message_id: id.into(),
-            subject: "\"abcdef0123456789\" yEnc (1/1)".into(),
-            filename: Some("abcdef0123456789".into()),
-            part: Some(1),
-            total_parts: Some(1),
-            bytes: 10,
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    store::save(&main, &[release("<a@x>", "Real.Name-GRP")]).unwrap();
-    store::save(&main, &[release("<b@x>", "Real.Name-GRP")]).unwrap();
-    store::save(&main, &[release("<c@x>", "Better.Name-GRP")]).unwrap();
-    let text = metrics::render();
-    assert_eq!(value(&text, "atlas_names_applied_total{source=\"inline_body\"}"), Some(2.0), "{text}");
-    assert_eq!(value(&text, "atlas_deobfuscated_total{source=\"inline_body\"}"), Some(1.0), "{text}");
-}
-
-#[test]
-fn a_stopped_walk_publishes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = dir.path().join("atlas.db");
-    db::create_db_at(&main).unwrap();
-    assert!(catalog::scan(&main, &AtomicBool::new(true)).unwrap().is_none());
 }

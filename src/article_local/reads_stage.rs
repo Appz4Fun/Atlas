@@ -89,7 +89,8 @@ impl Store {
         )?;
         let (mut out, mut id_bytes) = (Vec::new(), 0);
         for part in parts {
-            if !admitted(&mut read.query(params![file, part, per_part as i64])?, &mut out, &mut id_bytes, max_id_bytes)? {
+            if !admitted(&mut read.query(params![file, part, per_part as i64])?, &mut out, &mut id_bytes, max_id_bytes)?
+            {
                 return Ok(None);
             }
         }
@@ -98,7 +99,13 @@ impl Store {
 
     /// The message ids of up to `per_part` articles, lowest first, of each part
     /// `from..=to` of a file, ordered by part then message id.
-    pub(crate) fn file_part_copies_capped(&self, file: i64, from: i64, to: i64, per_part: usize) -> Result<Vec<(i64, Vec<u8>)>> {
+    pub(crate) fn file_part_copies_capped(
+        &self,
+        file: i64,
+        from: i64,
+        to: i64,
+        per_part: usize,
+    ) -> Result<Vec<(i64, Vec<u8>)>> {
         let conn = self.home(file)?.lock()?;
         let mut read = conn.prepare_cached(
             "select part, message_id from segments where file_id = ?1 and part between ?2 and ?3
@@ -128,7 +135,8 @@ impl Store {
             .iter()
             .map(|&file| {
                 let conn = self.home(file)?.lock()?;
-                let mut read = conn.prepare_cached("select coalesce(sum(bytes), 0) from segments where file_id = ?1")?;
+                let mut read =
+                    conn.prepare_cached("select coalesce(sum(bytes), 0) from segments where file_id = ?1")?;
                 Ok(read.query_row([file], |row| row.get(0))?)
             })
             .collect()
@@ -137,7 +145,12 @@ impl Store {
     /// The first non-empty message id of a release's file by part (unnumbered
     /// first) then message id: its length, and the id itself unless it is
     /// longer than `max_len`.
-    pub(crate) fn first_message_id(&self, file: i64, release: i64, max_len: usize) -> Result<Option<(usize, Option<Vec<u8>>)>> {
+    pub(crate) fn first_message_id(
+        &self,
+        file: i64,
+        release: i64,
+        max_len: usize,
+    ) -> Result<Option<(usize, Option<Vec<u8>>)>> {
         let conn = self.on(release).lock()?;
         let mut read = conn.prepare_cached(
             "select message_id from segments where file_id = ?1 and release_id = ?2 and length(message_id) > 0
@@ -153,12 +166,20 @@ impl Store {
 
     /// The distinct part numbers `0..=max_part` a file has above `after`,
     /// ascending: what PostgreSQL's `file_parts` held for the file.
-    pub(crate) fn file_parts_page(&self, file: i64, after: Option<i64>, max_part: i64, limit: usize) -> Result<Vec<i64>> {
+    pub(crate) fn file_parts_page(
+        &self,
+        file: i64,
+        after: Option<i64>,
+        max_part: i64,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
         let conn = self.home(file)?.lock()?;
         let mut read = conn.prepare_cached(
             "select distinct part from segments where file_id = ?1 and part between 0 and ?2 and (?3 is null or part > ?3)
              order by part limit ?4",
         )?;
-        Ok(read.query_map(params![file, max_part, after, limit as i64], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(read
+            .query_map(params![file, max_part, after, limit as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }

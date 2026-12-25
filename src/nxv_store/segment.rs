@@ -516,7 +516,10 @@ fn heal(
             recovery_read::read_exact_at(index, &mut raw, 0, Some(pacer), ReadKind::Index)?;
         } else {
             #[cfg(test)]
-            super::store::recovery_pacing_tests::observe(super::store::recovery_pacing_tests::ReadKind::Index, raw.len());
+            super::store::recovery_pacing_tests::observe(
+                super::store::recovery_pacing_tests::ReadKind::Index,
+                raw.len(),
+            );
             index.read_exact_at(&mut raw, 0)?;
         }
     }

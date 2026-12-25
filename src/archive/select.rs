@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::nfo;
 use crate::catalog_facts::FileInfo;
+use crate::nfo;
 
 use super::PROBE_MIN_PARTS;
 use super::names::strip_volume_suffix;
@@ -232,8 +232,7 @@ pub fn nzb_sources_with_par2<'a>(
     let mut found: Vec<&FileInfo> = files
         .iter()
         .filter(|f| {
-            classify(&f.filename) == Kind::Nzb
-                || par2_names.get(&f.filename).is_some_and(|p| classify(p) == Kind::Nzb)
+            classify(&f.filename) == Kind::Nzb || par2_names.get(&f.filename).is_some_and(|p| classify(p) == Kind::Nzb)
         })
         .filter(|f| (1..=super::nzb::MAX_NZB_PARTS).contains(&parts(f)) && f.parts_seen >= parts(f))
         .collect();
@@ -266,15 +265,16 @@ pub fn nfo_sources_with_par2<'a>(
 }
 
 /// Storage-pure initial case/name matching, shared by native reads.
-pub(crate) fn prepare_par2_names<'a>(out:&mut std::collections::HashMap<String,String>,files:&'a [FileInfo],rows:Vec<(String,u64)>)->(Vec<&'a FileInfo>,Vec<(String,u64)>) {
+pub(crate) fn prepare_par2_names<'a>(
+    out: &mut std::collections::HashMap<String, String>,
+    files: &'a [FileInfo],
+    rows: Vec<(String, u64)>,
+) -> (Vec<&'a FileInfo>, Vec<(String, u64)>) {
     let is_par2 = |name: &str| matches!(classify(name), Kind::Par2Base | Kind::Par2Vol(_));
-    let mut unmatched_par2: Vec<(String, u64)> =
-        rows.into_iter().filter(|(name, _)| !is_par2(name)).collect();
+    let mut unmatched_par2: Vec<(String, u64)> = rows.into_iter().filter(|(name, _)| !is_par2(name)).collect();
 
-    let mut unmatched_files: Vec<&FileInfo> = files
-        .iter()
-        .filter(|f| !is_par2(&f.filename) && !out.contains_key(&f.filename))
-        .collect();
+    let mut unmatched_files: Vec<&FileInfo> =
+        files.iter().filter(|f| !is_par2(&f.filename) && !out.contains_key(&f.filename)).collect();
     unmatched_files.retain(|f| {
         if let Some(pos) = unmatched_par2.iter().position(|(name, _)| name.eq_ignore_ascii_case(&f.filename)) {
             let (par2_name, _) = unmatched_par2.remove(pos);
@@ -287,11 +287,16 @@ pub(crate) fn prepare_par2_names<'a>(out:&mut std::collections::HashMap<String,S
         }
     });
 
-    (unmatched_files,unmatched_par2)
+    (unmatched_files, unmatched_par2)
 }
 
 /// Storage-pure iterative wire-size matcher, unchanged from the legacy path.
-pub(crate) fn finish_par2_names(mut out:std::collections::HashMap<String,String>,mut unmatched_files:Vec<&FileInfo>,mut unmatched_par2:Vec<(String,u64)>,wire_sizes:&std::collections::HashMap<i64,u64>)->std::collections::HashMap<String,String> {
+pub(crate) fn finish_par2_names(
+    mut out: std::collections::HashMap<String, String>,
+    mut unmatched_files: Vec<&FileInfo>,
+    mut unmatched_par2: Vec<(String, u64)>,
+    wire_sizes: &std::collections::HashMap<i64, u64>,
+) -> std::collections::HashMap<String, String> {
     let wire_of = |f: &FileInfo| wire_sizes.get(&f.id).copied().unwrap_or(0);
     loop {
         let mut progressed = false;

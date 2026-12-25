@@ -324,7 +324,8 @@ impl Step for AudioPrintStep {
         let (name, group) = (ctx.release().name.clone(), ctx.release().group.clone());
         let content_id = ctx.data().release_content_id(id)?.unwrap_or_default();
         if !ctx.data().explicit_rerun(id, AUDIO_PRINT_STEP)? {
-            let saved: Prints = crate::raw_store::get_audio_prints_checked(&name, &group, &content_id).map_err(StepError::from_cache)?
+            let saved: Prints = crate::raw_store::get_audio_prints_checked(&name, &group, &content_id)
+                .map_err(StepError::from_cache)?
                 .into_iter()
                 .map(|p| (p.position, p.at_ms, audio::from_blob(&p.items)))
                 .filter(|(_, _, items)| !items.is_empty())
@@ -375,7 +376,8 @@ impl Step for AudioPrintStep {
                 items: audio::to_blob(items),
             })
             .collect();
-        crate::raw_store::put_audio_prints_checked(&name, &group, &content_id, &saved).map_err(StepError::from_cache)?;
+        crate::raw_store::put_audio_prints_checked(&name, &group, &content_id, &saved)
+            .map_err(StepError::from_cache)?;
         Ok(Outcome { matched: true, writes: print_writes(id, &prints), ..Outcome::default() })
     }
 }

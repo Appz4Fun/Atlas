@@ -290,7 +290,10 @@ mod unix {
         {
             return Err(Error::Corrupt);
         }
-        Ok(GateIdentity { dev: stat.st_dev as u64, ino: stat.st_ino as u64 })
+        // Linux already has a u64 here; macOS has an i32
+        #[cfg_attr(target_os = "linux", allow(clippy::unnecessary_cast))]
+        let dev = stat.st_dev as u64;
+        Ok(GateIdentity { dev, ino: stat.st_ino })
     }
     /// Pins the existing lock domain independently of every acquired flock.
     pub(crate) struct GateAnchor {

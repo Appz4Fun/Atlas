@@ -83,7 +83,7 @@ ATLAS_HOME=/tmp/atlas-run target/release/atlas --purge                          
 ## Test (internals: most PRs touch these)
 
 ```bash
-cargo test --locked --test web_ui --test e2e   # one or two files; each tests/*.rs is its own binary (~1.5 min cold)
+cargo test --locked --test config_toml --test stop   # one or two files; each tests/*.rs is its own binary (~1.5 min cold)
 cargo test --locked                            # everything (what CI runs, with fmt + clippy)
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
 ```

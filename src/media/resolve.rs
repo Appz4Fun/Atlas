@@ -157,13 +157,12 @@ impl Media {
     ) -> Result<Resolved, ResolveFailure> {
         let providers = self.providers();
         let existing = self.title_get_checked(key).map_err(ResolveFailure::Cache)?;
-        if let Some(row) = &existing {
-            if row.kind != q.kind as i64
+        if let Some(row) = &existing
+            && (row.kind != q.kind as i64
                 || row.year != q.year
-                || super::title::normalize(&row.title) != super::title::normalize(q.title)
-            {
-                return Err(ResolveFailure::Cache(anyhow::anyhow!("media query/cache identity mismatch")));
-            }
+                || super::title::normalize(&row.title) != super::title::normalize(q.title))
+        {
+            return Err(ResolveFailure::Cache(anyhow::anyhow!("media query/cache identity mismatch")));
         }
         if existing.is_none()
             && self.titles.load(std::sync::atomic::Ordering::Relaxed)

@@ -12,8 +12,6 @@ use crate::postprocess::step::{
 use super::keys::{hash_key, name_key};
 use super::matcher::Evidence;
 
-
-
 const KEYS_KEPT: usize = 4;
 
 pub const PREDB_MATCH: StepId = StepId(16);

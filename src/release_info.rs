@@ -406,7 +406,11 @@ impl From<PasswordBudgetExhausted> for crate::postprocess::step::StepError {
 impl PasswordCandidateBudget {
     const LIMIT: usize = 24;
 
-    fn verify(&mut self, check: &crate::archive::PasswordTest, candidate: &str) -> Result<Option<bool>, PasswordBudgetExhausted> {
+    fn verify(
+        &mut self,
+        check: &crate::archive::PasswordTest,
+        candidate: &str,
+    ) -> Result<Option<bool>, PasswordBudgetExhausted> {
         if let Some((_, _, result)) = self.checked.iter().find(|(old, text, _)| old == check && text == candidate) {
             return Ok(*result);
         }
@@ -421,7 +425,9 @@ impl PasswordCandidateBudget {
     }
 
     #[cfg(test)]
-    pub(crate) fn used(&self) -> usize { self.checked.len() }
+    pub(crate) fn used(&self) -> usize {
+        self.checked.len()
+    }
 }
 
 /// Finds a password, keeping the public single-search interface for callers without a shared visit.
@@ -430,7 +436,9 @@ pub fn find_verified_password<'a>(
     extra_candidates: &[String],
     check: Option<&crate::archive::PasswordTest>,
 ) -> Option<String> {
-    find_verified_password_with_budget(texts, extra_candidates, check, &mut PasswordCandidateBudget::default()).ok().flatten()
+    find_verified_password_with_budget(texts, extra_candidates, check, &mut PasswordCandidateBudget::default())
+        .ok()
+        .flatten()
 }
 
 /// Explicit/cached candidates precede broader tokens. Only the existing supported verifier may accept a guess.
@@ -451,8 +459,10 @@ pub(crate) fn find_verified_password_with_budget<'a>(
             if !candidate.is_empty() && candidate.len() <= 128 && !is_false_positive_password(candidate) {
                 match check {
                     None => return Ok(Some(candidate.to_owned())),
-                    Some(check) if budget.verify(check, candidate)? == Some(true) => return Ok(Some(candidate.to_owned())),
-                    Some(_) => {},
+                    Some(check) if budget.verify(check, candidate)? == Some(true) => {
+                        return Ok(Some(candidate.to_owned()));
+                    }
+                    Some(_) => {}
                 }
             }
         }};
@@ -468,7 +478,9 @@ pub(crate) fn find_verified_password_with_budget<'a>(
             try_candidate!(candidate);
         }
     }
-    if check.is_none() { return Ok(None); }
+    if check.is_none() {
+        return Ok(None);
+    }
     // These guesses are verified only, after all explicit candidates. The memo deduplicates them across calls.
     const COMMON_ARCHIVE_PASSWORDS: &[&str] = &["74744567bnbnvbnb"];
     for &password in COMMON_ARCHIVE_PASSWORDS {

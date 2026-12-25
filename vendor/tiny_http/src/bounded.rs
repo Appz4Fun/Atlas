@@ -96,7 +96,7 @@ impl Admission {
             socket.shutdown(Shutdown::Both).ok();
             return Ok(None);
         }
-        if self.active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+        if self.active.try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
             (active < self.limits.max_connections).then(|| active + 1)
         }).is_err() {
             socket.shutdown(Shutdown::Both).ok();

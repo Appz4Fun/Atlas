@@ -36,6 +36,8 @@ fn nntp_pass_commits_native_releases_and_cursor_without_sqlite() {
     let database: String = client.query_one("select current_database()", &[]).unwrap().get(0);
     let name = format!("t_native_pass_{}", std::process::id());
     atlas::pg::migrate::run(&mut client, &name).unwrap();
+    // the indexer writes this when it opens the catalog; this pass calls the writer directly
+    client.execute(&format!("insert into {name}.meta(key, value) values ('key_salt', 1)"), &[]).unwrap();
     let mut schema = Schema { client, name };
     let config = StorageConfig {
         backend: Backend::Postgres,

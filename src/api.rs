@@ -1,7 +1,6 @@
 //! Newznab compatible api for prowlarr / sonarr / radarr.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -220,8 +219,6 @@ pub fn caps_body(base: &str, on: &crate::media::query::IdParams) -> String {
         .replace("<!--movie-ids-->", &on.movie.caps())
 }
 
-/// How far a deep search pages, live and frozen together.
-
 /// What a name says and how many copies a release has, as Newznab attributes. Words other indexers use where
 /// they exist: `team` for the group, `video` and `audio` for codecs.
 fn release_attrs(
@@ -294,8 +291,6 @@ fn wants_incomplete(args: &HashMap<String, String>) -> bool {
 /// more may follow (more than this many pages of incomplete rows in a row).
 const COMPLETE_SCAN_PAGES: i64 = 10;
 
-#[allow(clippy::too_many_arguments)]
-
 struct RssItemFacts<'a> {
     size: i64,
     complete: bool,
@@ -340,8 +335,6 @@ fn rss_item(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-
 /// Rendering only: all storage and relationship loading precedes this call.
 fn rss_document(base: &str, offset: i64, total: i64, items: &str) -> ApiResponse {
     let xml = format!(
@@ -367,6 +360,7 @@ fn rss_document(base: &str, offset: i64, total: i64, items: &str) -> ApiResponse
 
 #[cfg(test)]
 fn files_xml(release_id: i64, files: &[crate::nzb::ListedFile]) -> String {
+    use std::fmt::Write as _;
     let mut out =
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<files id=\"{release_id}\" count=\"{}\">\n", files.len());
     for f in files {
@@ -815,9 +809,7 @@ mod tests {
         assert!(r.body.contains("Invalid API Key"));
 
         assert_eq!(selected_handle("/nope", "t=caps", "http://x", "key").status, 404);
-        assert!(
-            caps_body("http://192.0.2.172:9091", &Default::default()).contains(r#"url="http://192.0.2.172:9091""#)
-        );
+        assert!(caps_body("http://192.0.2.172:9091", &Default::default()).contains(r#"url="http://192.0.2.172:9091""#));
         let unknown = selected_handle("/api", "t=wat&apikey=key", "http://x", "key");
         assert_eq!(unknown.status, 200);
         assert!(unknown.body.contains(r#"<error code="203""#));

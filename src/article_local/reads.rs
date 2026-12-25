@@ -16,7 +16,13 @@ pub(crate) struct Segment {
 }
 
 fn segment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Segment> {
-    Ok(Segment { release_id: row.get(0)?, file_id: row.get(1)?, message_id: row.get(2)?, part: row.get(3)?, bytes: row.get(4)? })
+    Ok(Segment {
+        release_id: row.get(0)?,
+        file_id: row.get(1)?,
+        message_id: row.get(2)?,
+        part: row.get(3)?,
+        bytes: row.get(4)?,
+    })
 }
 
 const COLUMNS: &str = "release_id, file_id, message_id, part, bytes";

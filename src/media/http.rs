@@ -77,7 +77,7 @@ pub struct Client {
     pause: Mutex<Pause>,
     /// a loopback base is a test's fixture server: its answers are never cached
     cache: bool,
-    backend:super::cache::Backend,
+    backend: super::cache::Backend,
 }
 
 pub enum Reply {
@@ -98,7 +98,7 @@ impl Client {
             bucket: Mutex::new(Bucket::new(per_minute, Instant::now())),
             pause: Mutex::default(),
             cache: !loopback(base),
-            backend:super::cache::Backend::selected(),
+            backend: super::cache::Backend::selected(),
         }
     }
 
@@ -142,14 +142,20 @@ impl Client {
     /// `url` holds any key, soo it's never logged and never in a `Trouble`.
     pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Reply, Trouble> {
         if self.cache {
-            if let Some((status,body))=self.backend.get(self.name,url).map_err(Trouble::Cache)? {
-                if status==200 {
+            if let Some((status, body)) = self.backend.get(self.name, url).map_err(Trouble::Cache)? {
+                if status == 200 {
                     match serde_json::from_str::<Value>(&body) {
-                        Ok(json)=>return Ok(Reply::Json(json)),
-                        Err(_)=>return Err(Trouble::Cache(super::resolve::CacheFailure::new(anyhow::anyhow!("cached media response is not valid JSON")))),
+                        Ok(json) => return Ok(Reply::Json(json)),
+                        Err(_) => {
+                            return Err(Trouble::Cache(super::resolve::CacheFailure::new(anyhow::anyhow!(
+                                "cached media response is not valid JSON"
+                            ))));
+                        }
                     }
                 }
-                if status==404 {return Ok(Reply::NotFound)}
+                if status == 404 {
+                    return Ok(Reply::NotFound);
+                }
             }
         } else {
             self.backend.check().map_err(Trouble::Cache)?;
@@ -218,7 +224,7 @@ impl Client {
                 && !crate::raw_store::is_empty_media_json(&json)
                 && let Ok(text) = serde_json::to_string(&json)
             {
-                self.backend.put(self.name,url,200,&text).map_err(Trouble::Cache)?;
+                self.backend.put(self.name, url, 200, &text).map_err(Trouble::Cache)?;
             }
             Ok(json)
         };
@@ -252,23 +258,44 @@ impl Client {
 
     /// Checked, paced image bytes. Unlike JSON responses these are committed
     /// by the caller's genuine asset writer, never coerced into a text cache.
-    pub(crate) fn get_image(&self,url:&str)->Result<Option<Vec<u8>>,Trouble> {
+    pub(crate) fn get_image(&self, url: &str) -> Result<Option<Vec<u8>>, Trouble> {
         use std::io::Read;
-        const MAX:u64=8<<20;
-        self.backend.check().map_err(Trouble::Cache)?;self.ready()?;self.backend.check().map_err(Trouble::Cache)?;
-        let span=crate::metrics::span("media.request");let sent=self.agent.get(url).call();let outage=is_outage(&sent);
-        let image=self.answered(sent,|response| {
-            let mut bytes=Vec::new();response.body_mut().as_reader().take(MAX+1).read_to_end(&mut bytes)
-                .map_err(|_|Trouble::Bad("media artwork body could not be read".into()))?;
-            if bytes.len() as u64>MAX {return Err(Trouble::Bad("media artwork exceeds byte admission".into()))}
+        const MAX: u64 = 8 << 20;
+        self.backend.check().map_err(Trouble::Cache)?;
+        self.ready()?;
+        self.backend.check().map_err(Trouble::Cache)?;
+        let span = crate::metrics::span("media.request");
+        let sent = self.agent.get(url).call();
+        let outage = is_outage(&sent);
+        let image = self.answered(sent, |response| {
+            let mut bytes = Vec::new();
+            response
+                .body_mut()
+                .as_reader()
+                .take(MAX + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| Trouble::Bad("media artwork body could not be read".into()))?;
+            if bytes.len() as u64 > MAX {
+                return Err(Trouble::Bad("media artwork exceeds byte admission".into()));
+            }
             Ok(bytes)
         });
-        let counted=match &image {Ok(Some(_))=>Ok(Reply::Json(Value::Null)),Ok(None)=>Ok(Reply::NotFound),Err(error)=>Err(error.clone())};
-        let _=self.counted(&span,outage,counted);self.backend.check().map_err(Trouble::Cache)?;image
+        let counted = match &image {
+            Ok(Some(_)) => Ok(Reply::Json(Value::Null)),
+            Ok(None) => Ok(Reply::NotFound),
+            Err(error) => Err(error.clone()),
+        };
+        let _ = self.counted(&span, outage, counted);
+        self.backend.check().map_err(Trouble::Cache)?;
+        image
     }
 
-    pub(crate) fn cached(&self,source:&str,url:&str)->Result<Option<(u16,String)>,Trouble> {self.backend.get(source,url).map_err(Trouble::Cache)}
-    pub(crate) fn keep(&self,source:&str,url:&str,status:u16,body:&str)->Result<(),Trouble> {self.backend.put(source,url,status,body).map_err(Trouble::Cache)}
+    pub(crate) fn cached(&self, source: &str, url: &str) -> Result<Option<(u16, String)>, Trouble> {
+        self.backend.get(source, url).map_err(Trouble::Cache)
+    }
+    pub(crate) fn keep(&self, source: &str, url: &str, status: u16, body: &str) -> Result<(), Trouble> {
+        self.backend.put(source, url, status, body).map_err(Trouble::Cache)
+    }
 
     /// 200 is `read`'s, 404 is None, and the rest pause or fail as each says.
     fn answered<T>(

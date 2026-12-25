@@ -154,9 +154,13 @@ impl Family {
                     // Same count ordering as render_histogram: +Inf/count
                     // cannot be below the buckets observed before it.
                     let mut below = 0;
-                    for bucket in &value.buckets { below += bucket.load(Relaxed); }
-                    ObservedValue::Histogram { count: value.value.load(Relaxed).max(below),
-                        sum_bits: value.sum.load(Relaxed) }
+                    for bucket in &value.buckets {
+                        below += bucket.load(Relaxed);
+                    }
+                    ObservedValue::Histogram {
+                        count: value.value.load(Relaxed).max(below),
+                        sum_bits: value.sum.load(Relaxed),
+                    }
                 }
             };
             each(key, observed)?;
@@ -324,18 +328,45 @@ mod tests {
         counter.set_total(&[("name", "a\"é")], u64::MAX - 1);
         counter.set_total(&[("name", "b")], 7);
         let mut seen = Vec::new();
-        counter.visit::<()>(|key, value| { seen.push((key.to_owned(), value)); Ok(()) }).unwrap();
-        assert_eq!(seen, vec![("name=\"a\\\"é\"".into(), ObservedValue::Counter(u64::MAX - 1)),
-            ("name=\"b\"".into(), ObservedValue::Counter(7))]);
+        counter
+            .visit::<()>(|key, value| {
+                seen.push((key.to_owned(), value));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                ("name=\"a\\\"é\"".into(), ObservedValue::Counter(u64::MAX - 1)),
+                ("name=\"b\"".into(), ObservedValue::Counter(7))
+            ]
+        );
         let mut calls = 0;
-        assert_eq!(counter.visit(|_, _| { calls += 1; Err("budget") }), Err("budget"));
+        assert_eq!(
+            counter.visit(|_, _| {
+                calls += 1;
+                Err("budget")
+            }),
+            Err("budget")
+        );
         assert_eq!(calls, 1);
         let gauge = Family::new("gauge", "gauge", Kind::Gauge, &[]);
         gauge.set(&[], -0.0);
-        gauge.visit::<()>(|_, value| { assert_eq!(value, ObservedValue::GaugeBits((-0.0f64).to_bits())); Ok(()) }).unwrap();
+        gauge
+            .visit::<()>(|_, value| {
+                assert_eq!(value, ObservedValue::GaugeBits((-0.0f64).to_bits()));
+                Ok(())
+            })
+            .unwrap();
         let histogram = Family::new("histogram", "histogram", Kind::Histogram, &[1.0, 2.0]);
-        histogram.observe(&[], 0.5); histogram.observe(&[], 3.0);
-        histogram.visit::<()>(|_, value| { assert_eq!(value, ObservedValue::Histogram { count: 2, sum_bits: 3.5f64.to_bits() }); Ok(()) }).unwrap();
+        histogram.observe(&[], 0.5);
+        histogram.observe(&[], 3.0);
+        histogram
+            .visit::<()>(|_, value| {
+                assert_eq!(value, ObservedValue::Histogram { count: 2, sum_bits: 3.5f64.to_bits() });
+                Ok(())
+            })
+            .unwrap();
     }
 
     const BOUNDS: &[f64] = &[1.0, 10.0];

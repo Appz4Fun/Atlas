@@ -115,7 +115,10 @@ impl<'a> Fixture<'a> {
         let pending = catalog(runtime);
         let counters = service.counters.snapshot();
         assert_eq!(
-            service.import_page_for_test(SOURCE, &[known.clone()], 10, Some((42, 7))).unwrap_err().to_string(),
+            service
+                .import_page_for_test(SOURCE, std::slice::from_ref(&known), 10, Some((42, 7)))
+                .unwrap_err()
+                .to_string(),
             "PreDB derived index pending"
         );
         assert_eq!(catalog(runtime), pending);
@@ -129,7 +132,7 @@ impl<'a> Fixture<'a> {
             panic!("one-title build must reach EOF")
         };
         assert_eq!(built.titles, 1);
-        let counts = service.import_page_for_test(SOURCE, &[known.clone()], 11, None).unwrap();
+        let counts = service.import_page_for_test(SOURCE, std::slice::from_ref(&known), 11, None).unwrap();
         assert_eq!(counts, Counts { skipped: 1, min_known_id: Some(known_id), ..Default::default() });
         assert_eq!(lookup(runtime, &known.title).1, Some(known.title.clone()));
         assert_eq!(lookup(runtime, MOVIE).1, None);
@@ -346,7 +349,7 @@ fn noop_feed_page_keeps_buffered_movie_classification() {
             let (claim, prepared, before) = prepare(runtime, &runner, &queue, id, at);
             let old = lookup(runtime, MOVIE);
             let saved = catalog(runtime);
-            let counts = fixture.import(&[fixture.known.clone()], at);
+            let counts = fixture.import(std::slice::from_ref(&fixture.known), at);
             let settlement = prepared.settle(&queue, &claim, at + 1).unwrap();
             let facts = durable(runtime, &claim);
             let fresh = lookup_status(runtime, MOVIE);

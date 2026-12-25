@@ -102,7 +102,7 @@ fn service(runtime: &crate::pg::indexer_runtime::Runtime, peer: &Peer, handle: t
             comments_per_pass: 4,
             ..Default::default()
         },
-        Arc::new(Pool::new(&[peer.server.clone()])),
+        Arc::new(Pool::new(std::slice::from_ref(&peer.server))),
         handle,
     )
     .unwrap()

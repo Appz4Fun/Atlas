@@ -233,8 +233,8 @@ fn ac3(frames: &[&[u8]], max_ms: i64) -> Option<(u32, Vec<Vec<i16>>)> {
             }
             // Filmcraft decodes a whole bounded syncframe (at most1536 samples
             // per channel). Admit the prefix BEFORE allocating its mono mix.
-            let remaining = samples_in(max_ms, header.sample_rate)
-                .saturating_sub(kept.saturating_add(mono.len() as u64));
+            let remaining =
+                samples_in(max_ms, header.sample_rate).saturating_sub(kept.saturating_add(mono.len() as u64));
             mono.extend(downmix(
                 &decoded.channels,
                 header.acmod,

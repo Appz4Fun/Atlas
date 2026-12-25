@@ -11,20 +11,37 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      # .cargo/config.toml builds for the Mac it runs on; test the build for every Apple chip, as releases use
+      RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-cpu=apple-m1' || '' }}
     steps:
+      # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
+      # GitHub makes to merge them
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - uses: ./.github/actions/private-deps
+        with:
+          nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
 
       # installs the version pinned in rust-toolchain.toml (with rustfmt + clippy)
       - name: Install Rust
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            nntp-xover-engine -> target
+      # Build scripts and tests don't need the keys, so they're gone before any of that runs.
+      - name: Fetch dependencies, then remove the deploy keys
+        run: |
+          cargo fetch --locked
+          (cd nntp-xover-engine && cargo fetch --locked)
+          rm -rf "$RUNNER_TEMP/deps-ssh"
 
+      # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
+      # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
@@ -32,13 +49,18 @@ jobs:
       - name: Start Postgres
         if: runner.os == 'Linux'
         run: |
-          sudo systemctl start postgresql.service
-          sudo -u postgres psql -c "create user atlas superuser password 'atlas'" -c "create database atlas_test owner atlas"
+          # Each test migrates a schema of its own, and together they hold more locks than the default allows.
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=atlas -e POSTGRES_PASSWORD=atlas -e POSTGRES_DB=atlas_test \
+            postgres:18 -c max_locks_per_transaction=1024 -c max_connections=300
+          # over TCP: the server that sets the database up first only listens on its socket
+          timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U atlas -d atlas_test; do sleep 1; done'
           echo "ATLAS_PG_TEST_URL=host=127.0.0.1 port=5432 user=atlas password=atlas dbname=atlas_test" >> "$GITHUB_ENV"
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - name: Run isolated PostgreSQL worker asset controls
         if: runner.os == 'Linux'
-        run: cargo test --locked --lib pg::worker_assets::tests:: -- --ignored --test-threads=1
+        run: |
+          cargo test --locked --lib pg::worker_assets::tests:: -- --ignored --test-threads=1
       # the overview engine is its own crate (like sealed-log), with its own lock file
       - run: cargo fmt --check
         working-directory: nntp-xover-engine

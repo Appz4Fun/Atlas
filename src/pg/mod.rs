@@ -11,48 +11,43 @@
 //! run again even when the first try's commit landed and only its answer was lost (see `with_retry`).
 
 pub(crate) mod cache_actor;
-pub(crate) mod worker_assets;
 pub mod ext;
-pub mod par2_scope;
-pub(crate) mod service_cache;
-pub(crate) mod predb_cache;
-pub(crate) mod natural_cache;
 pub mod header_blocks;
 mod history_gate;
+pub(crate) mod natural_cache;
+pub mod par2_scope;
+pub(crate) mod predb_cache;
+pub(crate) mod service_cache;
+pub(crate) mod worker_assets;
 pub(crate) use history_gate::native as guard_native_transaction;
-pub(crate) mod indexer_runtime;
-pub(crate) mod stage;
-pub(crate) mod stage_words;
-pub(crate) mod content_id;
-pub mod stage_reads;
-#[path="../spotnet/native_reads.rs"]
-pub(crate) mod fresh_spots;
-pub(crate) mod stage_telemetry;
-pub(crate) mod stage_stats;
+mod cache_assets;
 pub(crate) mod catalog_metrics;
-pub(crate) mod media_counts;
-pub(crate) mod stage_group_refresh;
-#[cfg(test)]
-mod stage_catalog_observation_tests;
-mod stage_mutations;
-pub(crate) mod stage_queue;
+pub(crate) mod content_id;
+pub(crate) mod fresh_assets;
+mod fresh_contents;
+mod fresh_fields;
+mod fresh_files;
+mod fresh_hashes;
+mod fresh_listing;
+pub(crate) mod fresh_live;
+mod fresh_meta;
+mod fresh_metadata_facts;
+pub(crate) mod fresh_nzb;
+pub(crate) mod fresh_nzb_tools;
+mod fresh_pace;
+mod fresh_probe;
+pub(crate) mod fresh_processing;
+mod fresh_query;
 pub(crate) mod fresh_reader;
+mod fresh_related;
+#[path = "../spotnet/native_reads.rs"]
+pub(crate) mod fresh_spots;
+mod fresh_stats;
+mod fresh_waits;
 pub(crate) mod fresh_words;
 #[cfg(test)]
-mod stage_schema_tests;
-#[cfg(test)]
-pub(crate) mod stage_queue_tests;
-#[cfg(test)]
-mod statement_triggers_tests;
-#[cfg(test)]
 mod helper_writers_tests;
-#[cfg(test)]
-mod release_writer_roundtrips_tests;
-#[cfg(test)]
-mod stage_words_tests;
-#[cfg(test)]
-mod stage_mutation_tests;
-pub(crate) mod outage;
+pub(crate) mod indexer_runtime;
 pub mod ingest;
 pub(crate) mod linker;
 mod linker_bootstrap;
@@ -72,37 +67,46 @@ mod linker_select;
 mod linker_sort;
 mod linker_source;
 mod linker_stage;
+pub(crate) mod media_counts;
 pub mod migrate;
+pub(crate) mod outage;
 pub mod release_queue;
 pub mod release_reader;
-mod fresh_files;
-mod fresh_fields;
-mod fresh_related;
-mod fresh_stats;
-pub(crate) mod fresh_assets;
-mod cache_assets;
-mod fresh_query;
-mod fresh_waits;
-mod fresh_pace;
-mod fresh_meta;
-mod fresh_probe;
-mod fresh_hashes;
-mod fresh_contents;
-mod fresh_metadata_facts;
-pub(crate) mod fresh_nzb_tools;
-pub(crate) mod fresh_processing;
-pub(crate) mod fresh_live;
-mod fresh_listing;
-pub(crate) mod fresh_nzb;
 pub mod release_writer;
+#[cfg(test)]
+mod release_writer_roundtrips_tests;
 pub mod sql;
+pub(crate) mod stage;
+#[cfg(test)]
+mod stage_catalog_observation_tests;
+pub(crate) mod stage_group_refresh;
+#[cfg(test)]
+mod stage_mutation_tests;
+mod stage_mutations;
+pub(crate) mod stage_queue;
+#[cfg(test)]
+pub(crate) mod stage_queue_tests;
+pub mod stage_reads;
+#[cfg(test)]
+mod stage_schema_tests;
+pub(crate) mod stage_stats;
+pub(crate) mod stage_telemetry;
+pub(crate) mod stage_words;
+#[cfg(test)]
+mod stage_words_tests;
+#[cfg(test)]
+mod statement_triggers_tests;
 #[cfg(test)]
 pub mod testing;
 
 /// Text for a PostgreSQL `text` column: NUL characters, which steps can read out of files and API replies and which
 /// PostgreSQL refuses with 22021 (failing the owner session), become U+FFFD.
 pub(crate) fn nul_free(value: &str) -> std::borrow::Cow<'_, str> {
-    if value.contains('\0') { std::borrow::Cow::Owned(value.replace('\0', "\u{fffd}")) } else { std::borrow::Cow::Borrowed(value) }
+    if value.contains('\0') {
+        std::borrow::Cow::Owned(value.replace('\0', "\u{fffd}"))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
 }
 
 #[cfg(test)]
@@ -361,16 +365,25 @@ impl Pool {
     pub(crate) fn get_before(&self, deadline: Instant) -> Result<Conn<'_>> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         loop {
-            let remaining = deadline.checked_duration_since(Instant::now())
-                .filter(|duration| !duration.is_zero()).context("PostgreSQL reader connection deadline expired")?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())
+                .context("PostgreSQL reader connection deadline expired")?;
             while let Some(client) = state.idle.pop() {
-                if client.is_closed() { state.open -= 1; continue; }
+                if client.is_closed() {
+                    state.open -= 1;
+                    continue;
+                }
                 return Ok(Conn { pool: self, client: Some(client), reused: true });
             }
-            if state.open < self.max { break; }
+            if state.open < self.max {
+                break;
+            }
             let waited = self.freed.wait_timeout(state, remaining).unwrap_or_else(|error| error.into_inner());
             state = waited.0;
-            if waited.1.timed_out() { bail!("PostgreSQL reader connection admission expired"); }
+            if waited.1.timed_out() {
+                bail!("PostgreSQL reader connection admission expired");
+            }
         }
         state.open += 1;
         drop(state);
@@ -388,7 +401,10 @@ impl Pool {
         });
         match opened {
             Ok(client) => Ok(Conn { pool: self, client: Some(client), reused: false }),
-            Err(error) => { self.forget_one(); Err(error.into()) }
+            Err(error) => {
+                self.forget_one();
+                Err(error.into())
+            }
         }
     }
 
@@ -570,10 +586,7 @@ mod tests {
         assert!(StorageConfig::from_value(Some(&no_url)).check().is_err(), "postgres with no url is refused");
         let typo = serde_json::json!({"backend": "postgress", "url": "host=10.0.0.2"});
         let c = StorageConfig::from_value(Some(&typo));
-        assert!(
-            !c.is_postgres() && c.check().is_err(),
-            "an unsupported backend cannot select a catalog"
-        );
+        assert!(!c.is_postgres() && c.check().is_err(), "an unsupported backend cannot select a catalog");
         let pg = serde_json::json!({"backend": "postgresql", "url": "host=10.0.0.2"});
         assert!(StorageConfig::from_value(Some(&pg)).is_postgres());
     }
@@ -695,6 +708,6 @@ pub(crate) mod fresh_statistics;
 
 pub(crate) mod fresh_visual_related;
 
-pub(crate) mod fresh_pictures;
-mod fresh_own_enrichment;
 mod fresh_metadata_links;
+mod fresh_own_enrichment;
+pub(crate) mod fresh_pictures;

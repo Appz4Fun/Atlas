@@ -8,7 +8,7 @@ use super::{Pool, StorageConfig};
 
 // Test-only access to the real manifest producer, without exposing its
 // private production module to API/media/worker fixture siblings.
-pub(crate) use super::cache_assets::{capture_file as capture_asset_manifest,Limits as AssetCaptureLimits};
+pub(crate) use super::cache_assets::{Limits as AssetCaptureLimits, capture_file as capture_asset_manifest};
 
 pub struct Schema {
     pub name: String,
@@ -27,7 +27,11 @@ impl Schema {
         let s = Self::new()?;
         let mut key = [0; 8];
         getrandom::fill(&mut key).expect("native writer fixture key entropy");
-        s.pool.get().unwrap().execute("insert into meta(key,value) values('key_salt',$1)", &[&i64::from_le_bytes(key)]).unwrap();
+        s.pool
+            .get()
+            .unwrap()
+            .execute("insert into meta(key,value) values('key_salt',$1)", &[&i64::from_le_bytes(key)])
+            .unwrap();
         Some(s)
     }
 
@@ -57,7 +61,8 @@ impl Schema {
         .unwrap();
         let local = std::env::var_os("ATLAS_TEST_LOCAL_ARTICLES").filter(|v| !v.is_empty()).map(|_| {
             let dir = tempfile::tempdir().expect("a directory for the test's local article store");
-            let store = crate::article_local::Store::open_writer(dir.path(), &name).expect("opening the test's local article store");
+            let store = crate::article_local::Store::open_writer(dir.path(), &name)
+                .expect("opening the test's local article store");
             crate::article_local::register(&name, store).expect("registering the test's local article store");
             dir
         });

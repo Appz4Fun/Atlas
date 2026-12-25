@@ -1,6 +1,9 @@
 //! The tail caller must consume already-decoded Tags before needing fetch layout.
 use super::*;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
@@ -9,10 +12,10 @@ fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
 }
 
 fn simple_tag(name: &str, value: &str) -> Vec<u8> {
-    element(&[0x67, 0xc8], &[
-        element(&[0x45, 0xa3], name.as_bytes()),
-        element(&[0x44, 0x87], value.as_bytes()),
-    ].concat())
+    element(
+        &[0x67, 0xc8],
+        &[element(&[0x45, 0xa3], name.as_bytes()), element(&[0x44, 0x87], value.as_bytes())].concat(),
+    )
 }
 
 fn tag(uid: Option<u64>, values: &[(&str, &str)]) -> Vec<u8> {
@@ -26,24 +29,45 @@ fn tag(uid: Option<u64>, values: &[(&str, &str)]) -> Vec<u8> {
 
 /// A fixed-width SeekPosition keeps the independently counted layout stable.
 fn matroska(seek_override: Option<u64>) -> (Vec<u8>, usize) {
-    let seek = |position: u64| element(&[0x11, 0x4d, 0x9b, 0x74], &element(&[0x4d, 0xbb], &[
-        element(&[0x53, 0xab], &[0x12, 0x54, 0xc3, 0x67]),
-        element(&[0x53, 0xac], &position.to_be_bytes()),
-    ].concat()));
+    let seek = |position: u64| {
+        element(
+            &[0x11, 0x4d, 0x9b, 0x74],
+            &element(
+                &[0x4d, 0xbb],
+                &[element(&[0x53, 0xab], &[0x12, 0x54, 0xc3, 0x67]), element(&[0x53, 0xac], &position.to_be_bytes())]
+                    .concat(),
+            ),
+        )
+    };
     let info = element(&[0x15, 0x49, 0xa9, 0x66], &element(&[0x57, 0x41], b"fixture"));
-    let track = element(&[0xae], &[
-        element(&[0xd7], &[1]), element(&[0x83], &[1]),
-        element(&[0x73, 0xc5], &42u64.to_be_bytes()), element(&[0x86], b"V_VP9"),
-    ].concat());
+    let track = element(
+        &[0xae],
+        &[
+            element(&[0xd7], &[1]),
+            element(&[0x83], &[1]),
+            element(&[0x73, 0xc5], &42u64.to_be_bytes()),
+            element(&[0x86], b"V_VP9"),
+        ]
+        .concat(),
+    );
     let tracks = element(&[0x16, 0x54, 0xae, 0x6b], &track);
-    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &[
-        element(&[0xe7], &[0]), element(&[0xec], &[0; 512]),
-    ].concat());
-    let tags = element(&[0x12, 0x54, 0xc3, 0x67], &[
-        tag(Some(42), &[("BPS", "8000"), ("NUMBER_OF_FRAMES", "50"),
-            ("NUMBER_OF_BYTES", "2000"), ("DURATION", "00:00:02.000000000")]),
-        tag(None, &[("IMDB", "tt0133093")]),
-    ].concat());
+    let cluster = element(&[0x1f, 0x43, 0xb6, 0x75], &[element(&[0xe7], &[0]), element(&[0xec], &[0; 512])].concat());
+    let tags = element(
+        &[0x12, 0x54, 0xc3, 0x67],
+        &[
+            tag(
+                Some(42),
+                &[
+                    ("BPS", "8000"),
+                    ("NUMBER_OF_FRAMES", "50"),
+                    ("NUMBER_OF_BYTES", "2000"),
+                    ("DURATION", "00:00:02.000000000"),
+                ],
+            ),
+            tag(None, &[("IMDB", "tt0133093")]),
+        ]
+        .concat(),
+    );
     let position = seek(0).len() + info.len() + tracks.len() + cluster.len();
     let body = [seek(seek_override.unwrap_or(position as u64)), info, tracks, cluster, tags].concat();
     let ebml = element(&[0x1a, 0x45, 0xdf, 0xa3], &element(&[0x42, 0x82], b"matroska"));
@@ -170,8 +194,11 @@ fn with_no_fetch<T>(parts: i64, run: impl FnOnce(&mut StepCtx<'_>, &FileInfo) ->
 
 fn assert_tail_statistics(info: &ProbeInfo) {
     let media = info.media.as_ref().unwrap();
-    assert_eq!(media.video[0].stats.as_ref().map(|s| (s.bps, s.frames, s.bytes)),
-        Some((Some(8000), Some(50), Some(2000))), "buffered tail statistics must reach the track");
+    assert_eq!(
+        media.video[0].stats.as_ref().map(|s| (s.bps, s.frames, s.bytes)),
+        Some((Some(8000), Some(50), Some(2000))),
+        "buffered tail statistics must reach the track"
+    );
     assert_eq!(media.video[0].stats.as_ref().unwrap().duration_secs, Some(2.0));
     assert_eq!(media.tags.get("IMDB").map(String::as_str), Some("tt0133093"));
 }

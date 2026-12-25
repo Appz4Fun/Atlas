@@ -7,7 +7,7 @@ use crate::pg::{
     fresh_reader::{Budget, ReadView},
     stage_queue::WalkProgress,
 };
-use crate::postprocess::step::{NameChange, Needs, Outcome, Reruns, Step, StepCtx, StepError, StepId, mask};
+use crate::postprocess::step::{NameChange, Needs, Outcome, Reruns, Step, StepCtx, StepError, StepId};
 use fixture::{Fixture, now, wait};
 use std::{
     sync::{

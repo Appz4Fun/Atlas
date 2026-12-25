@@ -14,13 +14,27 @@ fn store() -> (tempfile::TempDir, Store) {
 fn a_save_reports_only_the_parts_a_file_did_not_have() {
     let (_dir, store) = store();
     let first = store
-        .add("1", &[row(1, 7, b"<a>", Some(1)), row(1, 7, b"<b>", Some(1)), row(1, 7, b"<c>", Some(3)), row(1, 8, b"<d>", None)], 100)
+        .add(
+            "1",
+            &[
+                row(1, 7, b"<a>", Some(1)),
+                row(1, 7, b"<b>", Some(1)),
+                row(1, 7, b"<c>", Some(3)),
+                row(1, 8, b"<d>", None),
+            ],
+            100,
+        )
         .unwrap();
     assert_eq!(first, vec![NewParts { file_id: 7, count: 2, first: 1, last: 3 }]);
-    let second = store.add("2", &[row(1, 7, b"<e>", Some(3)), row(1, 7, b"<f>", Some(2)), row(1, 7, b"<g>", Some(101))], 100).unwrap();
+    let second = store
+        .add("2", &[row(1, 7, b"<e>", Some(3)), row(1, 7, b"<f>", Some(2)), row(1, 7, b"<g>", Some(101))], 100)
+        .unwrap();
     assert_eq!(second, vec![NewParts { file_id: 7, count: 1, first: 2, last: 2 }]);
     assert_eq!(store.has(&[(1, b"<a>"), (2, b"<a>"), (1, b"<zz>")]).unwrap(), vec![true, false, false]);
-    assert!(store.add("3", &[row(1, 9, b"<a>", Some(9))], 100).is_err(), "an article a release has cannot be added twice");
+    assert!(
+        store.add("3", &[row(1, 9, b"<a>", Some(9))], 100).is_err(),
+        "an article a release has cannot be added twice"
+    );
     assert_eq!(store.has(&[(1, b"<a>")]).unwrap(), vec![true]);
 }
 
@@ -30,7 +44,11 @@ fn a_rolled_back_save_is_taken_out_and_a_committed_one_stays() {
     let envelope = Envelope { subject: b"s".to_vec(), nzb_timestamp: 5, ..Default::default() };
     store.add("10", &[row(1, 7, b"<kept>", Some(1))], 100).unwrap();
     store
-        .add("11", &[NewRow { envelope: Some(envelope), ..row(1, 7, b"<gone>", Some(2)) }, row(2, 9, b"<gone2>", Some(1))], 100)
+        .add(
+            "11",
+            &[NewRow { envelope: Some(envelope), ..row(1, 7, b"<gone>", Some(2)) }, row(2, 9, b"<gone2>", Some(1))],
+            100,
+        )
         .unwrap();
     store.add("12", &[row(3, 11, b"<running>", Some(1))], 100).unwrap();
     assert!(store.has_unsettled().unwrap());
@@ -82,12 +100,22 @@ fn a_save_still_running_here_is_not_asked_about_unless_it_held_the_group() {
     assert!(!store.has_unsettled().unwrap());
     assert!(!store.has_unsettled_besides(None, Some("alt.binaries.other")).unwrap());
     let mut asked = Vec::new();
-    store.settle_under(Some("alt.binaries.other"), |xid| { asked.push(xid.to_owned()); Ok(Ended::RolledBack) }).unwrap();
+    store
+        .settle_under(Some("alt.binaries.other"), |xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::RolledBack)
+        })
+        .unwrap();
     assert!(asked.is_empty());
     assert_eq!(store.has(&[(1, b"<a>")]).unwrap(), vec![true]);
     // under the lock it took it has ended, perhaps on the server's side: asked, and taken out when rolled back
     assert!(store.has_unsettled_besides(None, Some("alt.binaries.held")).unwrap());
-    store.settle_under(Some("alt.binaries.held"), |xid| { asked.push(xid.to_owned()); Ok(Ended::RolledBack) }).unwrap();
+    store
+        .settle_under(Some("alt.binaries.held"), |xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::RolledBack)
+        })
+        .unwrap();
     assert_eq!(asked, vec!["5".to_string()]);
     assert_eq!(store.has(&[(1, b"<a>")]).unwrap(), vec![false]);
     // once ended here it is asked about like any other
@@ -103,8 +131,12 @@ fn a_big_has_split_over_connections_answers_in_the_order_asked() {
     let (_dir, store) = store();
     let ids: Vec<Vec<u8>> = (0..3000).map(|n| format!("<{n}@x>").into_bytes()).collect();
     // every third article stored, over a few releases
-    let stored: Vec<NewRow<'_>> =
-        ids.iter().enumerate().filter(|(n, _)| n % 3 == 0).map(|(n, id)| row(1 + (n % 5) as i64, 7, id, None)).collect();
+    let stored: Vec<NewRow<'_>> = ids
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| n % 3 == 0)
+        .map(|(n, id)| row(1 + (n % 5) as i64, 7, id, None))
+        .collect();
     store.add("1", &stored, 100).unwrap();
     store.confirm("1").unwrap();
     // asked in an order unlike the index's, past HAS_ALONE so it splits: every release taken for one not yet in
@@ -112,16 +144,21 @@ fn a_big_has_split_over_connections_answers_in_the_order_asked() {
     for shard in store.shards() {
         shard.seen_above.store(4, Ordering::Release);
     }
-    let mut keys: Vec<(i64, &[u8])> = ids.iter().enumerate().rev().map(|(n, id)| (1 + (n % 5) as i64, id.as_slice())).collect();
+    let mut keys: Vec<(i64, &[u8])> =
+        ids.iter().enumerate().rev().map(|(n, id)| (1 + (n % 5) as i64, id.as_slice())).collect();
     keys.push((5, b"<missing@x>"));
     let answers = store.has(&keys).unwrap();
-    assert!(store.shards().iter().map(|s| s.has_splits.load(Ordering::Relaxed)).sum::<u64>() > 0, "the cold keys were split");
+    assert!(
+        store.shards().iter().map(|s| s.has_splits.load(Ordering::Relaxed)).sum::<u64>() > 0,
+        "the cold keys were split"
+    );
     assert!(!answers.last().unwrap());
     keys.pop();
     let answers = answers[..keys.len()].to_vec();
     for (key, known) in keys.iter().zip(&answers) {
-        let n: usize = std::str::from_utf8(key.1).unwrap().trim_start_matches('<').split('@').next().unwrap().parse().unwrap();
-        assert_eq!(*known, n % 3 == 0, "article {n}");
+        let n: usize =
+            std::str::from_utf8(key.1).unwrap().trim_start_matches('<').split('@').next().unwrap().parse().unwrap();
+        assert_eq!(*known, n.is_multiple_of(3), "article {n}");
     }
 }
 
@@ -134,7 +171,12 @@ fn a_commit_confirmed_later_is_not_asked_about_and_is_marked_by_the_next_add() {
     store.add("8", &[row(2, 8, b"<b>", Some(1))], 100).unwrap();
     // the add marked 7; 8 still waits
     let mut asked = Vec::new();
-    store.settle(|xid| { asked.push(xid.to_owned()); Ok(Ended::Committed) }).unwrap();
+    store
+        .settle(|xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::Committed)
+        })
+        .unwrap();
     assert_eq!(asked, vec!["8".to_string()]);
     assert_eq!(store.has(&[(1, b"<a>"), (2, b"<b>")]).unwrap(), vec![true, true]);
 }
@@ -178,7 +220,8 @@ fn a_store_from_before_seen_is_filled_newest_release_first_and_answers_the_same(
         // as a store written before `seen` was, in every file
         for shard in store.shards() {
             let conn = shard.lock().unwrap();
-            conn.execute_batch("delete from seen; delete from meta where key in ('seen_above', 'seen_cursor');").unwrap();
+            conn.execute_batch("delete from seen; delete from meta where key in ('seen_above', 'seen_cursor');")
+                .unwrap();
         }
     }
     let store = Store::open_writer(dir.path(), "test").unwrap();
@@ -201,8 +244,11 @@ fn a_store_from_before_seen_is_filled_newest_release_first_and_answers_the_same(
         rounds += 1;
         assert!(rounds < 10, "the fill finishes");
     }
-    let count: i64 =
-        store.shards().iter().map(|shard| shard.lock().unwrap().query_row("select count(*) from seen", [], |r| r.get::<_, i64>(0)).unwrap()).sum();
+    let count: i64 = store
+        .shards()
+        .iter()
+        .map(|shard| shard.lock().unwrap().query_row("select count(*) from seen", [], |r| r.get::<_, i64>(0)).unwrap())
+        .sum();
     assert_eq!(count, 12_000);
     // a rolled back save leaves seen too
     store.add("20", &[row(6, 60, b"<late>", None)], 100).unwrap();
@@ -240,19 +286,44 @@ fn an_unsplit_store_keeps_its_releases_and_sends_newer_ones_to_the_shards() {
         assert!(dir.path().join(store::shard_file(n)).exists());
     }
     // every old article is found: none is taken for new and inserted twice
-    assert_eq!(store.has(&[(3, b"<old-a>"), (3, b"<old-n>"), (5, b"<old-c>"), (3, b"<new>")]).unwrap(), vec![true, true, true, false]);
+    assert_eq!(
+        store.has(&[(3, b"<old-a>"), (3, b"<old-n>"), (5, b"<old-c>"), (3, b"<new>")]).unwrap(),
+        vec![true, true, true, false]
+    );
     assert!(store.add("2", &[row(3, 30, b"<old-a>", Some(1))], 100).is_err());
     // a later article of an old release goes to articles.db; its part is new to the file there
-    assert_eq!(store.add("3", &[row(3, 30, b"<old-d>", Some(3)), row(9, 90, b"<new-a>", Some(1))], 100).unwrap(), vec![
-        NewParts { file_id: 30, count: 1, first: 3, last: 3 },
-        NewParts { file_id: 90, count: 1, first: 1, last: 1 },
-    ]);
+    assert_eq!(
+        store.add("3", &[row(3, 30, b"<old-d>", Some(3)), row(9, 90, b"<new-a>", Some(1))], 100).unwrap(),
+        vec![
+            NewParts { file_id: 30, count: 1, first: 3, last: 3 },
+            NewParts { file_id: 90, count: 1, first: 1, last: 1 },
+        ]
+    );
     store.confirm("3").unwrap();
-    assert!(store.shards()[0].lock().unwrap().query_row("select exists(select 1 from segments where release_id = 3 and message_id = cast('<old-d>' as blob))", [], |r| r.get::<_, bool>(0)).unwrap());
-    assert!(store.shards()[0].lock().unwrap().query_row("select not exists(select 1 from segments where release_id = 9)", [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(
+        store.shards()[0]
+            .lock()
+            .unwrap()
+            .query_row(
+                "select exists(select 1 from segments where release_id = 3 and message_id = cast('<old-d>' as blob))",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    assert!(
+        store.shards()[0]
+            .lock()
+            .unwrap()
+            .query_row("select not exists(select 1 from segments where release_id = 9)", [], |r| r.get::<_, bool>(0))
+            .unwrap()
+    );
     // the old release's NZB and envelopes still read
     let page = store.nzb_page(3, 30, None, 10, usize::MAX).unwrap();
-    assert_eq!(page.iter().map(|s| s.message_id.as_slice()).collect::<Vec<_>>(), vec![&b"<old-a>"[..], b"<old-b>", b"<old-d>"]);
+    assert_eq!(
+        page.iter().map(|s| s.message_id.as_slice()).collect::<Vec<_>>(),
+        vec![&b"<old-a>"[..], b"<old-b>", b"<old-d>"]
+    );
     assert_eq!(store.envelope(3, b"<old-n>").unwrap(), Some(envelope));
     assert_eq!(store.file_part_bounds(30, 100).unwrap(), (Some(3), Some(1)));
     assert_eq!(store.file_part_bounds(90, 100).unwrap(), (Some(1), Some(1)));
@@ -287,7 +358,7 @@ fn a_reader_refuses_a_store_not_split_yet_and_a_shard_of_another_split() {
     let another = Store::open_writer(other.path(), "test").unwrap();
     another.add("1", &[row(2, 20, b"<b>", Some(1))], 100).unwrap();
     drop(another);
-    let shard = store::shard_file(2 % 8);
+    let shard = store::shard_file(2);
     for suffix in ["", "-wal", "-shm"] {
         let from = other.path().join(format!("{shard}{suffix}"));
         if from.exists() {
@@ -323,8 +394,11 @@ fn saves_of_releases_in_different_shards_write_side_by_side() {
                 let ids: Vec<Vec<u8>> = (0..200).map(|n| format!("<w{writer}-{n}>").into_bytes()).collect();
                 for round in 0..5i64 {
                     let release = 100 + writer * 10 + round;
-                    let rows: Vec<NewRow<'_>> =
-                        ids[round as usize * 40..][..40].iter().enumerate().map(|(n, id)| row(release, release * 100, id, Some(n as i64))).collect();
+                    let rows: Vec<NewRow<'_>> = ids[round as usize * 40..][..40]
+                        .iter()
+                        .enumerate()
+                        .map(|(n, id)| row(release, release * 100, id, Some(n as i64)))
+                        .collect();
                     let gained = store.add(&format!("x{writer}-{round}"), &rows, 100).unwrap();
                     assert_eq!(gained, vec![NewParts { file_id: release * 100, count: 40, first: 0, last: 39 }]);
                 }
@@ -343,7 +417,10 @@ fn a_save_over_several_shards_is_settled_in_every_one() {
     assert_eq!(releases.iter().map(|&r| store.index_of(r)).collect::<HashSet<_>>().len(), 4);
     store.add("10", &releases.map(|r| row(r, r * 10, b"<kept>", Some(1))), 100).unwrap();
     let envelope = Envelope { subject: b"s".to_vec(), ..Default::default() };
-    let gone: Vec<NewRow<'_>> = releases.iter().map(|&r| NewRow { envelope: Some(envelope.clone()), ..row(r, r * 10, b"<gone>", Some(2)) }).collect();
+    let gone: Vec<NewRow<'_>> = releases
+        .iter()
+        .map(|&r| NewRow { envelope: Some(envelope.clone()), ..row(r, r * 10, b"<gone>", Some(2)) })
+        .collect();
     // gains come back in the order of the rows, whichever shard each went to
     assert_eq!(
         store.add("11", &gone, 100).unwrap(),
@@ -369,7 +446,12 @@ fn a_save_over_several_shards_is_settled_in_every_one() {
     assert!(!store.has_unsettled().unwrap());
     store.add("21", &[row(1, 10, b"<c3>", Some(4))], 100).unwrap();
     let mut asked = Vec::new();
-    store.settle(|xid| { asked.push(xid.to_owned()); Ok(Ended::Committed) }).unwrap();
+    store
+        .settle(|xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::Committed)
+        })
+        .unwrap();
     assert_eq!(asked, vec!["21".to_string()]);
     store.add("22", &[row(2, 20, b"<c4>", Some(4))], 100).unwrap();
     store.confirm("22").unwrap();
@@ -391,7 +473,9 @@ fn a_retraction_over_several_shards_drops_each_release_once_committed() {
     let dir = tempfile::tempdir().unwrap();
     unsplit(dir.path(), &[row(1, 10, b"<old>", Some(1))]);
     let store = Store::open_writer(dir.path(), "test").unwrap();
-    store.add("1", &[row(2, 20, b"<a>", Some(1)), row(3, 30, b"<b>", Some(1)), row(4, 40, b"<c>", Some(1))], 100).unwrap();
+    store
+        .add("1", &[row(2, 20, b"<a>", Some(1)), row(3, 30, b"<b>", Some(1)), row(4, 40, b"<c>", Some(1))], 100)
+        .unwrap();
     store.confirm("1").unwrap();
     // rolled back: kept
     store.retract("2", &[1, 2, 3]).unwrap();
@@ -400,7 +484,10 @@ fn a_retraction_over_several_shards_drops_each_release_once_committed() {
     // committed: gone from articles.db and from the shards, release 4 untouched
     store.retract("3", &[1, 2, 3]).unwrap();
     store.settle(|_| Ok(Ended::Committed)).unwrap();
-    assert_eq!(store.has(&[(1, b"<old>"), (2, b"<a>"), (3, b"<b>"), (4, b"<c>")]).unwrap(), vec![false, false, false, true]);
+    assert_eq!(
+        store.has(&[(1, b"<old>"), (2, b"<a>"), (3, b"<b>"), (4, b"<c>")]).unwrap(),
+        vec![false, false, false, true]
+    );
     assert!(!store.nzb_release_has_articles(2).unwrap());
     assert_eq!(store.file_part_bounds(10, 100).unwrap(), (None, None));
     assert_eq!(store.segment_count().unwrap(), 1);
@@ -417,7 +504,10 @@ fn a_retraction_over_several_shards_drops_each_release_once_committed() {
 #[test]
 fn reads_by_file_find_its_shard_and_answer_as_one_file_did() {
     let dir = tempfile::tempdir().unwrap();
-    unsplit(dir.path(), &[row(1, 10, b"<old-1>", Some(1)), row(1, 10, b"<old-2>", Some(1)), row(1, 10, b"<old-3>", None)]);
+    unsplit(
+        dir.path(),
+        &[row(1, 10, b"<old-1>", Some(1)), row(1, 10, b"<old-2>", Some(1)), row(1, 10, b"<old-3>", None)],
+    );
     let store = Store::open_writer(dir.path(), "test").unwrap();
     let rows = [
         NewRow { bytes: 7, ..row(2, 20, b"<n-a>", None) },
@@ -451,7 +541,9 @@ fn reads_by_file_find_its_shard_and_answer_as_one_file_did() {
         let mut out = Vec::new();
         let mut after: Option<(Option<i64>, Vec<u8>)> = None;
         loop {
-            let page = store.nzb_page(release, file, after.as_ref().map(|(p, id)| (*p, id.as_slice())), 1, usize::MAX).unwrap();
+            let page = store
+                .nzb_page(release, file, after.as_ref().map(|(p, id)| (*p, id.as_slice())), 1, usize::MAX)
+                .unwrap();
             let Some(last) = page.last() else { break };
             after = Some((last.part, last.message_id.clone()));
             out.extend(page.into_iter().map(|s| s.message_id));
@@ -476,7 +568,8 @@ fn queued_saves<'a>(store: &'a Store, home: i64, saves: Vec<(String, Vec<NewRow<
     let shard = store.on(home);
     let held = shard.lock().unwrap();
     std::thread::scope(|scope| {
-        let threads: Vec<_> = saves.into_iter().map(|(xid, rows)| scope.spawn(move || store.add(&xid, &rows, 100))).collect();
+        let threads: Vec<_> =
+            saves.into_iter().map(|(xid, rows)| scope.spawn(move || store.add(&xid, &rows, 100))).collect();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while shard.queue.lock().unwrap().pending.len() < threads.len() {
             assert!(std::time::Instant::now() < deadline, "the saves never queued");
@@ -495,11 +588,14 @@ fn saves_queued_together_commit_in_one_transaction_each_with_its_own_parts() {
     assert!(releases.iter().all(|&r| store.index_of(r) == store.index_of(releases[0])));
     store.add("0", &[row(releases[0], releases[0] * 10, b"<pre>", Some(2))], 100).unwrap();
     let before = store.on(releases[0]).commits();
-    let ids: Vec<Vec<Vec<u8>>> = releases.iter().map(|r| (0..5).map(|n| format!("<{r}-{n}>").into_bytes()).collect()).collect();
+    let ids: Vec<Vec<Vec<u8>>> =
+        releases.iter().map(|r| (0..5).map(|n| format!("<{r}-{n}>").into_bytes()).collect()).collect();
     let saves = releases
         .iter()
         .zip(&ids)
-        .map(|(&r, ids)| (format!("x{r}"), ids.iter().enumerate().map(|(n, id)| row(r, r * 10, id, Some(n as i64))).collect()))
+        .map(|(&r, ids)| {
+            (format!("x{r}"), ids.iter().enumerate().map(|(n, id)| row(r, r * 10, id, Some(n as i64))).collect())
+        })
         .collect();
     let answers = queued_saves(&store, releases[0], saves);
     for (&r, answer) in releases.iter().zip(answers) {
@@ -516,9 +612,15 @@ fn saves_queued_together_commit_in_one_transaction_each_with_its_own_parts() {
     assert_eq!(store.segment_count().unwrap(), 1 + 12 * 5);
     // each save waits under its own transaction
     let mut asked = Vec::new();
-    store.settle(|xid| { asked.push(xid.to_owned()); Ok(Ended::Running) }).unwrap();
+    store
+        .settle(|xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::Running)
+        })
+        .unwrap();
     asked.sort();
-    let mut want: Vec<String> = std::iter::once("0".to_owned()).chain(releases.iter().map(|r| format!("x{r}"))).collect();
+    let mut want: Vec<String> =
+        std::iter::once("0".to_owned()).chain(releases.iter().map(|r| format!("x{r}"))).collect();
     want.sort();
     assert_eq!(asked, want);
 }
@@ -539,9 +641,17 @@ fn a_save_of_an_article_already_there_fails_alone_in_its_group() {
     assert!(error.contains("already has"), "{error}");
     assert_eq!(answers[2].as_ref().unwrap(), &vec![NewParts { file_id: 250, count: 1, first: 1, last: 1 }]);
     // the failed save left nothing: not its other row, nor an unsettled entry
-    assert_eq!(store.has(&[(a, b"<a1>"), (b, b"<b2>"), (b, b"<dup>"), (c, b"<c1>")]).unwrap(), vec![true, false, true, true]);
+    assert_eq!(
+        store.has(&[(a, b"<a1>"), (b, b"<b2>"), (b, b"<dup>"), (c, b"<c1>")]).unwrap(),
+        vec![true, false, true, true]
+    );
     let mut asked = Vec::new();
-    store.settle(|xid| { asked.push(xid.to_owned()); Ok(Ended::Running) }).unwrap();
+    store
+        .settle(|xid| {
+            asked.push(xid.to_owned());
+            Ok(Ended::Running)
+        })
+        .unwrap();
     asked.sort();
     assert_eq!(asked, vec!["0", "xa", "xc"]);
 }
@@ -562,14 +672,24 @@ fn a_rolled_back_save_in_a_shared_group_takes_out_only_its_rows() {
     assert!(store.on(a).commits() - before < 3);
     store.confirm("xc").unwrap();
     store
-        .settle(|xid| Ok(match xid {
-            "xb" => Ended::RolledBack,
-            "xa" => Ended::Running,
-            other => panic!("{other} was confirmed"),
-        }))
+        .settle(|xid| {
+            Ok(match xid {
+                "xb" => Ended::RolledBack,
+                "xa" => Ended::Running,
+                other => panic!("{other} was confirmed"),
+            })
+        })
         .unwrap();
-    assert_eq!(store.has(&[(a, b"<a1>"), (a, b"<a2>"), (b, b"<b1>"), (c, b"<c1>")]).unwrap(), vec![true, true, false, true]);
-    store.settle(|xid| { assert_eq!(xid, "xa"); Ok(Ended::Committed) }).unwrap();
+    assert_eq!(
+        store.has(&[(a, b"<a1>"), (a, b"<a2>"), (b, b"<b1>"), (c, b"<c1>")]).unwrap(),
+        vec![true, true, false, true]
+    );
+    store
+        .settle(|xid| {
+            assert_eq!(xid, "xa");
+            Ok(Ended::Committed)
+        })
+        .unwrap();
     assert!(!store.has_unsettled().unwrap());
     assert_eq!(store.has(&[(a, b"<a1>"), (a, b"<a2>")]).unwrap(), vec![true, true]);
 }
@@ -580,7 +700,14 @@ fn idle_readers_are_kept_up_to_one_total_over_every_file() {
     std::thread::scope(|scope| {
         for shard in store.shards() {
             for _ in 0..40 {
-                scope.spawn(move || shard.read(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); Ok(()) }).unwrap());
+                scope.spawn(move || {
+                    shard
+                        .read(|_| {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            Ok(())
+                        })
+                        .unwrap()
+                });
             }
         }
     });
@@ -600,17 +727,27 @@ fn many_saves_at_once(store: &Store, threads: i64, per: i64, rows_each: i64) -> 
                 for n in 0..per {
                     let release = 9 + (t * 3 + n % 3) * 8 % 64 + (t * 3 + n % 3) * 64;
                     let ids: Vec<Vec<u8>> = (0..rows_each).map(|k| format!("<{t}-{n}-{k}>").into_bytes()).collect();
-                    let rows: Vec<NewRow<'_>> = ids.iter().enumerate().map(|(k, id)| row(release, release * 100 + n, id, Some(k as i64))).collect();
+                    let rows: Vec<NewRow<'_>> = ids
+                        .iter()
+                        .enumerate()
+                        .map(|(k, id)| row(release, release * 100 + n, id, Some(k as i64)))
+                        .collect();
                     let parts = store.add(&format!("x{t}-{n}"), &rows, 1000).unwrap();
-                    assert_eq!(parts, vec![NewParts { file_id: release * 100 + n, count: rows_each, first: 0, last: rows_each - 1 }]);
+                    assert_eq!(
+                        parts,
+                        vec![NewParts { file_id: release * 100 + n, count: rows_each, first: 0, last: rows_each - 1 }]
+                    );
                     let keys: Vec<(i64, &[u8])> = ids.iter().map(|id| (release, id.as_slice())).collect();
-                    assert!(store.has(&keys).unwrap().into_iter().all(|known| known), "save {t}-{n} doesnt see its rows");
+                    assert!(
+                        store.has(&keys).unwrap().into_iter().all(|known| known),
+                        "save {t}-{n} doesnt see its rows"
+                    );
                 }
             });
         }
     });
     let took = started.elapsed();
-    assert_eq!(store.segment_count().unwrap() as i64, threads * per * rows_each);
+    assert_eq!(store.segment_count().unwrap(), threads * per * rows_each);
     took
 }
 
@@ -621,7 +758,12 @@ fn many_saves_at_once_each_see_their_rows_committed() {
     eprintln!("48 threads x 40 saves x 20 rows: {took:?}");
     // each save waits under its own transaction
     let mut asked = 0;
-    store.settle(|_| { asked += 1; Ok(Ended::Running) }).unwrap();
+    store
+        .settle(|_| {
+            asked += 1;
+            Ok(Ended::Running)
+        })
+        .unwrap();
     assert_eq!(asked, 48 * 40);
 }
 
@@ -632,7 +774,10 @@ fn saves_contending_for_files_timed() {
     for (threads, rows) in [(32, 20), (32, 200), (64, 20)] {
         let (_dir, store) = store();
         let took = many_saves_at_once(&store, threads, 100, rows);
-        eprintln!("{threads} threads x 100 saves x {rows} rows: {took:?}, {} saves/s", (threads * 100) as f64 / took.as_secs_f64());
+        eprintln!(
+            "{threads} threads x 100 saves x {rows} rows: {took:?}, {} saves/s",
+            (threads * 100) as f64 / took.as_secs_f64()
+        );
     }
 }
 
@@ -655,7 +800,11 @@ fn saves_of_one_release_one_after_another_each_see_the_last() {
             // the file's parts so far count: a part saved earlier isnt gained again
             let part = n / 2;
             let gained = store.add(&format!("m{n}"), &[row(17, 170, &id, Some(part))], 100).unwrap();
-            let want = if n % 2 == 0 { vec![NewParts { file_id: 170, count: 1, first: part, last: part }] } else { Vec::new() };
+            let want = if n % 2 == 0 {
+                vec![NewParts { file_id: 170, count: 1, first: part, last: part }]
+            } else {
+                Vec::new()
+            };
             assert_eq!(gained, want, "save {n}");
         }
     });
@@ -683,10 +832,12 @@ fn a_failing_write_connection_fails_every_queued_save() {
         held.wait();
         let saves: Vec<_> = [a, b, c]
             .into_iter()
-            .map(|r| scope.spawn(move || {
-                let id = format!("<{r}>").into_bytes();
-                store.add(&format!("x{r}"), &[row(r, r * 10, &id, Some(1))], 100).map(|_| ())
-            }))
+            .map(|r| {
+                scope.spawn(move || {
+                    let id = format!("<{r}>").into_bytes();
+                    store.add(&format!("x{r}"), &[row(r, r * 10, &id, Some(1))], 100).map(|_| ())
+                })
+            })
             .collect();
         assert!(holder.join().is_err());
         for save in saves {
@@ -717,7 +868,9 @@ fn a_leader_that_panics_mid_commit_leaves_later_saves_to_complete() {
     std::thread::scope(|scope| {
         let saves: Vec<_> = [(b, &b"<b1>"[..]), (c, &b"<c1>"[..]), (a, &b"<a2>"[..])]
             .into_iter()
-            .map(|(r, id)| scope.spawn(move || store.add(&format!("x{r}"), &[row(r, r * 10, id, Some(1))], 100).map(|_| ())))
+            .map(|(r, id)| {
+                scope.spawn(move || store.add(&format!("x{r}"), &[row(r, r * 10, id, Some(1))], 100).map(|_| ()))
+            })
             .collect();
         for save in saves {
             let error = format!("{:#}", save.join().unwrap().unwrap_err());
