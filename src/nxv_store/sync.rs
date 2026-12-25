@@ -64,6 +64,7 @@ pub fn sync_dir(dir: &std::path::Path) -> io::Result<()> {
 /// Raises the open-file soft limit toward `want`, never past the hard limit or `kern.maxfilesperproc` (setrlimit
 /// fails above it on macOS). Returns the limit now in force.
 pub fn raise_open_files(want: u64) -> io::Result<u64> {
+    #[cfg_attr(not(target_vendor = "apple"), allow(unused_mut))]
     let mut cap = want;
     #[cfg(target_vendor = "apple")]
     {
