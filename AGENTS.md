@@ -25,10 +25,12 @@ What the data folder still holds and Atlas still uses:
 - **`config.toml`** (and `gemini.json`): settings and logins. Never commit them.
 - **`article-store/`** (`articles.db`, `articles.s{N}.db`): the local article store (`src/article_local/`), still SQLite.
   Don't delete it: PostgreSQL counts the articles in it.
-- **`header-store/`**: per-day `.nxv` header files, and the Tantivy word index under `_state/words`. Don't delete it:
-  it holds articles that aren't linked into releases yet, and nothing else has them.
-- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: picture caches. Posters are named by title
-  (`{kind}_{tmdb_id}.jpg`), the others by content hash.
+- **`header-store/`**: one folder per PostgreSQL catalogue, `catalogs/<id>/`, with per-day `.nxv` header files by group
+  and the Tantivy word index under `_state/words`. Don't delete it: it holds articles that aren't linked into releases
+  yet, and nothing else has them.
+- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: pictures. Posters are named by title
+  (`{kind}_{tmdb_id}.jpg`), the others by content hash. Don't clear them to free space: getting the pictures back
+  costs Usenet and API reads.
 - **`ext-dumps/`**: dumps of slow-to-refetch data that `--dump-ext` writes and `--restore-ext` reads.
 - **`overview/`**, **`nzb-spool/`**, `server-bans`, `bg_indexer.pid`, `status.json`, `stats.json`, and the logs.
 
