@@ -2425,7 +2425,7 @@ fn same_picture_html(rows: &[(ReleaseRow, crate::images::step::Tie)]) -> String 
         .iter()
         .map(|(r, tie)| {
             format!(
-                "<tr><td><a href=\"/ui/release?id={}\">{}</a></td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                "<tr><td class=\"name\"><a href=\"/ui/release?id={}\">{}</a></td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
                 r.id,
                 escape(&r.name),
                 escape(&r.group_name),
@@ -2447,7 +2447,7 @@ fn same_film_html(rows: &[ReleaseRow]) -> String {
         .iter()
         .map(|r| {
             format!(
-                "<tr><td><a href=\"/ui/release?id={}\">{}</a></td><td class=\"num\">{}</td></tr>",
+                "<tr><td class=\"name\"><a href=\"/ui/release?id={}\">{}</a></td><td class=\"num\">{}</td></tr>",
                 r.id,
                 escape(&r.name),
                 escape(&fmt_size(r.size))
@@ -3214,8 +3214,13 @@ mod tests {
     fn stills_link_their_jpeg_and_say_where_they_are() {
         assert_eq!(same_film_html(&[]), "");
         let other = ReleaseRow { id: 9, name: "<A>.Film".into(), size: Some(1 << 30), ..Default::default() };
-        let html = same_film_html(&[other]);
-        assert!(html.contains("/ui/release?id=9") && html.contains("&lt;A&gt;.Film"), "{html}");
+        let html = same_film_html(std::slice::from_ref(&other));
+        assert!(html.contains("<td class=\"name\"><a href=\"/ui/release?id=9\">&lt;A&gt;.Film</a></td>"), "{html}");
+        let pic_html = same_picture_html(&[(other, crate::images::step::Tie::Same)]);
+        assert!(
+            pic_html.contains("<td class=\"name\"><a href=\"/ui/release?id=9\">&lt;A&gt;.Film</a></td>"),
+            "{pic_html}"
+        );
         assert_eq!(stills_html(7, &[], None), "");
         let html = stills_html(7, &[(25, Some(1_834_500), 960, 540), (50, None, 960, 540)], None);
         assert!(html.contains("<img src=\"/ui/still?id=7&amp;at=25\" width=\"960\" height=\"540\""), "{html}");
@@ -3881,5 +3886,15 @@ mod tests {
             assert!(html.contains(&format!("Compilation Date: <code>{BUILD_DATE}</code>")), "{html}");
             assert!(html.contains("https://www.patreon.com/cw/xbmc4lyfe"), "{html}");
         }
+    }
+
+    #[test]
+    fn table_css_hardens_wrapping_and_day_column_widths() {
+        let css = include_str!("../assets/web.css");
+        assert!(css.contains("min-width: min(16rem, 60vw)"), "td.name min-width missing");
+        assert!(css.contains("td.wrap-main"), "td.wrap-main missing");
+        assert!(css.contains("td.wrap"), "td.wrap missing");
+        assert!(css.contains("table.day td.name { width: 78%"), "table.day width fix missing");
+        assert!(css.contains(".meta table.headers td.name { max-width: none; }"), "headers max-width override missing");
     }
 }
