@@ -70,6 +70,7 @@ mod linker_stage;
 pub(crate) mod media_counts;
 pub mod migrate;
 pub(crate) mod outage;
+pub(crate) mod reaper;
 pub mod release_queue;
 pub mod release_reader;
 pub mod release_writer;

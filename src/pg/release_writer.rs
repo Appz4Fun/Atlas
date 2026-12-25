@@ -420,6 +420,19 @@ impl Drop for Local {
     }
 }
 
+fn record_indexed(tx: &mut Transaction<'_>, release_ids: &[i64], now: i64) -> Result<()> {
+    if release_ids.is_empty() {
+        return Ok(());
+    }
+    tx.execute_typed(
+        "insert into release_indexed (release_id, at)
+         select unnest($1::bigint[]), $2
+         on conflict (release_id) do nothing",
+        &[(&release_ids, Type::INT8_ARRAY), (&now, Type::INT8)],
+    )?;
+    Ok(())
+}
+
 fn flush(
     tx: &mut Transaction<'_>,
     group: &str,
@@ -439,6 +452,8 @@ fn flush(
     copy_input(tx, batch, *timing_key)?;
     let release = tx.query_typed_one(WRITE_RELEASES, &[(&group, Type::TEXT)])?;
     stats.releases += release.get::<_, i64>(0) as u64;
+    let fresh_ids: Vec<i64> = release.try_get(1)?;
+    record_indexed(tx, &fresh_ids, now)?;
     let articles = tx.query_typed_one(WRITE_ARTICLES, &[(&group, Type::TEXT)])?;
     stats.files += articles.get::<_, i64>(0) as u64;
     let parts = articles.get::<_, i64>(1) as u64;
@@ -598,8 +613,10 @@ fn flush_local(
     }
     let release = tx.query_typed_one(WRITE_RELEASES_FOLD, &[])?;
     stats.releases += release.get::<_, i64>(0) as u64;
+    let fresh_ids: Vec<i64> = release.try_get(1)?;
+    record_indexed(tx, &fresh_ids, now)?;
     // releases made by this statement have no articles in the local store yet: theirs arent looked up
-    let fresh_releases: HashSet<i64> = release.try_get::<_, Vec<i64>>(1)?.into_iter().collect();
+    let fresh_releases: HashSet<i64> = fresh_ids.into_iter().collect();
     let mut release_of = vec![None; heads.len()];
     for row in tx.query_typed(RELEASE_IDS, &[])? {
         release_of[usize::try_from(row.try_get::<_, i64>(0)?)?] = Some(row.try_get::<_, i64>(1)?);

@@ -380,7 +380,7 @@ impl Queue {
                 source=i64::from(name.source);
                 tx.execute("update releases set display_name=coalesce($2,display_name),is_obfuscated=coalesce($3,is_obfuscated),name_source=$4 where id=$1",&[&claim.id,&name.display_name,&name.obfuscated,&source])?;
             }
-            if !applied.no_state {write_state(&mut tx,applied)?;}
+            if !applied.no_state {write_state(&mut tx,applied,now)?;}
             walk::finish_in(&mut tx,claim,applied)?;
             if claim.lane==Lane::Db && let Some(at)=applied.queue_at {
                 tx.execute("update pp_queue set due_at=$2,work_serial=work_serial+1,lease_token=null,lease_until=null,lease_epoch=null where release_id=$1",&[&claim.id,&at])?;
@@ -496,7 +496,7 @@ fn check_receipt(row: &postgres::Row, claim: &Claim, visit: &Visit) -> Result<()
     Ok(())
 }
 
-fn write_state(tx: &mut postgres::Transaction<'_>, a: &Applied) -> Result<()> {
+fn write_state(tx: &mut postgres::Transaction<'_>, a: &Applied, now: i64) -> Result<()> {
     tx.execute("insert into pp_state as old(release_id,done,failed,net_wanted,db_attempts,net_attempts,net_next_at,parts_seen,last_error,rerun_gen,rerun_mask,net_transient,net_left)
         values($1::bigint,$2::bigint & ~$4::bigint,$3::bigint & ~$2::bigint & ~$4::bigint,case when ($5::bigint & ~($2::bigint & ~$4::bigint) & ~($3::bigint & ~$4::bigint))<>0 then true end,coalesce($6::bigint,0),coalesce($7::bigint,0),coalesce($8::bigint,0),coalesce($9::bigint,0),$10::text,case when $4::bigint<>0 then 1 else 0 end,$4::bigint,$11::bigint,nullif($5::bigint & ~($2::bigint & ~$4::bigint) & ~($3::bigint & ~$4::bigint),0))
         on conflict(release_id) do update set done=(old.done|$2::bigint) & ~$4::bigint,failed=(old.failed|$3::bigint) & ~$2::bigint & ~$4::bigint,
@@ -505,6 +505,18 @@ fn write_state(tx: &mut postgres::Transaction<'_>, a: &Applied) -> Result<()> {
         net_next_at=coalesce($8::bigint,old.net_next_at),parts_seen=coalesce($9::bigint,old.parts_seen),last_error=$10::text,rerun_gen=old.rerun_gen+case when $4::bigint<>0 then 1 else 0 end,rerun_mask=old.rerun_mask|$4::bigint,net_transient=coalesce($11::bigint,old.net_transient)",
         &[&a.release_id,&a.set_done,&a.set_failed,&a.clear,&a.net_mask,&a.db_attempts,&a.net_attempts,&a.net_next_at,&a.parts_seen,&a.error,&a.net_transient])?;
     tx.execute(NET_RANK, &[&a.release_id])?;
+    tx.execute(
+        "insert into release_indexed (release_id, at)
+         select s.release_id, $2
+         from pp_state s
+         join releases r on r.id = s.release_id
+         where s.release_id = $1
+           and r.complete
+           and s.net_wanted is not true
+           and s.net_left is null
+         on conflict (release_id) do update set at = greatest(release_indexed.at, excluded.at)",
+        &[&a.release_id, &now],
+    )?;
     Ok(())
 }
 

@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 
-use super::{Ended, FILE, NewParts, NewRow, Shard};
+use super::{Ended, FILE, NewParts, NewRow, Shard, VacuumOptions};
 
 /// The shards a store is split into when first opened by a build that splits it. A store keeps the number it was
 /// split into (`meta` key `shards`), so changing this changes only stores made or split afterwards.
@@ -65,8 +65,12 @@ impl Store {
     /// Open the store the indexer writes in `dir`, splitting an unsplit one and making missing shards. `catalogue`
     /// names the PostgreSQL catalogue whose ids the rows carry; a store filled for another one is refused.
     pub(crate) fn open_writer(dir: &Path, catalogue: &str) -> Result<Self> {
+        Self::open_writer_with_vacuum(dir, catalogue, VacuumOptions::default())
+    }
+
+    pub(crate) fn open_writer_with_vacuum(dir: &Path, catalogue: &str, vacuum: VacuumOptions) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let home = Shard::open_writer(&dir.join(FILE), catalogue, super::HOME_CACHE_KIB)?;
+        let home = Shard::open_writer_with_vacuum(&dir.join(FILE), catalogue, super::HOME_CACHE_KIB, vacuum)?;
         let (boundary, count, token) = match split_of(&home)? {
             Some(split) => {
                 // an older build that doesnt split wrote here meanwhile: its newer releases would be looked for in shards
@@ -105,7 +109,8 @@ impl Store {
         };
         let mut shards = vec![home];
         for n in 0..count {
-            let shard = Shard::open_writer(&dir.join(shard_file(n)), catalogue, super::SHARD_CACHE_KIB)?;
+            let shard =
+                Shard::open_writer_with_vacuum(&dir.join(shard_file(n)), catalogue, super::SHARD_CACHE_KIB, vacuum)?;
             match shard.meta("shard_token")? {
                 Some(theirs) => ensure!(
                     theirs == token,
@@ -456,6 +461,18 @@ impl Store {
             }
         }
         Ok(added)
+    }
+
+    /// Run bounded incremental vacuum across shards with enough freelist pages, returning reclaimed pages.
+    pub(crate) fn vacuum_if_wanted(&self) -> Result<u64> {
+        let mut total = 0u64;
+        for shard in &self.shards {
+            let pages = shard.vacuum_if_wanted()?;
+            if pages > 0 {
+                total += pages;
+            }
+        }
+        Ok(total)
     }
 
     /// A fixture's `delete from segments where release_id = ..`.

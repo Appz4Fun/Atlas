@@ -671,6 +671,10 @@ impl Runtime {
         self.profile.headers.clone()
     }
 
+    pub(crate) fn schema(&self) -> &str {
+        &self.profile.storage.schema
+    }
+
     pub(crate) fn header_config(&self) -> Result<HeaderStoreConfig> {
         self.owner.epoch().context("native owner epoch is unavailable")?.catalog().header_config(&self.profile.headers)
     }
