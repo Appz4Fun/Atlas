@@ -11,6 +11,18 @@ pub(super) fn unavailable()->ApiResponse {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<error code=\"900\" description=\"Native catalog temporarily unavailable\"/>".into())}
 }
 
+const DEFAULT_SPOOL_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
+
+fn spool_min_free_bytes() -> u64 {
+    spool_min_free_bytes_from(std::env::var("ATLAS_NZB_SPOOL_MIN_FREE_MB").ok().as_deref())
+}
+
+fn spool_min_free_bytes_from(raw: Option<&str>) -> u64 {
+    raw.and_then(|s| s.trim().parse::<u64>().ok())
+        .and_then(|mb| mb.checked_mul(1024 * 1024))
+        .unwrap_or(DEFAULT_SPOOL_MIN_FREE_BYTES)
+}
+
 pub(crate) fn spools()->Result<Arc<crate::nzb_spool::Pool>> {
     static POOL:Mutex<Option<(PathBuf,Arc<crate::nzb_spool::Pool>)>>=Mutex::new(None);
     let root=crate::paths::app_dir().join("nzb-spool");
@@ -22,7 +34,7 @@ pub(crate) fn spools()->Result<Arc<crate::nzb_spool::Pool>> {
     // Disk/concurrency admission, never a truncation of a stored name or body.
     // The shared pool accounts permits until sending/cancellation drops them.
     let pool=crate::nzb_spool::Pool::new(root.clone(),crate::nzb_spool::Limits {
-        requests:16,per_request_bytes:16*1024*1024*1024,total_bytes:64*1024*1024*1024,free_bytes:128*1024*1024*1024})?;
+        requests:16,per_request_bytes:16*1024*1024*1024,total_bytes:64*1024*1024*1024,free_bytes:spool_min_free_bytes()})?;
     *slot=Some((root,pool.clone()));Ok(pool)
 }
 
