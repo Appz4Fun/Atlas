@@ -20,15 +20,31 @@ jobs:
           - os: macos-latest
             suffix: ""
             artifact: atlas-macos
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
+      # tests/privacy_guardrails.rs reads the commit history
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/private-deps
+        with:
+          nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
 
       # installs the version pinned in rust-toolchain.toml (with rustfmt + clippy)
       - name: Install Rust
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      # Build scripts and tests don't need the keys, so they're gone before any of that runs.
+      - name: Fetch dependencies, then remove the deploy keys
+        run: |
+          cargo fetch --locked
+          rm -rf "$RUNNER_TEMP/deps-ssh"
+
+      # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
+      # source.
 
       - name: Test
         run: cargo test --locked
@@ -50,7 +66,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
-    runs-on: [self-hosted, home-linux-small]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 

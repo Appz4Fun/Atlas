@@ -54,7 +54,8 @@ fn helper_writers_save_beside_the_owner_only_on_its_epoch() {
     // a session naming no epoch still waits for the owner's lock, as before
     let mut plain = schema.pool.get().unwrap();
     plain.batch_execute("set lock_timeout = '500ms'").unwrap();
-    let error = super::release_writer::save(&mut plain, &[release("Plain.Blocked", "<plain@example.test>")], 1).unwrap_err();
+    let error =
+        super::release_writer::save(&mut plain, &[release("Plain.Blocked", "<plain@example.test>")], 1).unwrap_err();
     assert!(format!("{error:#}").contains("lock timeout"), "{error:#}");
 
     let refused: i64 = runtime
@@ -86,7 +87,9 @@ fn concurrent_saves_of_one_group_are_merged_and_all_land() {
         let saves: Vec<_> = (0..jobs)
             .map(|n| {
                 let native = native.clone();
-                tokio::spawn(async move { native.save(vec![release(&format!("Merged.{n}"), &format!("<m{n}@example.test>"))]).await })
+                tokio::spawn(async move {
+                    native.save(vec![release(&format!("Merged.{n}"), &format!("<m{n}@example.test>"))]).await
+                })
             })
             .collect();
         for save in saves {
@@ -164,7 +167,7 @@ fn big_jobs_of_one_group_save_by_shard_side_by_side_without_lock_timeouts() {
                 )?;
                 (row.get(0), row.get(1))
             };
-            assert!(top >= 16 && top < 64, "shards past the old 16 are kept, none past 64: {top}");
+            assert!((16..64).contains(&top), "shards past the old 16 are kept, none past 64: {top}");
             assert_eq!(off, 0, "every shard row counts its shard's releases");
             Ok(())
         })

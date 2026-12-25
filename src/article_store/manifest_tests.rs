@@ -619,7 +619,7 @@ fn assert_lazy_failure_is_terminal(mode: u8) {
     match mode {
         0 => fs::remove_file(&path).unwrap(),
         1 => fs::write(&path, b"xyz").unwrap(),
-        2 => fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap(),
+        2 => fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap(),
         _ => unreachable!(),
     }
     let result = snapshot.read_field_range(&token, 0, &mut [0; 3], deadline());

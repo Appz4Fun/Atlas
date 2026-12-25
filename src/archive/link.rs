@@ -9,13 +9,14 @@ use std::sync::LazyLock;
 
 use md5::{Digest, Md5};
 
+use crate::catalog_facts::{FileInfo, SegmentPick, SegmentRef};
 use crate::config::{ArchiveConfig, Config};
 use crate::par2::{self, Par2File};
 use crate::postprocess::bodies::PAST_BUDGET;
 use crate::postprocess::step::{
-    BodyRequest, Got, Needs, Outcome, ReleaseInfo, Reruns, Step, StepCtx, StepError, StepId, StepMask, StepMutation, StepWrite, mask,
+    BodyRequest, Got, Needs, Outcome, ReleaseInfo, Reruns, Step, StepCtx, StepError, StepId, StepMask, StepMutation,
+    StepWrite, mask,
 };
-use crate::catalog_facts::{FileInfo, SegmentPick, SegmentRef};
 
 use super::names::best_name;
 use super::steps::{fetch_one, first_article};
@@ -60,11 +61,26 @@ const JOIN_GAP_SECS: f64 = 60.0;
 /// The steps a rename runs again, database ones and network ones.
 static ON_RENAME: LazyLock<(StepMask, StepMask)> = LazyLock::new(|| {
     // The native registry's rename policy, without constructing service-backed steps.
-    crate::postprocess::steps::catalog().iter().filter(|s| matches!(s.name,
-        "upload_link" | "predb_match" | "category" | "media_parse" | "opensubtitles_imdb" | "media_lookup" | "media_nfo"
-    )).fold((0, 0), |(db, net), s| {
-        if s.needs == Needs::Database { (db | mask(s.id), net) } else { (db, net | mask(s.id)) }
-    })
+    crate::postprocess::steps::catalog()
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.name,
+                "upload_link"
+                    | "predb_match"
+                    | "category"
+                    | "media_parse"
+                    | "opensubtitles_imdb"
+                    | "media_lookup"
+                    | "media_nfo"
+            )
+        })
+        .fold(
+            (0, 0),
+            |(db, net), s| {
+                if s.needs == Needs::Database { (db | mask(s.id), net) } else { (db, net | mask(s.id)) }
+            },
+        )
 });
 
 fn is_par2_name(name: &str) -> bool {
@@ -204,8 +220,8 @@ pub(crate) struct Candidate {
 
 impl Candidate {
     /// Checked storage adapters supply read facts, never mutation authority.
-    pub(crate) fn from_read(id:i64,bytes:i64,parts:i64,file:FileInfo,apart:f64,clock:Option<Clock>)->Self {
-        Self {id,bytes,parts,file,apart,clock}
+    pub(crate) fn from_read(id: i64, bytes: i64, parts: i64, file: FileInfo, apart: f64, clock: Option<Clock>) -> Self {
+        Self { id, bytes, parts, file, apart, clock }
     }
 }
 
@@ -323,14 +339,19 @@ impl LinkStep {
         // back the release's later steps, and a row of a post cut across groups misses its siblings' small files for
         // good. A release that grows is looked at again
         let wait_until = (out_of_bodies && found.is_empty() && !missing.is_empty()).then_some(now + RESUME_SECS);
-        let mut writes: Vec<StepWrite> =
-            tried.iter().map(|other| StepWrite::for_mutation(me.id, StepMutation::RememberUploadCandidate { candidate_id: *other })).collect();
+        let mut writes: Vec<StepWrite> = tried
+            .iter()
+            .map(|other| StepWrite::for_mutation(me.id, StepMutation::RememberUploadCandidate { candidate_id: *other }))
+            .collect();
         if found.is_empty() {
             let matched = !have.is_empty();
             return Ok(Outcome { matched, writes, wait_until, ..Default::default() });
         }
         for (row, file_id) in &found {
-            writes.push(StepWrite::for_mutation(me.id, StepMutation::PlaceBesideFile { row_id: *row,owner_id: me.id,par2_file: Some(file_id.to_vec()) }));
+            writes.push(StepWrite::for_mutation(
+                me.id,
+                StepMutation::PlaceBesideFile { row_id: *row, owner_id: me.id, par2_file: Some(file_id.to_vec()) },
+            ));
         }
         // the pictures step reads what's linked in: run again, now there's more
         let rerun = mask(crate::images::step::IMAGES_STEP);
@@ -358,7 +379,8 @@ impl LinkStep {
         }
         let mut inventory = par2::inventory(&body);
         if !inventory.complete {
-            let last = ctx.segments(file.id, &SegmentPick::Last(1)).map_err(StepError::from_inventory)?.into_iter().last();
+            let last =
+                ctx.segments(file.id, &SegmentPick::Last(1)).map_err(StepError::from_inventory)?.into_iter().last();
             if let Some(last) = last.filter(|s| first.as_ref().is_none_or(|f| s.message_id != f.message_id))
                 && let Some(more) = fetch_one(ctx, &last, &file.filename)?
             {
@@ -422,9 +444,12 @@ impl LinkStep {
         let (db, net) = *ON_RENAME;
         let now = chrono::Utc::now().timestamp();
         Ok(vec![
-            StepWrite::for_mutation(me.id, StepMutation::NameUploadLead { lead_id: lead,name,source: NAME_SOURCE_PAR2 }),
-            StepWrite::for_mutation(me.id, StepMutation::RerunUploadLead { lead_id: lead,clear: db | net,net }),
-            StepWrite::for_mutation(me.id, StepMutation::QueueUploadLead { lead_id: lead,due_at: now }),
+            StepWrite::for_mutation(
+                me.id,
+                StepMutation::NameUploadLead { lead_id: lead, name, source: NAME_SOURCE_PAR2 },
+            ),
+            StepWrite::for_mutation(me.id, StepMutation::RerunUploadLead { lead_id: lead, clear: db | net, net }),
+            StepWrite::for_mutation(me.id, StepMutation::QueueUploadLead { lead_id: lead, due_at: now }),
         ])
     }
 }
@@ -577,23 +602,27 @@ impl Step for LinkStep {
         // a row that isn't one of the files read so far may be one of those not read yet
         let tried = if unknown == 0 { tried } else { Vec::new() };
         let mut writes: Vec<StepWrite> = kept;
-        writes.extend(tried.iter().map(|other| StepWrite::for_mutation(id, StepMutation::RememberUploadCandidate { candidate_id: *other })));
+        writes.extend(
+            tried.iter().map(|other| {
+                StepWrite::for_mutation(id, StepMutation::RememberUploadCandidate { candidate_id: *other })
+            }),
+        );
         // every file of the set, the ones too small or too alike to look for too: the upload isn't whole without them
         let looks_for = inventory.files.len() as i64 + unknown;
         if found.is_empty() {
             // what it looks for may be known better now
             if let Some(lead) = mine {
-                writes.push(StepWrite::for_mutation(id, StepMutation::LinkUploadRecovery { lead_id: lead,wanted: looks_for,set_id: set }));
+                writes.push(StepWrite::for_mutation(
+                    id,
+                    StepMutation::LinkUploadRecovery { lead_id: lead, wanted: looks_for, set_id: set },
+                ));
             }
             return Ok(Outcome { matched: mine.is_some(), writes, wait_until, ..Default::default() });
         }
         // the uploads this joins: its own, and any a file it found leads. The biggest file leads them all
         let mut uploads: Vec<(i64, i64)> = Vec::new();
         if let Some(lead) = mine {
-            uploads.push((
-                lead,
-                ctx.data().release_size(lead)?.unwrap_or(0),
-            ));
+            uploads.push((lead, ctx.data().release_size(lead)?.unwrap_or(0)));
         }
         for (candidate, _) in &found {
             let leads = ctx.data().upload_is_lead(candidate.id)?;
@@ -612,13 +641,18 @@ impl Step for LinkStep {
             // participants, soo an upload too big to move fails this step for the release (`OverAdmission`) instead
             // of the settlement, which on a big enough upload ended the owner session on every start.
             ctx.data().upload_members(*old)?;
-            writes.push(StepWrite::for_mutation(id, StepMutation::MoveUpload { from_id: *old,to_id: lead }));
+            writes.push(StepWrite::for_mutation(id, StepMutation::MoveUpload { from_id: *old, to_id: lead }));
         }
         for (candidate, file) in &found {
-            writes
-                .push(StepWrite::for_mutation(id, StepMutation::LinkUploadData { member_id: candidate.id,lead_id: lead,par2_file: file.file_id }));
+            writes.push(StepWrite::for_mutation(
+                id,
+                StepMutation::LinkUploadData { member_id: candidate.id, lead_id: lead, par2_file: file.file_id },
+            ));
         }
-        writes.push(StepWrite::for_mutation(id, StepMutation::LinkUploadRecovery { lead_id: lead,wanted: looks_for,set_id: set }));
+        writes.push(StepWrite::for_mutation(
+            id,
+            StepMutation::LinkUploadRecovery { lead_id: lead, wanted: looks_for, set_id: set },
+        ));
         writes.push(StepWrite::for_mutation(id, StepMutation::ClearContentFingerprint));
         writes.extend(self.lead_writes(ctx, lead, &inventory.files)?);
         Ok(Outcome { matched: true, writes, wait_until, ..Default::default() })

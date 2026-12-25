@@ -136,10 +136,14 @@ pub fn spawn(cfg: &crate::config::HeaderStoreConfig) -> anyhow::Result<()> {
     load_claimed(&state_dir);
     use anyhow::Context;
     let (store, opened) = Store::open(
-        StoreConfig { bounded_maps: true, retention: crate::config::header_store_retention(), ..StoreConfig::new(&root) },
+        StoreConfig {
+            bounded_maps: true,
+            retention: crate::config::header_store_retention(),
+            ..StoreConfig::new(&root)
+        },
         keep_now(),
     )
-        .with_context(|| format!("opening header store {}", root.display()))?;
+    .with_context(|| format!("opening header store {}", root.display()))?;
     eprintln!(
         "header store: {} segments, {} blocks; {} logs replayed ({} rows), {} already committed",
         opened.segments, opened.blocks, opened.logs_replayed, opened.rows_replayed, opened.logs_already_committed
@@ -212,8 +216,11 @@ impl Fetch {
 
     /// Close admission and join only this request's admitted capture jobs and
     /// exact acknowledgment. This await is never canceled by production stop.
-    pub async fn finish(self)->anyhow::Result<()> {
-        if let Some((store,request))=self.0 {request.finish(store).await?;}Ok(())
+    pub async fn finish(self) -> anyhow::Result<()> {
+        if let Some((store, request)) = self.0 {
+            request.finish(store).await?;
+        }
+        Ok(())
     }
 }
 

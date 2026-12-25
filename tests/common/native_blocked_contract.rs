@@ -174,11 +174,11 @@ fn blocked_readers() {
     harness.start_words();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok(page) = harness.with_reader(|view| view.api_query("findable", None, None, 0, 10)) {
-            if page.rows.iter().map(|row| row.id).collect::<Vec<_>>() == [ids.shown] {
-                assert_eq!(page.total, Some(1));
-                break;
-            }
+        if let Ok(page) = harness.with_reader(|view| view.api_query("findable", None, None, 0, 10))
+            && page.rows.iter().map(|row| row.id).collect::<Vec<_>>() == [ids.shown]
+        {
+            assert_eq!(page.total, Some(1));
+            break;
         }
         assert!(Instant::now() < deadline, "real native keeper did not publish expected visible row");
         std::thread::sleep(Duration::from_millis(20));

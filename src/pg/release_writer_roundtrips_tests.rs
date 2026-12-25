@@ -80,8 +80,10 @@ fn release(name: &str, message_id: &str) -> Release {
 /// The relay's address in place of the server's in a key=value connection string.
 fn through(url: &str, port: u16) -> (String, String) {
     let value = |key: &str| url.split_whitespace().find_map(|kv| kv.strip_prefix(key)).map(str::to_owned);
-    let upstream = format!("{}:{}", value("host=").unwrap_or("localhost".into()), value("port=").unwrap_or("5432".into()));
-    let rest: Vec<&str> = url.split_whitespace().filter(|kv| !kv.starts_with("host=") && !kv.starts_with("port=")).collect();
+    let upstream =
+        format!("{}:{}", value("host=").unwrap_or("localhost".into()), value("port=").unwrap_or("5432".into()));
+    let rest: Vec<&str> =
+        url.split_whitespace().filter(|kv| !kv.starts_with("host=") && !kv.starts_with("port=")).collect();
     (upstream, format!("{} host=127.0.0.1 port={port}", rest.join(" ")))
 }
 

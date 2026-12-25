@@ -227,8 +227,9 @@ Xref: news.example alt.binaries.movies:11666417361 alt.binaries.hdtv:42\r\n";
         seed(&runtime, now, &[1, 2, 4]);
         let server = peer(now, true, None);
         let net = net();
-        let pool =
-            Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0));
+        let pool = Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+        );
         let mut service = Service::new(&runtime.owner, &runtime.db, pool.clone(), store.clone(), &headers).unwrap();
         let mut observer = schema.pool.get().unwrap();
         let mut retry = || {

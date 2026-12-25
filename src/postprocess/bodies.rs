@@ -79,8 +79,8 @@ impl BodyFetcher {
         *self.config.write().unwrap() = config.clone();
     }
 
-    pub(super) fn service_io(&self)->(Arc<Pool>,tokio::runtime::Handle) {
-        (self.pool.clone(),self.handle.clone())
+    pub(super) fn service_io(&self) -> (Arc<Pool>, tokio::runtime::Handle) {
+        (self.pool.clone(), self.handle.clone())
     }
 
     /// `bodies_per_release`: what one release's run may fetch

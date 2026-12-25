@@ -261,9 +261,6 @@ impl WordIndex {
         doc
     }
 
-    /// A page of what matches `words` in `filter` with every tag in `tags`, sorted `by`, and how many match.
-    #[allow(clippy::too_many_arguments)]
-
     /// the native keeper waits here between steps: `every`, or until a search asks.
     fn pause(&self, every: Duration) {
         let pulse = lock(&self.pulse);
@@ -973,7 +970,10 @@ mod tests {
             .unwrap();
         assert_eq!(ids(&by_name), [newer[0], newer[1]]);
         // words with nothing the index keeps match nothing here, and go to the database instead
-        assert!(index.count_native(&mut source, "---", Some(&movies), &[]).is_err(), "punctuation-only queries use the bounded PG catalog matcher");
+        assert!(
+            index.count_native(&mut source, "---", Some(&movies), &[]).is_err(),
+            "punctuation-only queries use the bounded PG catalog matcher"
+        );
         assert!(!searchable("---") && !searchable("") && !searchable(&"a".repeat(64)));
         assert!(searchable("batman 1080p") && searchable(&"a".repeat(63)));
         // a start too common to read every word of is the word alone: `bat` starts 31 releases' words and is none

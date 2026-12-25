@@ -596,7 +596,14 @@ fn claim_wanted(db: &dyn Sql, groups: &[(String, i64)], host: &str, now: i64) ->
     })?;
     let Some(r) = row else { return Ok(None) };
     let resume = r.get::<Option<String>>(3)?.zip(r.get::<Option<i64>>(4)?);
-    Ok(Some(Claim { group: r.get(0)?, day: r.get(1)?, server: host.to_string(), claimed_at: now, reread: r.get(2)?, resume }))
+    Ok(Some(Claim {
+        group: r.get(0)?,
+        day: r.get(1)?,
+        server: host.to_string(),
+        claimed_at: now,
+        reread: r.get(2)?,
+        resume,
+    }))
 }
 
 /// The chunk `claim` takes after the days asked for: of each group its newest day pending or with a stale claim, then
@@ -622,7 +629,8 @@ fn claim_ordered(
     now: i64,
     oldest_first: bool,
 ) -> Result<Option<Claim>> {
-    let (order, pick, best, most) = if oldest_first { ("asc", "<=", "asc", "min") } else { ("desc", ">=", "desc", "max") };
+    let (order, pick, best, most) =
+        if oldest_first { ("asc", "<=", "asc", "min") } else { ("desc", ">=", "desc", "max") };
     let n = ranges.len() * 4;
     let rows = values_rows(ranges.len(), &["text", "bigint", "bigint", "bigint"], 0);
     let sql = format!(
@@ -677,7 +685,14 @@ fn claim_one(db: &dyn Sql, sql: &str, values: &[crate::pg::sql::Value], host: &s
     })?;
     let Some(r) = row else { return Ok(None) };
     let resume = r.get::<Option<String>>(3)?.zip(r.get::<Option<i64>>(4)?);
-    Ok(Some(Claim { group: r.get(0)?, day: r.get(1)?, server: host.to_string(), claimed_at: now, reread: r.get(2)?, resume }))
+    Ok(Some(Claim {
+        group: r.get(0)?,
+        day: r.get(1)?,
+        server: host.to_string(),
+        claimed_at: now,
+        reread: r.get(2)?,
+        resume,
+    }))
 }
 
 /// The first of `rows`; an error past one, which a query here never returns.
@@ -1148,7 +1163,14 @@ mod tests {
             let a = claim(c, &groups, "a", 1000).unwrap().unwrap();
             assert_eq!(
                 a,
-                Claim { group: "g".into(), day: 20_000, server: "a".into(), claimed_at: 1000, reread: false, resume: None }
+                Claim {
+                    group: "g".into(),
+                    day: 20_000,
+                    server: "a".into(),
+                    claimed_at: 1000,
+                    reread: false,
+                    resume: None
+                }
             );
             let b = claim(c, &groups, "b", 1000).unwrap().unwrap();
             assert_eq!(b.day, 19_999);
@@ -1507,40 +1529,47 @@ mod tests {
     }
 
     #[test]
-    #[ignore="requires explicit isolated PostgreSQL and actual chunk-summary triggers"]
+    #[ignore = "requires explicit isolated PostgreSQL and actual chunk-summary triggers"]
     fn split_groups_summary_matches_pending_rows_across_all_trigger_changes() {
-        let schema=crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL");
-        let client=schema.pool.get().unwrap();let db=crate::pg::sql::Pg::new(client);
-        let check=|db:&dyn Sql,want:&[&str]| {
-            let original:Vec<String>=db.column("select distinct grp from backfill_chunks where state != 2 order by grp",vals![]).unwrap();
-            assert_eq!(split_groups(db).unwrap(),original,"summary must match the original row predicate");
-            assert_eq!(original,want.iter().map(|group|group.to_string()).collect::<Vec<_>>());
+        let schema = crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL");
+        let client = schema.pool.get().unwrap();
+        let db = crate::pg::sql::Pg::new(client);
+        let check = |db: &dyn Sql, want: &[&str]| {
+            let original: Vec<String> =
+                db.column("select distinct grp from backfill_chunks where state != 2 order by grp", vals![]).unwrap();
+            assert_eq!(split_groups(db).unwrap(), original, "summary must match the original row predicate");
+            assert_eq!(original, want.iter().map(|group| group.to_string()).collect::<Vec<_>>());
         };
-        check(&db,&[]);
+        check(&db, &[]);
         // Claimed and resting rows still count as unfinished; the old predicate
         // also includes any non-DONE state, rather than only PENDING/CLAIMED.
-        db.execute("insert into backfill_chunks(grp,day,state,claimed_at,failed_at) values
+        db.execute(
+            "insert into backfill_chunks(grp,day,state,claimed_at,failed_at) values
             ('a-done',1,2,null,null),('b-pending',1,0,null,100),('b-pending',2,1,100,null),
-            ('c-done',1,2,null,null),('d-other',1,3,null,null)",vals![]).unwrap();
-        check(&db,&["b-pending","d-other"]);
-        db.execute("update backfill_chunks set state=2 where grp='b-pending'",vals![]).unwrap();
-        check(&db,&["d-other"]);
-        db.execute("update backfill_chunks set state=0 where grp='c-done'",vals![]).unwrap();
-        check(&db,&["c-done","d-other"]);
-        db.execute("update backfill_chunks set grp='e-moved',state=2 where grp='d-other'",vals![]).unwrap();
-        check(&db,&["c-done"]);
-        let rollback:Result<()>=(&db as &dyn Sql).tx(|tx| {
-            tx.execute("update backfill_chunks set state=0 where grp='a-done'",vals![])?;
-            check(tx,&["a-done","c-done"]);
+            ('c-done',1,2,null,null),('d-other',1,3,null,null)",
+            vals![],
+        )
+        .unwrap();
+        check(&db, &["b-pending", "d-other"]);
+        db.execute("update backfill_chunks set state=2 where grp='b-pending'", vals![]).unwrap();
+        check(&db, &["d-other"]);
+        db.execute("update backfill_chunks set state=0 where grp='c-done'", vals![]).unwrap();
+        check(&db, &["c-done", "d-other"]);
+        db.execute("update backfill_chunks set grp='e-moved',state=2 where grp='d-other'", vals![]).unwrap();
+        check(&db, &["c-done"]);
+        let rollback: Result<()> = (&db as &dyn Sql).tx(|tx| {
+            tx.execute("update backfill_chunks set state=0 where grp='a-done'", vals![])?;
+            check(tx, &["a-done", "c-done"]);
             Err(crate::pg::sql::Error::Value("intentional fixture rollback".into()))
         });
-        assert!(rollback.is_err());check(&db,&["c-done"]);
-        db.execute("delete from backfill_chunks where grp='c-done'",vals![]).unwrap();
-        check(&db,&[]);
-        db.execute("update backfill_chunks set state=0",vals![]).unwrap();
-        check(&db,&["a-done","b-pending","e-moved"]);
-        db.execute("truncate backfill_chunks",vals![]).unwrap();
-        check(&db,&[]);
+        assert!(rollback.is_err());
+        check(&db, &["c-done"]);
+        db.execute("delete from backfill_chunks where grp='c-done'", vals![]).unwrap();
+        check(&db, &[]);
+        db.execute("update backfill_chunks set state=0", vals![]).unwrap();
+        check(&db, &["a-done", "b-pending", "e-moved"]);
+        db.execute("truncate backfill_chunks", vals![]).unwrap();
+        check(&db, &[]);
     }
 
     #[test]
@@ -1570,7 +1599,10 @@ mod tests {
                         ahead.push(k2.day);
                         assert!(finish(c, &k2, 0).unwrap());
                     }
-                    assert!(!ahead.is_empty() && ahead.iter().all(|d| *d <= 20_003 + CLAIM_REACH + LOCKSTEP_DAYS), "{ahead:?}");
+                    assert!(
+                        !ahead.is_empty() && ahead.iter().all(|d| *d <= 20_003 + CLAIM_REACH + LOCKSTEP_DAYS),
+                        "{ahead:?}"
+                    );
                     read.extend(ahead);
                 }
                 assert!(k.day >= 20_000);
@@ -1679,9 +1711,16 @@ mod tests {
     fn a_failing_pending_day_holds_the_frontier_only_when_nothing_else_is_left() {
         both(|c| {
             let f = FRONTIER_FAILURES;
-            c.execute(&format!("insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
+            c.execute(
+                &format!(
+                    "insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
                 ('big',10,0,null,1,{f}),('big',11,0,null,1,{}),('small',12,0,null,null,null),
-                ('small',13,0,null,null,null)", f + 5), vals![]).unwrap();
+                ('small',13,0,null,null,null)",
+                    f + 5
+                ),
+                vals![],
+            )
+            .unwrap();
             let all: Vec<(String, i64)> = ["big", "small"].iter().map(|g| (g.to_string(), i64::MIN)).collect();
             let now = 2 + FAIL_REST_MOST;
             assert_eq!(frontier_oldest(c, &all, now).unwrap(), Some(12), "the failing days dont hold it");
@@ -1704,12 +1743,18 @@ mod tests {
         both(|c| {
             let lockstep = 7;
             let now = 100_000;
-            c.execute(&format!("insert into backfill_chunks(grp,day,state,server,claimed_at,failed_at,failures) values
+            c.execute(
+                &format!(
+                    "insert into backfill_chunks(grp,day,state,server,claimed_at,failed_at,failures) values
                 ('big',20743,1,'nh',{now},null,null),('big',20744,0,null,null,{now},3),
                 ('failing',20745,1,'nh',{now},null,4),('failing',20746,0,null,null,{now},5),
                 ('big',20751,0,null,null,null,null),('small1',20751,0,null,null,null,null),
                 ('small2',20752,0,null,null,null,null),('small3',20758,0,null,null,null,null),
-                ('small3',20759,0,null,null,null,null)"), vals![]).unwrap();
+                ('small3',20759,0,null,null,null,null)"
+                ),
+                vals![],
+            )
+            .unwrap();
             let all: Vec<(String, i64)> =
                 ["big", "failing", "small1", "small2", "small3"].iter().map(|g| (g.to_string(), i64::MIN)).collect();
             assert_eq!(frontier_oldest(c, &all, now).unwrap(), Some(20743 + CLAIM_REACH), "held CLAIM_REACH on");
@@ -1717,17 +1762,27 @@ mod tests {
             for _ in 0..3 {
                 let from: Vec<(String, i64)> = all.iter().map(|(g, o)| (g.clone(), (*o).max(20741))).collect();
                 let frontier = frontier_oldest(c, &from, now).unwrap().unwrap();
-                let ranges: Vec<(String, i64, i64)> = from.into_iter().map(|(g, o)| (g, o, frontier + lockstep)).collect();
+                let ranges: Vec<(String, i64, i64)> =
+                    from.into_iter().map(|(g, o)| (g, o, frontier + lockstep)).collect();
                 let k = claim_ordered(c, &ranges, &[], "idle", now, true).unwrap().unwrap();
                 got.push((k.group, k.day));
             }
             let want = [("big", 20751), ("small1", 20751), ("small2", 20752)];
             assert_eq!(got, want.map(|(g, d)| (g.to_string(), d)), "every ready day in the window, on idle workers");
             let frontier = 20743 + CLAIM_REACH;
-            let ranges: Vec<(String, i64, i64)> = all.iter().map(|(g, _)| (g.clone(), 20741, frontier + lockstep)).collect();
-            assert_eq!(claim_ordered(c, &ranges, &[], "idle", now, true).unwrap(), None, "small3's 20758 waits for big's day");
+            let ranges: Vec<(String, i64, i64)> =
+                all.iter().map(|(g, _)| (g.clone(), 20741, frontier + lockstep)).collect();
+            assert_eq!(
+                claim_ordered(c, &ranges, &[], "idle", now, true).unwrap(),
+                None,
+                "small3's 20758 waits for big's day"
+            );
             // and claim, by any server, gets the same: none of them is held to a group or its size
-            c.execute("update backfill_chunks set state = 0, server = null, claimed_at = null where day >= 20751", vals![]).unwrap();
+            c.execute(
+                "update backfill_chunks set state = 0, server = null, claimed_at = null where day >= 20751",
+                vals![],
+            )
+            .unwrap();
             assert!(claim_with(c, &all, "eweka", now, Some(20741)).unwrap().is_some_and(|k| k.day == 20751));
             assert!(claim_with(c, &all, "frugal", now, Some(20741)).unwrap().is_some_and(|k| k.day == 20751));
         });
@@ -1785,7 +1840,8 @@ mod tests {
     #[test]
     fn claimed_frontiers_preserve_expiry_nulls_bounds_and_stale_fallback() {
         both(|c| {
-            c.execute("insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
+            c.execute(
+                "insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
                 ('mixed',5,0,null,10000,1),('mixed',10,1,8199,null,null),
                 ('mixed',20,1,8200,null,null),('mixed',25,0,null,null,null),
                 ('mixed',30,1,8201,null,null),('mixed',40,1,8199,null,null),
@@ -1793,7 +1849,10 @@ mod tests {
                 ('mixed',70,2,null,null,null),
                 ('boundary',10,1,8199,null,null),('boundary',20,1,8200,null,null),
                 ('stale',10,1,8199,null,null),('stale',20,1,8198,null,null),
-                ('unknown',10,1,null,null,null)", vals![]).unwrap();
+                ('unknown',10,1,null,null,null)",
+                vals![],
+            )
+            .unwrap();
             for (groups, now, oldest, newest) in [
                 // pending 25 is within `CLAIM_REACH` of the live claims 20 and 30: it is the frontier both ways
                 (vec![("mixed", 0)], 10000, Some(25), Some(25)),
@@ -1821,11 +1880,15 @@ mod tests {
         both(|c| {
             for oldest_first in [true, false] {
                 wipe(c);
-                c.execute("insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
+                c.execute(
+                    "insert into backfill_chunks(grp,day,state,claimed_at,failed_at,failures) values
                     ('g',9,1,8199,null,null),('g',10,1,8199,null,null),
                     ('g',11,1,8200,null,null),('g',12,1,null,null,null),
                     ('g',13,0,null,10000,1),('g',14,0,null,null,null),
-                    ('g',15,1,8199,null,null),('g',16,1,8199,null,null)", vals![]).unwrap();
+                    ('g',15,1,8199,null,null),('g',16,1,8199,null,null)",
+                    vals![],
+                )
+                .unwrap();
                 let ranges = [("g".to_string(), 10, 15)];
                 let expected = if oldest_first { [10, 14, 15] } else { [15, 14, 10] };
                 for expected_day in expected {
@@ -1833,8 +1896,10 @@ mod tests {
                     assert_eq!(claimed.day, expected_day);
                     assert!(finish(c, &claimed, 10000).unwrap());
                 }
-                assert!(claim_ordered(c, &ranges, &[], "worker", 10000, oldest_first).unwrap().is_none(),
-                    "live, NULL-timed, resting and out-of-range rows cannot be claimed");
+                assert!(
+                    claim_ordered(c, &ranges, &[], "worker", 10000, oldest_first).unwrap().is_none(),
+                    "live, NULL-timed, resting and out-of-range rows cannot be claimed"
+                );
                 let expired = claim_ordered(c, &ranges, &[], "worker", 10001, oldest_first).unwrap().unwrap();
                 assert_eq!(expired.day, 11, "a claim exactly at the cutoff becomes stale one second later");
                 assert!(finish(c, &expired, 10001).unwrap());

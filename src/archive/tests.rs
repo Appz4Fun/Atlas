@@ -22,16 +22,27 @@ mod password_budget_tests {
         let mut candidates = wrong[..23].to_vec();
         candidates.push("secret".into());
         let mut budget = PasswordCandidateBudget::default();
-        assert_eq!(find_verified_password_with_budget([], &candidates, Some(&check), &mut budget).unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            find_verified_password_with_budget([], &candidates, Some(&check), &mut budget).unwrap().as_deref(),
+            Some("secret")
+        );
         assert_eq!(budget.used(), 24);
 
         let mut budget = PasswordCandidateBudget::default();
-        assert_eq!(find_verified_password_with_budget([], &wrong, Some(&check), &mut budget), Err(PasswordBudgetExhausted));
+        assert_eq!(
+            find_verified_password_with_budget([], &wrong, Some(&check), &mut budget),
+            Err(PasswordBudgetExhausted)
+        );
         assert_eq!(budget.used(), 24);
-        assert_eq!(find_verified_password_with_budget([], &["secret".into()], Some(&check), &mut budget), Err(PasswordBudgetExhausted));
+        assert_eq!(
+            find_verified_password_with_budget([], &["secret".into()], Some(&check), &mut budget),
+            Err(PasswordBudgetExhausted)
+        );
         assert_eq!(budget.used(), 24, "a later source gets no fresh allowance");
         let error: crate::postprocess::step::StepError = PasswordBudgetExhausted.into();
-        assert!(matches!(error, crate::postprocess::step::StepError::Retry(message) if message == "password candidate budget exhausted"));
+        assert!(
+            matches!(error, crate::postprocess::step::StepError::Retry(message) if message == "password candidate budget exhausted")
+        );
     }
 
     #[test]
@@ -39,11 +50,17 @@ mod password_budget_tests {
         let check = aes_check();
         let mut budget = PasswordCandidateBudget::default();
         for _ in 0..100 {
-            assert_eq!(find_verified_password_with_budget(["{{wrong-candidate-0}}"], &[], Some(&check), &mut budget).unwrap(), None);
+            assert_eq!(
+                find_verified_password_with_budget(["{{wrong-candidate-0}}"], &[], Some(&check), &mut budget).unwrap(),
+                None
+            );
         }
         let after_duplicates = budget.used();
         assert!(after_duplicates < 24);
-        assert_eq!(find_verified_password_with_budget(["{{secret}}"], &[], Some(&check), &mut budget).unwrap().as_deref(), Some("secret"));
+        assert_eq!(
+            find_verified_password_with_budget(["{{secret}}"], &[], Some(&check), &mut budget).unwrap().as_deref(),
+            Some("secret")
+        );
         assert_eq!(budget.used(), after_duplicates + 1, "a late valid candidate still fits after repeated filenames");
 
         let mut budget = PasswordCandidateBudget::default();
@@ -65,26 +82,44 @@ mod password_budget_tests {
         let rar = PasswordTest::from_bytes(&[
             0x0f, 0xcc, 0xf5, 0x00, 0x61, 0xff, 0xba, 0xd4, 0x3d, 0xcf, 0x68, 0x42, 0xb1, 0x49, 0xd5, 0xf5, 0xa2, 0xe7,
             0x82, 0x9b, 0x3a, 0xab, 0xe0, 0x37, 0xb0,
-        ]).unwrap();
+        ])
+        .unwrap();
         let mut budget = PasswordCandidateBudget::default();
-        assert_eq!(find_verified_password_with_budget([], &["F-UnK-NZBNF".into()], Some(&aes), &mut budget).unwrap(), None);
+        assert_eq!(
+            find_verified_password_with_budget([], &["F-UnK-NZBNF".into()], Some(&aes), &mut budget).unwrap(),
+            None
+        );
         let before = budget.used();
-        assert_eq!(find_verified_password_with_budget([], &["F-UnK-NZBNF".into()], Some(&rar), &mut budget).unwrap().as_deref(), Some("F-UnK-NZBNF"));
+        assert_eq!(
+            find_verified_password_with_budget([], &["F-UnK-NZBNF".into()], Some(&rar), &mut budget)
+                .unwrap()
+                .as_deref(),
+            Some("F-UnK-NZBNF")
+        );
         assert_eq!(budget.used(), before + 1);
     }
 
     #[test]
     fn uncheckable_explicit_hints_use_no_crypto_and_the_builtin_is_never_a_guess() {
-        let unsupported = PasswordTest::Rar5(rar::PasswordCheck { kdf: rar::MAX_KDF + 1, salt: [0; 16], check: [0; 8] });
+        let unsupported =
+            PasswordTest::Rar5(rar::PasswordCheck { kdf: rar::MAX_KDF + 1, salt: [0; 16], check: [0; 8] });
         let mut budget = PasswordCandidateBudget::default();
         for check in [None, Some(&unsupported)] {
-            assert_eq!(find_verified_password_with_budget(["password: explicit-secret"], &[], check, &mut budget).unwrap().as_deref(), Some("explicit-secret"));
+            assert_eq!(
+                find_verified_password_with_budget(["password: explicit-secret"], &[], check, &mut budget)
+                    .unwrap()
+                    .as_deref(),
+                Some("explicit-secret")
+            );
             assert_eq!(find_verified_password_with_budget([], &[], check, &mut budget).unwrap(), None);
         }
         assert_eq!(budget.used(), 0);
         let weak = PasswordTest::Zip(zip::PasswordCheck::Crypto { header: [0; 12], check: 0x99 });
         assert!(!weak.certain());
-        assert_eq!(find_verified_password_with_budget(["password: wrong"], &[], Some(&weak), &mut budget).unwrap(), None);
+        assert_eq!(
+            find_verified_password_with_budget(["password: wrong"], &[], Some(&weak), &mut budget).unwrap(),
+            None
+        );
         assert!(budget.used() > 0, "a weak ZipCrypto check is supported, not an unsupported-KDF fallback");
     }
 
@@ -94,7 +129,8 @@ mod password_budget_tests {
         let check = zip::list_head(&file).password_check.unwrap();
         let mut budget = PasswordCandidateBudget::default();
         assert_eq!(find_verified_password_with_budget(["{{wrong}}"], &[], Some(&check), &mut budget).unwrap(), None);
-        let password = find_verified_password_with_budget([], &["secret".into()], Some(&check), &mut budget).unwrap().unwrap();
+        let password =
+            find_verified_password_with_budget([], &["secret".into()], Some(&check), &mut budget).unwrap().unwrap();
         let unwrapped = crate::probe::nest::unwrap_nzb_with_password(&file, Some(&password));
         assert_eq!(unwrapped.inner.as_ref(), plain);
         assert_eq!(nzb::meta_password(&unwrapped.inner).as_deref(), Some("inner-secret"));
@@ -958,8 +994,8 @@ mod select_tests {
 
         // Release 652163000 (VariousPics-Part19): "RAR Passwurd: variouspics" in a 114-byte subject
         let raw_652163000: [u8; 25] = [
-            0x0f, 0xae, 0x2e, 0x03, 0xb4, 0xb8, 0x07, 0x34, 0x5a, 0xb4, 0xa1, 0x35, 0x2a, 0xb8, 0x0f, 0xee, 0x6b,
-            0xd5, 0xb1, 0x8b, 0xbd, 0xd4, 0x27, 0x06, 0x0a,
+            0x0f, 0xae, 0x2e, 0x03, 0xb4, 0xb8, 0x07, 0x34, 0x5a, 0xb4, 0xa1, 0x35, 0x2a, 0xb8, 0x0f, 0xee, 0x6b, 0xd5,
+            0xb1, 0x8b, 0xbd, 0xd4, 0x27, 0x06, 0x0a,
         ];
         let check_652163000 = super::PasswordTest::from_bytes(&raw_652163000).unwrap();
         let subj = r#"Various pictures - Part 19 - RAR Passwurd: variouspics [003/371] "VariousPics-Part19.part001.rar" yEnc (0001/1093)"#;
@@ -1086,7 +1122,6 @@ mod select_tests {
         assert_eq!(select::nfo_sources_with_par2(&files, &map)[0].filename, "obf_nfo_999");
         assert_eq!(select::nzb_sources_with_par2(&files, &map)[0].filename, "obf_nzb_888");
     }
-
 }
 
 // The former par2_reruns_go_to_incomplete_movies_and_tv_with_par2_files_and_no_set fixture

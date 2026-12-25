@@ -2,14 +2,20 @@
 use super::*;
 #[test]
 fn native_provider_binding_is_account_exact_and_does_not_expose_or_depend_on_password() {
-    let mut a=UsenetServer::new("EXAMPLE.INVALID","account-a","first",119);a.ssl=Some(false);
-    let mut b=a.clone();b.password="second".into();
-    let pool=Pool::new(&[a.clone(),b.clone()]);assert_eq!(pool.provider_binding_on(0).unwrap(),pool.provider_binding_on(1).unwrap());
-    b.username="account-b".into();let pool=Pool::new(&[a,b]);assert_ne!(pool.provider_binding_on(0).unwrap(),pool.provider_binding_on(1).unwrap());assert!(pool.provider_binding_on(2).is_err());
+    let mut a = UsenetServer::new("EXAMPLE.INVALID", "account-a", "first", 119);
+    a.ssl = Some(false);
+    let mut b = a.clone();
+    b.password = "second".into();
+    let pool = Pool::new(&[a.clone(), b.clone()]);
+    assert_eq!(pool.provider_binding_on(0).unwrap(), pool.provider_binding_on(1).unwrap());
+    b.username = "account-b".into();
+    let pool = Pool::new(&[a, b]);
+    assert_ne!(pool.provider_binding_on(0).unwrap(), pool.provider_binding_on(1).unwrap());
+    assert!(pool.provider_binding_on(2).is_err());
 }
 #[test]
 fn native_background_head_retains_the_actual_reply_source_and_preserves_all_provider_missing_rules() {
-    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         let mode=Arc::new(std::sync::atomic::AtomicU8::new(0));let mut configurations=Vec::new();let mut servers=Vec::new();let seen=Arc::new(Mutex::new(Vec::new()));
         for index in 0..2 {

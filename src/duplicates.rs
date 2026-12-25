@@ -139,8 +139,6 @@ pub enum Copy {
     Alt,
 }
 
-/// A release's (posted, content) fingerprints, either one when a read has kept it.
-
 /// Which copies a list of clusters is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClusterKind {

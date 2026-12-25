@@ -217,14 +217,20 @@ pub struct Config {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct NativeAssetsConfig {pub root:String,pub manifest:String,pub whole_sha256:String}
+pub struct NativeAssetsConfig {
+    pub root: String,
+    pub manifest: String,
+    pub whole_sha256: String,
+}
 impl std::fmt::Debug for NativeAssetsConfig {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("NativeAssetsConfig { selected: true }")}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NativeAssetsConfig { selected: true }")
+    }
 }
 impl NativeAssetsConfig {
-    fn from_value(value:&Value)->Self {
-        let text=|key:&str|value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        Self {root:text("root"),manifest:text("manifest"),whole_sha256:text("whole_sha256")}
+    fn from_value(value: &Value) -> Self {
+        let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        Self { root: text("root"), manifest: text("manifest"), whole_sha256: text("whole_sha256") }
     }
 }
 
@@ -997,14 +1003,16 @@ fn checked_storage_config_at(path: &Path) -> Result<crate::pg::StorageConfig, St
     // Once an entry was observed, even its disappearance is an error.
     let text = fs::read_to_string(path).map_err(|_| "storage configuration unavailable".to_string())?;
     let value = parse_config(path, &text).map_err(|_| "storage configuration unavailable".to_string())?;
-    if !value.is_object() { return Err("storage configuration unavailable".into()); }
-    if let Some(storage) = value.get("storage") {
-        if !storage.is_object()
+    if !value.is_object() {
+        return Err("storage configuration unavailable".into());
+    }
+    if let Some(storage) = value.get("storage")
+        && (!storage.is_object()
             || ["backend", "url", "schema"].iter().any(|key| storage.get(*key).is_some_and(|value| !value.is_string()))
             || storage.get("max_connections").is_some_and(|value| value.as_i64().is_none())
-            || storage.get("allow_plaintext").is_some_and(|value| !value.is_boolean()) {
-            return Err("storage configuration unavailable".into());
-        }
+            || storage.get("allow_plaintext").is_some_and(|value| !value.is_boolean()))
+    {
+        return Err("storage configuration unavailable".into());
     }
     let storage = crate::pg::StorageConfig::from_value(value.get("storage"));
     storage.check().map_err(|_| "storage configuration unavailable".to_string())?;
@@ -1474,23 +1482,22 @@ impl Config {
             request_size: v.get("request_size").and_then(as_int).and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0),
             split_min_backlog: v.get("split_min_backlog").and_then(as_int).filter(|n| *n > 0),
             backfill_start_days_back: v.get("backfill_start_days_back").and_then(as_int).filter(|n| *n > 0),
-            backfill_lockstep_days: v.get("backfill_lockstep_days").and_then(as_int).filter(|n| (1..=crate::chunks::LOCKSTEP_DAYS_MOST).contains(n)),
+            backfill_lockstep_days: v
+                .get("backfill_lockstep_days")
+                .and_then(as_int)
+                .filter(|n| (1..=crate::chunks::LOCKSTEP_DAYS_MOST).contains(n)),
             native_helper_writers: v
                 .get("native_helper_writers")
                 .and_then(as_int)
                 .filter(|n| (1..=crate::pg::ingest::HELPER_WRITERS_MOST as i64).contains(n))
                 .map(|n| n as usize),
-            native_reader_sessions: v
-                .get("native_reader_sessions")
-                .and_then(as_int)
-                .filter(|n| *n >= 0)
-                .map(|n| {
-                    let most = crate::pg::indexer_runtime::READER_SESSIONS_MOST;
-                    if n as u64 > most as u64 {
-                        eprintln!("native_reader_sessions = {n} is more than {most}; using {most}");
-                    }
-                    (n as u64).min(most as u64) as usize
-                }),
+            native_reader_sessions: v.get("native_reader_sessions").and_then(as_int).filter(|n| *n >= 0).map(|n| {
+                let most = crate::pg::indexer_runtime::READER_SESSIONS_MOST;
+                if n as u64 > most as u64 {
+                    eprintln!("native_reader_sessions = {n} is more than {most}; using {most}");
+                }
+                (n as u64).min(most as u64) as usize
+            }),
             parallel_groups: v
                 .get("parallel_groups")
                 .and_then(as_int)
@@ -2009,27 +2016,41 @@ mod tests {
 
     #[test]
     fn checked_storage_selection_refuses_invalid_selected_files_without_fallback() {
-        let dir=tempfile::tempdir().unwrap();
-        let json=dir.path().join("config.json");let toml=dir.path().join("config.toml");
-        fs::write(&json,r#"{"storage":{"backend":"postgres","url":"host=127.0.0.1 dbname=fixture"}}"#).unwrap();
-        for invalid in ["[storage", "[storage]\nbackend=42", "[storage]\nbackend='postgres'", "storage='postgres'", "[storage]\nbackend='unknown'"] {
-            fs::write(&toml,invalid).unwrap();assert!(checked_storage_config_in(dir.path()).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("config.json");
+        let toml = dir.path().join("config.toml");
+        fs::write(&json, r#"{"storage":{"backend":"postgres","url":"host=127.0.0.1 dbname=fixture"}}"#).unwrap();
+        for invalid in [
+            "[storage",
+            "[storage]\nbackend=42",
+            "[storage]\nbackend='postgres'",
+            "storage='postgres'",
+            "[storage]\nbackend='unknown'",
+        ] {
+            fs::write(&toml, invalid).unwrap();
+            assert!(checked_storage_config_in(dir.path()).is_err());
         }
-        fs::remove_file(&toml).unwrap();fs::create_dir(&toml).unwrap();
-        assert!(checked_storage_config_in(dir.path()).is_err(),"selected unreadable-as-config entry cannot use JSON");
+        fs::remove_file(&toml).unwrap();
+        fs::create_dir(&toml).unwrap();
+        assert!(checked_storage_config_in(dir.path()).is_err(), "selected unreadable-as-config entry cannot use JSON");
     }
 
     #[cfg(unix)]
     #[test]
     fn checked_storage_selection_refuses_dangling_toml_but_reads_explicit_postgres() {
-        let dir=tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("config.json"),r#"{"storage":{"backend":"postgres","url":"host=127.0.0.1 dbname=fixture"}}"#).unwrap();
-        let toml=dir.path().join("config.toml");
-        std::os::unix::fs::symlink(dir.path().join("missing"),&toml).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.json"),
+            r#"{"storage":{"backend":"postgres","url":"host=127.0.0.1 dbname=fixture"}}"#,
+        )
+        .unwrap();
+        let toml = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &toml).unwrap();
         assert!(checked_storage_config_in(dir.path()).is_err());
         fs::remove_file(&toml).unwrap();
-        fs::write(&toml,"[storage]\nbackend='postgres'\nurl='host=127.0.0.1 dbname=fixture'\nschema='fixture'").unwrap();
-        assert_eq!(checked_storage_config_in(dir.path()).unwrap().backend,crate::pg::Backend::Postgres);
+        fs::write(&toml, "[storage]\nbackend='postgres'\nurl='host=127.0.0.1 dbname=fixture'\nschema='fixture'")
+            .unwrap();
+        assert_eq!(checked_storage_config_in(dir.path()).unwrap().backend, crate::pg::Backend::Postgres);
     }
 
     #[test]
@@ -2738,8 +2759,14 @@ mod tests {
         let day = Some(std::time::Duration::from_secs(24 * 3600));
         assert_eq!(header_store_retention_from(None), day);
         assert_eq!(header_store_retention_from(Some(&json!({"enabled": true}))), day);
-        assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": 6}))), Some(std::time::Duration::from_secs(6 * 3600)));
-        assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": "1.5"}))), Some(std::time::Duration::from_secs(5400)));
+        assert_eq!(
+            header_store_retention_from(Some(&json!({"retention_hours": 6}))),
+            Some(std::time::Duration::from_secs(6 * 3600))
+        );
+        assert_eq!(
+            header_store_retention_from(Some(&json!({"retention_hours": "1.5"}))),
+            Some(std::time::Duration::from_secs(5400))
+        );
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": 0}))), None);
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": -3}))), None);
     }

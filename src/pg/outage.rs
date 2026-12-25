@@ -43,6 +43,18 @@ impl std::fmt::Display for AttemptEnded {
 }
 impl std::error::Error for AttemptEnded {}
 
+/// A bounded read (`fresh_reader::ReadView`) ran out of time before its next statement: the server was slow or silent,
+/// as with a statement timeout. A PostgreSQL that stalls during a read answers after the read's own limit, and this
+/// must not turn that pause into a fatal exit.
+#[derive(Debug)]
+pub(crate) struct ReadExpired;
+impl std::fmt::Display for ReadExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native reader deadline expired")
+    }
+}
+impl std::error::Error for ReadExpired {}
+
 /// One release's input is past an admission limit (e.g. linked participants): the release's step fails, the owner
 /// session does not. On prod one release with too many linked participants ended the session on every start.
 #[derive(Debug)]
@@ -93,7 +105,7 @@ pub(crate) fn is_attempt_ended(error: &anyhow::Error) -> bool {
 /// file error with the same OS kind must remain fatal.
 pub(crate) fn classify(error: &anyhow::Error) -> Failure {
     for source in error.chain() {
-        if source.is::<SessionUnavailable>() || source.is::<AttemptEnded>() {
+        if source.is::<SessionUnavailable>() || source.is::<AttemptEnded>() || source.is::<ReadExpired>() {
             return Failure::Unavailable;
         }
         if let Some(pg) = source.downcast_ref::<postgres::Error>() {
@@ -182,6 +194,14 @@ mod tests {
         assert_eq!(classify(&wrapped), Failure::Unavailable);
         // the session is fine after it
         assert_eq!(client.query_one("select 1", &[]).unwrap().get::<_, i32>(0), 1);
+    }
+    #[test]
+    fn a_read_out_of_time_pauses_indexing_rather_than_ending_it() {
+        let expired = anyhow::Error::new(ReadExpired).context("reading the word queue");
+        assert_eq!(classify(&expired), Failure::Unavailable);
+        assert!(!is_attempt_ended(&expired), "the read itself failed, so it must be recorded");
+        // by type, not by message
+        assert_eq!(classify(&anyhow::anyhow!("native reader deadline expired")), Failure::Fatal);
     }
     #[test]
     fn attempt_end_provenance_is_typed_not_a_matching_message() {

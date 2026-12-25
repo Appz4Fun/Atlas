@@ -2,20 +2,22 @@
 //! READ COMMITTED transaction and locks its release before calling this module.
 //! This module grants no owner, lease, commit, retry, or connection authority.
 
-use anyhow::{Result,bail};
+use anyhow::{Result, bail};
 use postgres::Transaction;
 use std::borrow::Cow;
 
 /// Text for a PostgreSQL `text` column: what steps read out of files and listings (an NFO, a PAR2 creator, an
 /// archive's inner names) can hold NUL characters, which PostgreSQL refuses with 22021, failing the whole settlement
 /// and with it the owner session. They become U+FFFD, as the release writer does with headers.
-fn t(value:&str)->Cow<'_,str> {
-    if value.contains('\0') {Cow::Owned(value.replace('\0',"\u{fffd}"))} else {Cow::Borrowed(value)}
+fn t(value: &str) -> Cow<'_, str> {
+    if value.contains('\0') { Cow::Owned(value.replace('\0', "\u{fffd}")) } else { Cow::Borrowed(value) }
 }
-fn ot(value:&Option<String>)->Option<Cow<'_,str>> {value.as_deref().map(t)}
+fn ot(value: &Option<String>) -> Option<Cow<'_, str>> {
+    value.as_deref().map(t)
+}
 use crate::postprocess::mutation::StepMutation;
 
-pub(super) fn apply(tx:&mut Transaction<'_>,id:i64,mutation:&StepMutation)->Result<u64> {
+pub(super) fn apply(tx: &mut Transaction<'_>, id: i64, mutation: &StepMutation) -> Result<u64> {
     use StepMutation::*;
     Ok(match mutation {
         OpenSubtitlesMatch {moviehash,feature,checked_at}=>{
@@ -119,8 +121,13 @@ pub(super) fn apply(tx:&mut Transaction<'_>,id:i64,mutation:&StepMutation)->Resu
     })
 }
 
-pub(super) fn apply_observed(tx:&mut Transaction<'_>,id:i64,mutation:&StepMutation,locked:&super::stage_queue::participants::Locked)->Result<u64> {
-    anyhow::ensure!(locked.permits(id,mutation),"native cross result has no current locked participants");
+pub(super) fn apply_observed(
+    tx: &mut Transaction<'_>,
+    id: i64,
+    mutation: &StepMutation,
+    locked: &super::stage_queue::participants::Locked,
+) -> Result<u64> {
+    anyhow::ensure!(locked.permits(id, mutation), "native cross result has no current locked participants");
     use StepMutation::*;
     Ok(match mutation {
         RememberUploadCandidate {candidate_id}=>tx.execute("insert into upload_link_tried(release_id,candidate_id) values($1,$2) on conflict do nothing",&[&id,candidate_id])?,
@@ -177,7 +184,7 @@ pub(super) fn apply_observed(tx:&mut Transaction<'_>,id:i64,mutation:&StepMutati
 
 // Same actual PAR2 set-vouch conditions as store::SET_VOUCHED_COMPLETE,
 // using the native writer's normalized per-file completeness instead of blobs.
-const VOUCH_COMPLETE:&str="update releases set complete=true where id=$1 and not complete
+const VOUCH_COMPLETE: &str = "update releases set complete=true where id=$1 and not complete
  and exists(select 1 from files where release_id=$1)
  and not exists(select 1 from files where release_id=$1 and not complete)
  and exists(select 1 from par2_files where release_id=$1 and complete=1)
@@ -209,29 +216,36 @@ mod nul_text_tests {
     fn a_settlement_with_nul_in_file_text_writes_instead_of_failing() {
         let schema = crate::pg::testing::Schema::native_writer().expect("explicit isolated ATLAS_PG_TEST_URL required");
         let mut client = schema.pool.get().unwrap();
-        crate::pg::release_writer::save(&mut client, &[crate::parser::Release {
-            name: "Nul.Text.Release".into(),
-            group: "alt.binaries.test".into(),
-            articles: vec![crate::parser::Article {
-                filename: Some("a.nfo".into()),
-                message_id: "<nul-text@example.test>".into(),
-                subject: "a.nfo yEnc (1/1)".into(),
-                part: Some(1),
-                total_parts: Some(1),
-                bytes: 10,
+        crate::pg::release_writer::save(
+            &mut client,
+            &[crate::parser::Release {
+                name: "Nul.Text.Release".into(),
+                group: "alt.binaries.test".into(),
+                articles: vec![crate::parser::Article {
+                    filename: Some("a.nfo".into()),
+                    message_id: "<nul-text@example.test>".into(),
+                    subject: "a.nfo yEnc (1/1)".into(),
+                    part: Some(1),
+                    total_parts: Some(1),
+                    bytes: 10,
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
-            ..Default::default()
-        }], 1).unwrap();
+            1,
+        )
+        .unwrap();
         let id: i64 = client.query_one("select id from releases", &[]).unwrap().get(0);
         let mut tx = client.transaction().unwrap();
-        apply(&mut tx, id, &StepMutation::KeepNfo { file: "a\0.nfo".into(), text: "line one\0\0line two".into() }).unwrap();
+        apply(&mut tx, id, &StepMutation::KeepNfo { file: "a\0.nfo".into(), text: "line one\0\0line two".into() })
+            .unwrap();
         apply(&mut tx, id, &StepMutation::SetNfoPassword { password: "pw\0".into() }).unwrap();
         tx.commit().unwrap();
         let row = client.query_one("select file, text from release_nfo where release_id = $1", &[&id]).unwrap();
         assert_eq!(row.get::<_, String>(0), "a\u{fffd}.nfo");
         assert_eq!(row.get::<_, String>(1), "line one\u{fffd}\u{fffd}line two");
-        let password: String = client.query_one("select password from release_nfo_password where release_id = $1", &[&id]).unwrap().get(0);
+        let password: String =
+            client.query_one("select password from release_nfo_password where release_id = $1", &[&id]).unwrap().get(0);
         assert_eq!(password, "pw\u{fffd}");
     }
 }

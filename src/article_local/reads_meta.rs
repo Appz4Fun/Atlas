@@ -40,7 +40,13 @@ impl Store {
         ))?;
         Ok(read
             .query_row(params![release, file], |row| {
-                Ok(Segment { release_id: row.get(0)?, file_id: row.get(1)?, message_id: row.get(2)?, part: row.get(3)?, bytes: row.get(4)? })
+                Ok(Segment {
+                    release_id: row.get(0)?,
+                    file_id: row.get(1)?,
+                    message_id: row.get(2)?,
+                    part: row.get(3)?,
+                    bytes: row.get(4)?,
+                })
             })
             .optional()?)
     }
@@ -48,8 +54,9 @@ impl Store {
     /// For each inclusive part range, how many distinct part numbers the file has in it.
     pub(crate) fn file_range_counts(&self, file: i64, ranges: &[(i64, i64)]) -> Result<Vec<i64>> {
         let conn = self.home(file)?.lock()?;
-        let mut read = conn
-            .prepare_cached("select count(distinct part) from segments where file_id = ?1 and part >= ?2 and part <= ?3")?;
+        let mut read = conn.prepare_cached(
+            "select count(distinct part) from segments where file_id = ?1 and part >= ?2 and part <= ?3",
+        )?;
         let mut counts = Vec::with_capacity(ranges.len());
         for (at, (lo, hi)) in ranges.iter().enumerate() {
             // Small files repeat one range over many cells.
@@ -67,7 +74,8 @@ impl Store {
     /// without articles.
     pub(crate) fn file_numbers(&self, file: i64) -> Result<Option<(Option<i64>, Option<i64>, i64)>> {
         let conn = self.home(file)?.lock()?;
-        let mut read = conn.prepare_cached("select count(*), min(bytes), max(bytes) from segments where file_id = ?1")?;
+        let mut read =
+            conn.prepare_cached("select count(*), min(bytes), max(bytes) from segments where file_id = ?1")?;
         let (count, smallest, largest): (i64, Option<i64>, Option<i64>) =
             read.query_row(params![file], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         if count == 0 {
@@ -81,7 +89,13 @@ impl Store {
 
     /// A release's message ids in order, resuming behind `after`. A page ends
     /// after `rows` ids or once it holds `bytes` of them, whichever comes first.
-    pub(crate) fn release_ids(&self, release: i64, after: Option<&[u8]>, rows: usize, bytes: usize) -> Result<Vec<Vec<u8>>> {
+    pub(crate) fn release_ids(
+        &self,
+        release: i64,
+        after: Option<&[u8]>,
+        rows: usize,
+        bytes: usize,
+    ) -> Result<Vec<Vec<u8>>> {
         let conn = self.on(release).lock()?;
         let mut read = conn.prepare_cached(
             "select message_id from segments where release_id = ?1 and (?2 is null or message_id > ?2)
@@ -104,7 +118,13 @@ impl Store {
     /// id. `after` is the part and message id to resume behind; without a
     /// message id it resumes at the next part.
     pub(crate) fn file_part_ids(
-        &self, release: i64, file: i64, lo: i64, hi: i64, after: Option<(i64, Option<&[u8]>)>, limit: usize,
+        &self,
+        release: i64,
+        file: i64,
+        lo: i64,
+        hi: i64,
+        after: Option<(i64, Option<&[u8]>)>,
+        limit: usize,
     ) -> Result<Vec<(i64, Vec<u8>)>> {
         let conn = self.on(release).lock()?;
         let (part, id) = after.map_or((None, None), |(part, id)| (Some(part), id));

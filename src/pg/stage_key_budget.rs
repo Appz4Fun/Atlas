@@ -1,79 +1,126 @@
 //! One bounded Keys snapshot on its original owner. Local read expiry is a
 //! scheduling outcome only after the read-only transaction actually rolls back.
+use super::{PROBE_QUERY, STORED_QUERY, StepReads, TIMING_QUERY, decode_probe, folded_in_with_budget, stored_key_row};
+use crate::keys::{FileCrc, Keys};
 use anyhow::{Result, ensure};
 use postgres::{Row, Transaction, types::ToSql};
-use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
-use super::{StepReads, PROBE_QUERY, STORED_QUERY, TIMING_QUERY, decode_probe, stored_key_row, folded_in_with_budget};
-use crate::keys::{Keys, FileCrc};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 #[derive(Debug)]
-pub(crate) struct KeysSnapshot {pub salt:i64, pub computed:Keys, pub stored:Option<Keys>}
+pub(crate) struct KeysSnapshot {
+    pub salt: i64,
+    pub computed: Keys,
+    pub stored: Option<Keys>,
+}
 #[derive(Debug)]
-pub(crate) enum KeysRead {Complete(KeysSnapshot), Deferred(anyhow::Error)}
+#[allow(clippy::large_enum_variant)] // made and matched on the spot, never stored
+pub(crate) enum KeysRead {
+    Complete(KeysSnapshot),
+    Deferred(anyhow::Error),
+}
 #[derive(Debug)]
 pub(super) struct LocalKeysDeadline;
 impl std::fmt::Display for LocalKeysDeadline {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("native Keys local read deadline")}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native Keys local read deadline")
+    }
 }
 impl std::error::Error for LocalKeysDeadline {}
 
 #[derive(Debug)]
-pub(super) struct ReadRollback {read:anyhow::Error, rollback:postgres::Error}
+pub(super) struct ReadRollback {
+    read: anyhow::Error,
+    rollback: postgres::Error,
+}
 impl std::fmt::Display for ReadRollback {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("native Keys read and rollback failed")}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native Keys read and rollback failed")
+    }
 }
 impl std::error::Error for ReadRollback {
-    fn source(&self)->Option<&(dyn std::error::Error+'static)> {
-        if !self.read.is::<LocalKeysDeadline>() && crate::pg::outage::classify(&self.read)==crate::pg::outage::Failure::Fatal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if !self.read.is::<LocalKeysDeadline>()
+            && crate::pg::outage::classify(&self.read) == crate::pg::outage::Failure::Fatal
+        {
             Some(self.read.as_ref())
-        } else {Some(&self.rollback)}
+        } else {
+            Some(&self.rollback)
+        }
     }
 }
 
-pub(super) struct Budget<'a> {until:Instant, stop:&'a AtomicBool}
+pub(super) struct Budget<'a> {
+    until: Instant,
+    stop: &'a AtomicBool,
+}
 impl Budget<'_> {
-    fn stopped(&self)->Result<()> {
-        if self.stop.load(Ordering::Acquire) {return Err(crate::pg::outage::AttemptEnded.into())}Ok(())
+    fn stopped(&self) -> Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(crate::pg::outage::AttemptEnded.into());
+        }
+        Ok(())
     }
-    pub(super) fn check(&self)->Result<()> {
+    pub(super) fn check(&self) -> Result<()> {
         self.stopped()?;
-        if Instant::now()>=self.until {return Err(LocalKeysDeadline.into())}Ok(())
+        if Instant::now() >= self.until {
+            return Err(LocalKeysDeadline.into());
+        }
+        Ok(())
     }
-    fn bound(&self,tx:&mut Transaction<'_>)->Result<()> {
+    fn bound(&self, tx: &mut Transaction<'_>) -> Result<()> {
         self.check()?;
-        let left=self.until.checked_duration_since(Instant::now()).filter(|left|!left.is_zero()).ok_or(LocalKeysDeadline)?;
-        let millis=left.as_millis().clamp(1,i32::MAX as u128).to_string();
+        let left = self
+            .until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(LocalKeysDeadline)?;
+        let millis = left.as_millis().clamp(1, i32::MAX as u128).to_string();
         // Setup, BEGIN, epoch verification and rollback errors remain genuine errors.
-        tx.query_one("select set_config('statement_timeout',$1,true)",&[&millis])?;
+        tx.query_one("select set_config('statement_timeout',$1,true)", &[&millis])?;
         self.check()
     }
-    pub(super) fn one(&self,tx:&mut Transaction<'_>,sql:&str,args:&[&(dyn ToSql+Sync)])->Result<Row> {
-        self.bound(tx)?;tx.query_one(sql,args).map_err(owned_select_error)
+    pub(super) fn one(&self, tx: &mut Transaction<'_>, sql: &str, args: &[&(dyn ToSql + Sync)]) -> Result<Row> {
+        self.bound(tx)?;
+        tx.query_one(sql, args).map_err(owned_select_error)
     }
-    pub(super) fn rows(&self,tx:&mut Transaction<'_>,sql:&str,args:&[&(dyn ToSql+Sync)])->Result<Vec<Row>> {
-        self.bound(tx)?;tx.query(sql,args).map_err(owned_select_error)
+    pub(super) fn rows(&self, tx: &mut Transaction<'_>, sql: &str, args: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>> {
+        self.bound(tx)?;
+        tx.query(sql, args).map_err(owned_select_error)
     }
-    fn optional(&self,tx:&mut Transaction<'_>,sql:&str,args:&[&(dyn ToSql+Sync)])->Result<Option<Row>> {
-        self.bound(tx)?;tx.query_opt(sql,args).map_err(owned_select_error)
+    fn optional(&self, tx: &mut Transaction<'_>, sql: &str, args: &[&(dyn ToSql + Sync)]) -> Result<Option<Row>> {
+        self.bound(tx)?;
+        tx.query_opt(sql, args).map_err(owned_select_error)
     }
 }
-fn owned_select_error(error:postgres::Error)->anyhow::Error {
+fn owned_select_error(error: postgres::Error) -> anyhow::Error {
     // Only this endpoint's bounded SELECTs may yield this local scheduling outcome.
     // Administrative cancellation and all other 57014 diagnostics stay fatal.
-    if error.code()==Some(&postgres::error::SqlState::QUERY_CANCELED)
-        && error.as_db_error().is_some_and(|db|db.message()=="canceling statement due to statement timeout") {
+    if error.code() == Some(&postgres::error::SqlState::QUERY_CANCELED)
+        && error.as_db_error().is_some_and(|db| db.message() == "canceling statement due to statement timeout")
+    {
         anyhow::Error::new(error).context(LocalKeysDeadline)
-    } else {error.into()}
+    } else {
+        error.into()
+    }
 }
 
 impl StepReads {
-    pub(crate) fn keys_snapshot(&self,id:i64,parts:Option<i64>,cached:Option<i64>,until:Instant)->Result<KeysRead> {
-        ensure!(tokio::runtime::Handle::try_current().is_err(),"native Step reads require a standard worker thread");
-        let cap=Duration::from_secs(10);
+    pub(crate) fn keys_snapshot(
+        &self,
+        id: i64,
+        parts: Option<i64>,
+        cached: Option<i64>,
+        until: Instant,
+    ) -> Result<KeysRead> {
+        ensure!(tokio::runtime::Handle::try_current().is_err(), "native Step reads require a standard worker thread");
+        let cap = Duration::from_secs(10);
         #[cfg(test)]
-        let cap=super::tests::query_budget().map_or(cap,|test|test.min(cap));
+        let cap = super::tests::query_budget().map_or(cap, |test| test.min(cap));
         // One absolute budget includes queue time; it is never restarted per query/file.
-        let budget=Budget {until:until.min(Instant::now()+cap),stop:&self.owner.stop};
+        let budget = Budget { until: until.min(Instant::now() + cap), stop: &self.owner.stop };
         self.owner.with(|client| {
             ensure!(self.owner.epoch().is_some_and(|epoch|epoch.id()==&self.epoch),"native Step read epoch changed");
             let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;

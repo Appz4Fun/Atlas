@@ -1,21 +1,38 @@
 //! The NET lane leases existing pp_state on the same original owner session.
-use anyhow::{Result,ensure,Context};
-use super::{Queue,Claim,Lane,request,clear_claim};
+use super::{Claim, Lane, Queue, clear_claim, request};
+use anyhow::{Context, Result, ensure};
 
-#[derive(Debug,PartialEq,Eq)]
-pub(crate) enum NetBegin {Started {attempts:i64},Superseded,LeaseLost,Gone}
-#[derive(Debug,PartialEq,Eq)]
-pub(crate) enum StopDisposition {Restored,NotStarted,Superseded}
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NetBegin {
+    Started { attempts: i64 },
+    Superseded,
+    LeaseLost,
+    Gone,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StopDisposition {
+    Restored,
+    NotStarted,
+    Superseded,
+}
 #[derive(Debug)]
 pub(crate) struct StopAuthorityError;
-impl std::fmt::Display for StopAuthorityError {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str("native stop finalization has no original joined-owner authority")}}
+impl std::fmt::Display for StopAuthorityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native stop finalization has no original joined-owner authority")
+    }
+}
 impl std::error::Error for StopAuthorityError {}
 
 impl Queue {
-    pub(crate) fn claim_net(&self,now:i64,limit:usize,lease_seconds:i64,turn:i64)->Result<Vec<Claim>> {
-        self.lane()?;ensure!((1..=256).contains(&limit) && (1..=3600).contains(&lease_seconds),"native NET claim admission exceeded");
-        let until=now.checked_add(lease_seconds).context("native NET lease deadline overflow")?;
-        let order=crate::postprocess::engine::claim_order(turn);
+    pub(crate) fn claim_net(&self, now: i64, limit: usize, lease_seconds: i64, turn: i64) -> Result<Vec<Claim>> {
+        self.lane()?;
+        ensure!(
+            (1..=256).contains(&limit) && (1..=3600).contains(&lease_seconds),
+            "native NET claim admission exceeded"
+        );
+        let until = now.checked_add(lease_seconds).context("native NET lease deadline overflow")?;
+        let order = crate::postprocess::engine::claim_order(turn);
         self.owner.with(|client| {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
             // All supported claim writers use this one owner's mutex. The
@@ -47,10 +64,14 @@ impl Queue {
     }
 
     /// Commit interruption accounting before a body/provider call begins.
-    pub(crate) fn begin_net(&self,claim:&Claim,now:i64,crash_retry:i64)->Result<NetBegin> {
-        self.lane()?;ensure!(claim.lane==Lane::Net && claim.epoch==self.epoch && claim.catalog==self.catalog,"native NET begin belongs to another lease");
-        ensure!((1..=3600).contains(&crash_retry),"native NET crash retry exceeds admission");
-        let next=now.checked_add(crash_retry).context("native NET crash retry overflow")?;
+    pub(crate) fn begin_net(&self, claim: &Claim, now: i64, crash_retry: i64) -> Result<NetBegin> {
+        self.lane()?;
+        ensure!(
+            claim.lane == Lane::Net && claim.epoch == self.epoch && claim.catalog == self.catalog,
+            "native NET begin belongs to another lease"
+        );
+        ensure!((1..=3600).contains(&crash_retry), "native NET crash retry exceeds admission");
+        let next = now.checked_add(crash_retry).context("native NET crash retry overflow")?;
         self.owner.with(|client| {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
             let Some(release)=tx.query_opt("select native_work_revision from releases where id=$1 for update",&[&claim.id])? else {tx.commit()?;return Ok(NetBegin::Gone)};
@@ -72,22 +93,51 @@ impl Queue {
 
 /// Only the original Owner's closed finalizer calls this after real joins.
 /// Expected input changes are explicit refusals, never successful restoration.
-pub(crate) fn finalize_stop_in(tx:&mut postgres::Transaction<'_>,epoch:&crate::pg::stage::OwnerEpoch,claim:&Claim,now:i64)->Result<StopDisposition> {
-    if claim.epoch!=*epoch.id() || claim.catalog!=*epoch.catalog().nonce() {return Err(StopAuthorityError.into())}
-    if claim.lane!=Lane::Net {return Ok(StopDisposition::NotStarted)}
-    let Some(release)=tx.query_opt("select native_work_revision from releases where id=$1 for update",&[&claim.id])? else {return Ok(StopDisposition::Superseded)};
+pub(crate) fn finalize_stop_in(
+    tx: &mut postgres::Transaction<'_>,
+    epoch: &crate::pg::stage::OwnerEpoch,
+    claim: &Claim,
+    now: i64,
+) -> Result<StopDisposition> {
+    if claim.epoch != *epoch.id() || claim.catalog != *epoch.catalog().nonce() {
+        return Err(StopAuthorityError.into());
+    }
+    if claim.lane != Lane::Net {
+        return Ok(StopDisposition::NotStarted);
+    }
+    let Some(release) =
+        tx.query_opt("select native_work_revision from releases where id=$1 for update", &[&claim.id])?
+    else {
+        return Ok(StopDisposition::Superseded);
+    };
     let Some(row)=tx.query_opt("select native_net_token,native_net_epoch,native_net_serial,native_net_operation_id,native_net_revision,native_net_rerun,rerun_gen,native_net_before,net_attempts,native_net_until from pp_state where release_id=$1 for update",&[&claim.id])? else {return Ok(StopDisposition::Superseded)};
-    let current=row.try_get::<_,Option<i64>>(0)?==Some(claim.token) && row.try_get::<_,Option<Vec<u8>>>(1)?.as_deref()==Some(&claim.epoch[..])
-        && row.try_get::<_,i64>(2)?==claim.serial && row.try_get::<_,Option<Vec<u8>>>(3)?.as_deref()==Some(&claim.operation[..])
-        && row.try_get::<_,Option<i64>>(4)?==Some(claim.revision) && row.try_get::<_,Option<i64>>(5)?==Some(claim.rerun)
-        && row.try_get::<_,i64>(6)?==claim.rerun && release.try_get::<_,i64>(0)?==claim.revision && row.try_get::<_,Option<i64>>(9)?==Some(claim.until);
-    if !current {return Ok(StopDisposition::Superseded)}
-    ensure!(!tx.query_one("select exists(select 1 from native_operations where operation_id=$1)",&[&&claim.operation[..]])?.try_get::<_,bool>(0)?,"a pending native NET lease already has a committed receipt");
-    let before:Option<i64>=row.try_get(7)?;
-    if let Some(before)=before {ensure!(before>=0 && row.try_get::<_,i64>(8)? > before,"native NET before accounting is inconsistent");}
+    let current = row.try_get::<_, Option<i64>>(0)? == Some(claim.token)
+        && row.try_get::<_, Option<Vec<u8>>>(1)?.as_deref() == Some(&claim.epoch[..])
+        && row.try_get::<_, i64>(2)? == claim.serial
+        && row.try_get::<_, Option<Vec<u8>>>(3)?.as_deref() == Some(&claim.operation[..])
+        && row.try_get::<_, Option<i64>>(4)? == Some(claim.revision)
+        && row.try_get::<_, Option<i64>>(5)? == Some(claim.rerun)
+        && row.try_get::<_, i64>(6)? == claim.rerun
+        && release.try_get::<_, i64>(0)? == claim.revision
+        && row.try_get::<_, Option<i64>>(9)? == Some(claim.until);
+    if !current {
+        return Ok(StopDisposition::Superseded);
+    }
+    ensure!(
+        !tx.query_one(
+            "select exists(select 1 from native_operations where operation_id=$1)",
+            &[&&claim.operation[..]]
+        )?
+        .try_get::<_, bool>(0)?,
+        "a pending native NET lease already has a committed receipt"
+    );
+    let before: Option<i64> = row.try_get(7)?;
+    if let Some(before) = before {
+        ensure!(before >= 0 && row.try_get::<_, i64>(8)? > before, "native NET before accounting is inconsistent");
+    }
     let restored=tx.execute("update pp_state set net_attempts=coalesce(native_net_before,net_attempts),net_next_at=case when native_net_before is not null then $7 else net_next_at end,native_net_before=null,native_net_token=null,native_net_until=null,native_net_epoch=null
         where release_id=$1 and native_net_token=$2 and native_net_serial=$3 and native_net_operation_id=$4 and native_net_epoch=$5 and native_net_revision=$6 and native_net_rerun=$8 and rerun_gen=$8
         and native_net_until=$9 and native_net_before is not distinct from $10 and not exists(select 1 from native_operations where operation_id=$4)",&[&claim.id,&claim.token,&claim.serial,&&claim.operation[..],&&claim.epoch[..],&claim.revision,&now,&claim.rerun,&claim.until,&before])?;
-    ensure!(restored==1,"native NET stop CAS changed after its locks");
-    Ok(if before.is_some() {StopDisposition::Restored}else{StopDisposition::NotStarted})
+    ensure!(restored == 1, "native NET stop CAS changed after its locks");
+    Ok(if before.is_some() { StopDisposition::Restored } else { StopDisposition::NotStarted })
 }

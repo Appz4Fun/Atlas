@@ -78,7 +78,7 @@ impl Allocine {
             match self.page(kind, id) {
                 Ok(page) => page,
                 // Wikidata's ids are good without the page's name: they aren't held back by it
-                Err(Trouble::Cache(error))=>return Err(Trouble::Cache(error)),
+                Err(Trouble::Cache(error)) => return Err(Trouble::Cache(error)),
                 Err(_) if ids.any() => None,
                 Err(e) => return Err(e),
             }
@@ -129,7 +129,7 @@ impl Allocine {
         let found = page_answer(kind, &html);
         if let Some((title, year)) = &found {
             let kept = serde_json::json!({ "title": title, "year": year });
-            self.pages.keep("allocine",&url,200,&kept.to_string())?;
+            self.pages.keep("allocine", &url, 200, &kept.to_string())?;
         }
         Ok(found)
     }

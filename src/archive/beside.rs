@@ -19,8 +19,8 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use crate::postprocess::step::{BodyRequest, Got, Outcome, StepCtx, StepError, StepMutation, StepWrite, mask};
 use crate::catalog_facts::{FileInfo, SegmentPick};
+use crate::postprocess::step::{BodyRequest, Got, Outcome, StepCtx, StepError, StepMutation, StepWrite, mask};
 
 use super::link::RESUME_SECS;
 
@@ -81,7 +81,10 @@ pub fn by_name(ctx: &mut StepCtx<'_>, files: &[FileInfo], picture_found: bool) -
     };
     if let Some((row, file, new)) = found_nfo {
         if new {
-            out.writes.push(StepWrite::for_mutation(me.id, StepMutation::PlaceBesideFile { row_id: row,owner_id: me.id,par2_file: None }));
+            out.writes.push(StepWrite::for_mutation(
+                me.id,
+                StepMutation::PlaceBesideFile { row_id: row, owner_id: me.id, par2_file: None },
+            ));
         }
         out.matched = true;
         if ctx.data().stored_nfo(me.id)?.is_none() {
@@ -115,7 +118,10 @@ pub fn by_name(ctx: &mut StepCtx<'_>, files: &[FileInfo], picture_found: bool) -
         if (1..=MAX_SHORT).contains(&short)
             && let Some(row) = ctx.data().find_thumbnail(me.id, total, &slots, &posters, posted)?
         {
-            out.writes.push(StepWrite::for_mutation(me.id, StepMutation::PlaceBesideFile { row_id: row,owner_id: me.id,par2_file: None }));
+            out.writes.push(StepWrite::for_mutation(
+                me.id,
+                StepMutation::PlaceBesideFile { row_id: row, owner_id: me.id, par2_file: None },
+            ));
             out.matched = true;
             out.rerun |= mask(crate::images::step::IMAGES_STEP);
         }
@@ -135,17 +141,23 @@ fn nfo_row(ctx: &mut StepCtx<'_>, file: &FileInfo) -> Result<Outcome, StepError>
         Some(owner) => owner,
         None => {
             let Some(stem) = strip_nfo(&file.filename) else { return Ok(out) };
-            let Some(owner) = ctx.data().find_nfo_owner(me.id, stem, me.posted_date.as_deref())? else { return Ok(out) };
-            out.writes.push(StepWrite::for_mutation(me.id, StepMutation::PlaceBesideFile { row_id: me.id,owner_id: owner,par2_file: None }));
+            let Some(owner) = ctx.data().find_nfo_owner(me.id, stem, me.posted_date.as_deref())? else {
+                return Ok(out);
+            };
+            out.writes.push(StepWrite::for_mutation(
+                me.id,
+                StepMutation::PlaceBesideFile { row_id: me.id, owner_id: owner, par2_file: None },
+            ));
             owner
         }
     };
     out.matched = true;
     if ctx.data().stored_nfo(owner)?.is_none() {
         match read_nfo(ctx, file)? {
-            NfoRead::Text(text) => out.writes.push(StepWrite::for_mutation(me.id, StepMutation::KeepNfoForLegacyTarget {
-                target_id: owner,file: file.filename.clone(),text,
-            })),
+            NfoRead::Text(text) => out.writes.push(StepWrite::for_mutation(
+                me.id,
+                StepMutation::KeepNfoForLegacyTarget { target_id: owner, file: file.filename.clone(), text },
+            )),
             // this row's own later steps are all it holds back
             NfoRead::Later => out.wait_until = Some(chrono::Utc::now().timestamp() + RESUME_SECS),
             NfoRead::Never => {}
@@ -165,7 +177,9 @@ enum NfoRead {
 
 /// An NFO's text, from its first article.
 fn read_nfo(ctx: &mut StepCtx<'_>, file: &FileInfo) -> Result<NfoRead, StepError> {
-    let Some(seg) = ctx.segments(file.id, &SegmentPick::First(1)).map_err(StepError::from_inventory)?.into_iter().next() else {
+    let Some(seg) =
+        ctx.segments(file.id, &SegmentPick::First(1)).map_err(StepError::from_inventory)?.into_iter().next()
+    else {
         return Ok(NfoRead::Never);
     };
     // a later article's text isn't the NFO's start, which the next readers go by
@@ -267,5 +281,4 @@ mod tests {
         assert!(picture_named("Thumbnail.jpg") && picture_named("thumbnail.jpg [01234567]"));
         assert!(!picture_named("thumbnail.jpg [x]") && !picture_named("screen01.jpg"));
     }
-
 }

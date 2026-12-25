@@ -123,7 +123,7 @@ fn readonly_open_leaves_directory_contents_unchanged() {
     assert_eq!(snapshot(&root), before);
     assert!(Writer::create(&root, catalog()).is_err());
     assert_eq!(snapshot(&root), before);
-    let missing = temp.path().join("missing");
+    let missing = temp.path().canonicalize().unwrap().join("missing");
     assert!(matches!(Reader::open(&missing, identity), Err(Error::Missing)));
     assert!(!missing.exists());
     fs::remove_file(root.join("identity")).unwrap();

@@ -1,13 +1,13 @@
 //! PostgreSQL metadata helpers and storage-independent catalog/message-ID facts.
 //! No SQLite connection, shard discovery, schema or writer engine lives here.
 
-pub(crate) use crate::catalog_facts::{
-    ArticleFacts, ROUTE_SLACK_SECS, VIDEO_EXTENSIONS, adds_parts, due, has_part, insert_part, is_exactly, keyed_hash,
-    merge_parts, one_video_named, parts_overlap, same_parts, subject_key,
-};
 pub use crate::catalog_facts::{
     COMPLETE_SETTLE_SECS, FileInfo, READ_MAX_SEGMENTS, SEAL_AGE, SEAL_MAX_SEGMENTS, SETTLE_SECS, SHARDS, SegmentPick,
     SegmentRef, global_id, seen_count, shard_of, shard_of_id,
+};
+pub(crate) use crate::catalog_facts::{
+    VIDEO_EXTENSIONS, adds_parts, insert_part, is_exactly, keyed_hash, merge_parts, one_video_named, parts_overlap,
+    same_parts,
 };
 
 pub fn meta(db: &dyn crate::pg::sql::Sql, key: &str) -> crate::pg::sql::Result<Option<i64>> {
