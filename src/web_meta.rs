@@ -2164,7 +2164,7 @@ const HEADER_ORDER: &[&str] = &[
     "X-Complaints-To",
     "Xref",
 ];
-const HEADER_PREFIX: &str = "<div class=\"table-wrap\"><table><thead><tr><th>Header</th><th>Value</th><th class=\"num\">Bytes</th></tr></thead><tbody>";
+const HEADER_PREFIX: &str = "<div class=\"table-wrap\"><table class=\"headers\"><thead><tr><th>Header</th><th>Value</th><th class=\"num\">Bytes</th></tr></thead><tbody>";
 const HEADER_SUFFIX: &str = "</tbody></table></div><p class=\"dim\">The headers kept from the main file's first article, 512 characters each at most. The posting account and host are shown as salted keys.</p>";
 
 pub(crate) fn header_order(name: &str) -> (usize, &str) {
@@ -2192,7 +2192,7 @@ impl<W: std::io::Write> HeaderWriter<W> {
         if self.rows == 0 {
             self.output.write_all(HEADER_PREFIX.as_bytes())?;
         }
-        write!(self.output, "<tr><td>{}</td><td>", escape(name))?;
+        write!(self.output, "<tr><td>{}</td><td class=\"name\">", escape(name))?;
         Ok(())
     }
     fn end(&mut self, bytes: u64) -> std::io::Result<()> {
@@ -2253,7 +2253,11 @@ pub(crate) fn headers_from_fields(
 ) -> String {
     let mut rows = String::new();
     let mut row = |name: &str, value: String, bytes: usize| {
-        let _ = write!(rows, "<tr><td>{}</td><td>{value}</td><td class=\"num\">{bytes}</td></tr>", escape(name));
+        let _ = write!(
+            rows,
+            "<tr><td>{}</td><td class=\"name\">{value}</td><td class=\"num\">{bytes}</td></tr>",
+            escape(name)
+        );
     };
     if let Some(id) = first_id {
         row("Message-ID", escape(id), id.len());
@@ -2616,6 +2620,8 @@ mod tests {
         }
         let actual = String::from_utf8(output.finish().unwrap()).unwrap();
         assert_eq!(actual, headers_from_facts(Some(&p), &facts));
+        assert!(actual.contains("<table class=\"headers\">"), "{actual}");
+        assert!(actual.contains("<td class=\"name\">"), "{actual}");
         assert!(!actual.contains(ACCOUNT) && !actual.contains(HOST));
         let empty = HeaderWriter::new(Vec::new()).finish().unwrap();
         assert_eq!(String::from_utf8(empty).unwrap(), headers_from_facts(None, &MetaFacts::default()));
