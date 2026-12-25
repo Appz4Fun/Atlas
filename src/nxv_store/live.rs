@@ -201,8 +201,8 @@ impl Fetch {
         self.0.is_some()
     }
 
-    /// Keep a fetched listing's linker rows (`linker_rows`), waiting for byte capacity before copying them into the
-    /// store. The whole listing comes back as it was fetched. The dates of all its rows, kept or not, refresh the
+    /// Keep a fetched listing's linker rows (`linker_rows`). They are copied out of the listing first, then wait for
+    /// byte capacity in the store. The whole listing comes back as it was fetched. The dates of all its rows, kept or not, refresh the
     /// claimed days and bound the kept rows' dates: a few obfuscated rows are too small a sample to date each other.
     pub async fn record(&self, server: &str, group: &str, lines: Vec<Vec<u8>>) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some((store, fetch)) = &self.0 else { return Ok(lines) };
