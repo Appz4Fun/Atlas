@@ -117,7 +117,7 @@ impl<'client> ReadView<'client> {
     }
 
     pub(super) fn check_deadline(&self) -> Result<()> {
-        ensure!(Instant::now() < self.until, "native reader deadline expired");
+        ensure!(Instant::now() < self.until, super::outage::ReadExpired);
         Ok(())
     }
 
@@ -126,7 +126,7 @@ impl<'client> ReadView<'client> {
             .until
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
-            .context("native reader deadline expired")?;
+            .ok_or(super::outage::ReadExpired)?;
         let timeout = remaining.as_millis().clamp(1, i32::MAX as u128).to_string();
         self.tx.borrow_mut().query_one("select set_config('statement_timeout',$1,true)", &[&timeout])?;
         #[cfg(test)]

@@ -120,6 +120,8 @@ pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
             "attempt_ended".into()
         } else if cause.is::<super::outage::SessionUnavailable>() {
             "session_unavailable".into()
+        } else if cause.is::<super::outage::ReadExpired>() {
+            "read_expired".into()
         } else {
             let message = cause.to_string();
             let known = match message.as_str() {
