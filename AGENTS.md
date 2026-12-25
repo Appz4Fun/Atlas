@@ -25,9 +25,12 @@ What the data folder still holds and Atlas still uses:
 - **`config.toml`** (and `gemini.json`): settings and logins. Never commit them.
 - **`article-store/`** (`articles.db`, `articles.s{N}.db`): the local article store (`src/article_local/`), still SQLite.
   Don't delete it: PostgreSQL counts the articles in it.
-- **`header-store/`**: per-day `.nxv` header files, and the Tantivy word index under `_state/words`.
-- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: content-addressed picture caches.
-- **`nzb-spool/`**, `status.json`, `stats.json` and the logs.
+- **`header-store/`**: per-day `.nxv` header files, and the Tantivy word index under `_state/words`. Don't delete it:
+  it holds articles that aren't linked into releases yet, and nothing else has them.
+- **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: picture caches. Posters are named by title
+  (`{kind}_{tmdb_id}.jpg`), the others by content hash.
+- **`ext-dumps/`**: dumps of slow-to-refetch data that `--dump-ext` writes and `--restore-ext` reads.
+- **`overview/`**, **`nzb-spool/`**, `server-bans`, `bg_indexer.pid`, `status.json`, `stats.json`, and the logs.
 
 <!-- oxide:start -->
 ## Design system (Oxide)
