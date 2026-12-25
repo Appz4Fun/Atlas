@@ -198,22 +198,25 @@ impl Fetch {
     }
 
     /// Keep a fetched listing's linker rows (`linker_rows`), waiting for byte capacity before copying them into the
-    /// store. The whole listing comes back as it was fetched; the claimed days are refreshed from all its rows.
+    /// store. The whole listing comes back as it was fetched. The dates of all its rows, kept or not, refresh the
+    /// claimed days and bound the kept rows' dates: a few obfuscated rows are too small a sample to date each other.
     pub async fn record(&self, server: &str, group: &str, lines: Vec<Vec<u8>>) -> anyhow::Result<Vec<Vec<u8>>> {
         let Some((store, fetch)) = &self.0 else { return Ok(lines) };
         if lines.is_empty() {
             return Ok(lines);
         }
         let now = now();
-        let (lines, kept, days) = tokio::task::spawn_blocking(move || {
+        let clamp = Clamp::Unknown { now };
+        let (lines, kept, days, bounds) = tokio::task::spawn_blocking(move || {
             let kept = linker_rows(&lines);
-            let days = listing_days(&lines);
-            (lines, kept, days)
+            let dates: Vec<i64> = lines.iter().filter_map(|l| super::store::row_date(l)).collect();
+            let bounds = (clamp.bounds(&dates), !dates.is_empty());
+            (lines, kept, listing_days(&dates), bounds)
         })
         .await?;
         refresh_claimed(&days, now);
         if !kept.is_empty() {
-            store.record_live_for_fetch(server, group, kept, Clamp::Unknown { now }, Arc::clone(fetch)).await?;
+            store.record_live_for_fetch(server, group, kept, clamp, bounds, Arc::clone(fetch)).await?;
         }
         Ok(lines)
     }
@@ -227,8 +230,8 @@ impl Fetch {
 
 /// Whether an overview row is one the linkers read: obfuscated per article (`xref::keeps_fields` on its subject,
 /// poster and message-id, the test both the store's linker and the native linker apply to every row). Only those are
-/// stored; the indexer saves every other row itself, and nothing reads them from the store. A row too short to have
-/// those fields is kept, as before.
+/// stored; the indexer saves every other row itself. (`atlas --save-replay` reads whatever a store has, so a day
+/// written this way gives it almost no releases.) A row too short to have those fields is kept, as before.
 pub fn linker_row(line: &[u8]) -> bool {
     let mut f = line.splitn(6, |&b| b == b'\t');
     let (_, Some(subject), Some(author), _, Some(message_id)) = (f.next(), f.next(), f.next(), f.next(), f.next())
@@ -243,11 +246,11 @@ pub fn linker_rows(lines: &[Vec<u8>]) -> Vec<Vec<u8>> {
     lines.iter().filter(|l| linker_row(l)).cloned().collect()
 }
 
-/// A listing's rows by posting day, kept or not (`refresh_claimed`).
-fn listing_days(lines: &[Vec<u8>]) -> Vec<(i64, usize)> {
+/// A listing's dated rows by posting day, kept or not (`refresh_claimed`).
+fn listing_days(dates: &[i64]) -> Vec<(i64, usize)> {
     let mut days = BTreeMap::new();
-    for day in lines.iter().filter_map(|l| super::store::row_day(l)) {
-        *days.entry(day).or_insert(0usize) += 1;
+    for date in dates {
+        *days.entry(date.div_euclid(DAY)).or_insert(0usize) += 1;
     }
     days.into_iter().collect()
 }
@@ -418,6 +421,48 @@ pub(crate) mod tests {
         let rows: u64 = store.blocks("group.example", i64::MIN / 4, i64::MAX / 4).iter().map(|(_, e)| e.rows as u64).sum();
         assert_eq!(rows, 2, "only the obfuscated rows stored");
         assert!(store.blocks("other.example", i64::MIN / 4, i64::MAX / 4).is_empty());
+    }
+
+    /// One misdated obfuscated row among a listing of ordinary ones goes with the listing's day, as it did when the
+    /// store kept every row, and not into a day file of its own.
+    #[test]
+    fn a_misdated_linker_row_is_filed_by_the_whole_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(
+            StoreConfig { sealers: 1, ..StoreConfig::new(dir.path()) },
+            KeepSet { live_from: i64::MIN / 2, ..KeepSet::default() },
+        )
+        .unwrap();
+        let noon = now().div_euclid(DAY) * DAY - DAY / 2;
+        let date = |secs: i64| {
+            chrono::DateTime::from_timestamp(secs, 0).unwrap().format("%a, %d %b %Y %H:%M:%S +0000").to_string()
+        };
+        let mut lines: Vec<Vec<u8>> = (1..=20u64)
+            .map(|n| {
+                format!("{n}\tSome.Show.S01E01-GRP \"s.part01.rar\" yEnc ({n}/50)\tp@x.y\t{}\t<p{n}@x.y>\t\t1\t1", date(noon))
+                    .into_bytes()
+            })
+            .collect();
+        for n in 21..=23u64 {
+            // two from 2003, one from the listing's own day
+            let secs = if n == 23 { noon } else { 1_062_000_000 };
+            lines.push(format!("{n}\ta{n}b8c7d6e5f4\tq{n}@x.y\t{}\t<a{n}b8c7d6e5f4@ngPost>\t\t1\t1", date(secs)).into_bytes());
+        }
+        assert_eq!(linker_rows(&lines).len(), 3);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let fetch = Fetch::begin_on(Arc::clone(&store)).await.unwrap();
+            fetch.record("server.example", "group.example", lines).await.unwrap();
+            fetch.finish().await.unwrap();
+        });
+        store.close().unwrap();
+        let rows_on = |day: i64| -> u64 {
+            store.segment_snapshot("group.example", day).unwrap().map_or(0, |s| s.entries(0, 64).iter().map(|e| e.rows as u64).sum())
+        };
+        let day = noon.div_euclid(DAY);
+        assert_eq!(rows_on(day), 1, "the good row keeps its own day");
+        assert_eq!(rows_on(day - 1), 2, "the misdated rows are at most a day from it");
+        assert_eq!(rows_on(1_062_000_000 / DAY), 0, "no 2003 day file");
     }
 
     /// Read-only sample of live day files: `ATLAS_NXV_SAMPLE=<day.nxv>[:<day.nxv>...]` (each with its `.nxvi`), at

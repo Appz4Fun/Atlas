@@ -368,7 +368,7 @@ pub fn keeps_fields(subject: &[u8], author: &[u8], message_id: &[u8]) -> bool {
 
 /// A slice's articles of `group` without the ones obfuscated per article. Those are counted as unparsable still
 /// (`atlas_articles_unparsable_total`), as no subject rule reads them; the header store's linker reads them from the
-/// store, where the connection layer recorded the whole listing (`nxv_store::live::record`).
+/// store, where the connection layer recorded them (`nxv_store::live::Fetch::record`).
 pub fn hold(group: &str, articles: Vec<Article>) -> Vec<Article> {
     let (held, kept): (Vec<Article>, Vec<Article>) = articles.into_iter().partition(keeps);
     if !held.is_empty() {

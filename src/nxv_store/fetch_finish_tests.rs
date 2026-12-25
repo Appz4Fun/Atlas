@@ -6,7 +6,7 @@ fn owned(root:&Path,bytes:usize)->Arc<Store> {
     let mut cfg=StoreConfig::new(root);cfg.memory_budget=bytes;cfg.sealers=1;cfg.bounded_maps=true;
     Store::open(cfg,KeepSet {live_from:i64::MIN/2,..Default::default()}).unwrap().0
 }
-fn rows()->Vec<Vec<u8>> {vec![b"1\towned subject\towned poster\tThu, 12 Nov 2026 00:00:00 +0000\t<owned@fetch.fixture.test>\t\t10\t1".to_vec()]}
+fn rows()->Vec<Vec<u8>> {vec![b"1\towned8c7d6e5f4\towned poster\tThu, 12 Nov 2026 00:00:00 +0000\t<owned8c7d6e5f4@fetch.fixture.test>\t\t10\t1".to_vec()]}
 #[test]
 fn canceled_capture_finish_holds_admission_until_real_record_and_ack_finish() {
     let dir=tempfile::tempdir().unwrap();let store=owned(dir.path(),8192);

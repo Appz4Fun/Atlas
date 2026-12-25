@@ -3001,7 +3001,7 @@ mod tests {
         let saved_without_tick = rt.block_on(async {
             let fetch = live::Fetch::begin().await.unwrap();
             let lines = fetch.record("fixture", "example.durable", vec![
-                b"1\thello world\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable@fixture.test>\t\t10\t1".to_vec()
+                b"1\tdurable8c7d6e5f4\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable8c7d6e5f4@fixture.test>\t\t10\t1".to_vec()
             ]).await.unwrap();
             let mut finish = Box::pin(fetch.finish());
             assert!(tokio::time::timeout(Duration::from_millis(30), &mut finish).await.is_err(),

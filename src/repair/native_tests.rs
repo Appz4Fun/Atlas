@@ -83,11 +83,9 @@ fn owned_alternate_overview_fills_actual_timing_hole_without_advancing_frontiers
     f.runtime.owner.with(|c| {let r=c.query_one("select (select articles from file_timing),(select count(*) from repair_tried)",&[])?;
         assert_eq!((crate::article_local::Store::articles_for_test(&mut *c).len() as i64,crate::article_local::Store::file_parts_for_test(&mut *c),r.get::<_,i64>(0),r.get::<_,i64>(1)),(10,10,10,1));Ok(())}).unwrap();
     let log=f.log.lock().unwrap();let first=log[at..].iter().position(|(i,l)|*i==1&&l.starts_with("XOVER ")).unwrap();let last=log[at..].iter().position(|(i,l)|*i==2&&l.starts_with("XOVER ")).unwrap();assert!(first<last);drop(log);
-    crate::nxv_store::live::sync_point(GROUP).unwrap().expect("actual NXV capture required").wait(Duration::from_secs(2)).unwrap();drop(service);
-    f.store.close().unwrap();let snap=f.store.segment_snapshot(GROUP,f.now.div_euclid(86400)).unwrap().or_else(||f.store.segment_snapshot(GROUP,(f.now-3*3600).div_euclid(86400)).unwrap()).unwrap();
-    let mut actual=false;for entry in snap.entries(0,64){let bytes=snap.map_block(entry).unwrap();let view=nntp_xover_engine::container::NxvBlockView::from_mmap_slice(&bytes).unwrap();let mut rows=nntp_xover_engine::streamer::FieldCursor::new(view).unwrap();
-        while let Some(row)=rows.next_row(){actual|=if let Some(raw)=row.literal {crate::nntp::overview_of(raw).is_some_and(|r|r.message_id.contains("part6@overview.fixture.test"))} else {String::from_utf8_lossy(row.msgid).contains("part6@overview.fixture.test")};}}
-    assert!(actual,"the accepted missing MID must exist in the real durable NXV block");
+    // Ordinary rows are saved by the indexer and not kept for the linkers (`live::linker_row`).
+    assert!(crate::nxv_store::live::sync_point(GROUP).unwrap().is_none(),"no row of this listing is a linker row");drop(service);f.store.close().unwrap();
+    for at in [f.now,f.now-3*3600] {assert!(f.store.segment_snapshot(GROUP,at.div_euclid(86400)).unwrap().is_none());}
 });}
 #[test]
 #[ignore="explicit isolated PG; wrong owner and pretransfer source admission"]
