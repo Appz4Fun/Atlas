@@ -463,12 +463,6 @@ fn configuration(url: &str, schema: &str, port: u16) -> serde_json::Value {
 
 fn assert_no_sqlite(home: &std::path::Path) {
     for path in walk_files(home) {
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            // A temporary file renamed into place since it was listed.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{}: {error}", path.display()),
-        };
         let mut magic = Vec::with_capacity(16);
         // the indexer may still be running, and removes files of its own
         let file = match File::open(path) {

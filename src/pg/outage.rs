@@ -239,6 +239,8 @@ mod tests {
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // on macOS it is non-blocking too, as the listener is
+                        stream.set_nonblocking(false).unwrap();
                         stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                         // Leave the rest of the startup packet unread so closing
                         // the owned peer produces a transport reset, not SQL.
