@@ -722,15 +722,21 @@ async fn on_selection_db<T: Send + 'static>(
         match &*db.conn {
             MainConnection::Postgres(pool) => {
                 let mut client = pool.get()?;
-                if record_wait { crate::profile::DB_WAIT.add_since(t); }
+                if record_wait {
+                    crate::profile::DB_WAIT.add_since(t);
+                }
                 work(&mut client)
-            },
+            }
             MainConnection::OwnedPostgres(owner) => owner.with_selection(|client| {
-                if record_wait { crate::profile::DB_WAIT.add_since(t); }
+                if record_wait {
+                    crate::profile::DB_WAIT.add_since(t);
+                }
                 work(client)
             }),
         }
-    }).await.map_err(|error| anyhow!("selection database task failed: {error}"))?
+    })
+    .await
+    .map_err(|error| anyhow!("selection database task failed: {error}"))?
 }
 
 /// Only committed header progress uses ingestion admission. Scheduler claims
@@ -748,8 +754,10 @@ pub(crate) async fn on_ingest_progress<T: Send + 'static>(
                 crate::profile::DB_WAIT.add_since(t);
                 work(&crate::pg::sql::Pg::new(client))
             })
-        },
-    }).await.map_err(|error| anyhow!("ingestion progress task failed: {error}"))?
+        }
+    })
+    .await
+    .map_err(|error| anyhow!("ingestion progress task failed: {error}"))?
 }
 
 /// Everything a pass needs, cheap to clone into tasks.
@@ -1962,8 +1970,7 @@ where
         }
         _ => start,
     };
-    let pass =
-        Pass { ctx, settings, db, group, server, key: cursor_key(&ctx.pool, server, group), chunk: Some(chunk) };
+    let pass = Pass { ctx, settings, db, group, server, key: cursor_key(&ctx.pool, server, group), chunk: Some(chunk) };
     let window = alone.then_some((day * 86_400, (day + 1) * 86_400));
     let ranged = pass.process_range_dated(start as i64, end as i64, "CHUNK", window, progress).await;
     match ranged {
@@ -2055,8 +2062,7 @@ async fn goes_back_furthest(
     let host = ctx.pool.host(server);
     let servers = ctx.pool.indexing_servers();
     let g = group.to_string();
-    let known =
-        scheduler_reads::deepest_and_runner_up(db, g).await?;
+    let known = scheduler_reads::deepest_and_runner_up(db, g).await?;
     if let (Some(deepest), runner_up) = known
         && servers.iter().any(|&i| ctx.pool.host(i) == deepest)
     {
@@ -2106,7 +2112,9 @@ async fn goes_back_furthest(
         // only its own), only that it may read the day. Its own first post stands in as the runner up.
         // Only where this server came out deepest: elsewhere the runner up decides whether it keeps the day at all.
         let runner_up = if deepest == host { Some(runner_up.map_or(oldest.0, |r| r.min(oldest.0))) } else { runner_up };
-        println!("[CHUNK] {group}: a carrier was busy or didnt answer how far back it keeps it, asking again next time");
+        println!(
+            "[CHUNK] {group}: a carrier was busy or didnt answer how far back it keeps it, asking again next time"
+        );
         return Ok((deepest == host, runner_up, true));
     }
     let (g, d) = (group.to_string(), deepest.clone());
@@ -2206,7 +2214,8 @@ impl Pass<'_> {
         // done down from the cursor: the cursor moves past it, failed or not
         if let Some(high) = ranged.high_done {
             let key = self.key.clone();
-            on_ingest_progress(self.db, move |conn| Ok(db::update_backfill_cursor(conn, &key, high as i64 - 1)?)).await?;
+            on_ingest_progress(self.db, move |conn| Ok(db::update_backfill_cursor(conn, &key, high as i64 - 1)?))
+                .await?;
         }
         let saved = ranged.into_result()?;
         self.ctx.states.with(group, |st| st.backfilling = true);
@@ -2307,7 +2316,8 @@ impl Pass<'_> {
         }
         // no slice bigger than the whole unsaved budget: it would hold more
         // headers than the cap allows
-        let size = self.ctx.states.slice_size(group, &self.key, self.settings.request_size).min(pool.max_unsaved() as u64);
+        let size =
+            self.ctx.states.slice_size(group, &self.key, self.settings.request_size).min(pool.max_unsaved() as u64);
         let slices = make_slices(start.max(0) as u64, end.max(0) as u64, size, kind == "BACKFILL");
         let total = slices.len();
 
@@ -2473,12 +2483,17 @@ impl Pass<'_> {
         }
         if let (Some(low), Some(high)) = (low, high) {
             let key = self.key.clone();
-            if let Err(e) = on_ingest_progress(self.db, move |conn| Ok(db::save_group_dates(conn, &key, low, high)?)).await {
+            if let Err(e) =
+                on_ingest_progress(self.db, move |conn| Ok(db::save_group_dates(conn, &key, low, high)?)).await
+            {
                 error.get_or_insert(e);
             }
         }
 
-        if error.is_none() && saved.articles == 0 && finished.ends(start.max(0) as u64,end.max(0) as u64).0==Some(end.max(0) as u64) {
+        if error.is_none()
+            && saved.articles == 0
+            && finished.ends(start.max(0) as u64, end.max(0) as u64).0 == Some(end.max(0) as u64)
+        {
             println!("[{kind}] {group} {start}-{end} empty, skipping");
         }
 
@@ -2497,7 +2512,7 @@ impl Pass<'_> {
         // failed or stopped early: what got saved stays, the cursor moves past
         // the done run next to it and waits for the rest
         let (low_done, high_done) = finished.ends(start.max(0) as u64, end.max(0) as u64);
-        Ranged { saved, complete: low_done==Some(end.max(0) as u64), in_window, low_done, high_done, error }
+        Ranged { saved, complete: low_done == Some(end.max(0) as u64), in_window, low_done, high_done, error }
     }
 }
 
@@ -2519,13 +2534,24 @@ pub async fn reread_window(
     }
     let start = ctx.pool.article_at(server, group, first, last, from).await?;
     let end = ctx.pool.article_at(server, group, first, last, to).await?.saturating_sub(1).min(last);
-    reread_range(ctx,settings,db,group,server,start,end,max_articles).await
+    reread_range(ctx, settings, db, group, server, start, end, max_articles).await
 }
 
 #[derive(Debug)]
-pub(crate) struct RereadWindowTooWide {group:String,count:u64,start:u64,end:u64}
+pub(crate) struct RereadWindowTooWide {
+    group: String,
+    count: u64,
+    start: u64,
+    end: u64,
+}
 impl std::fmt::Display for RereadWindowTooWide {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {write!(f,"{}: {} articles from {} to {}, more than a window takes",self.group,self.count,self.start,self.end)}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {} articles from {} to {}, more than a window takes",
+            self.group, self.count, self.start, self.end
+        )
+    }
 }
 impl std::error::Error for RereadWindowTooWide {}
 
@@ -2533,12 +2559,21 @@ impl std::error::Error for RereadWindowTooWide {}
 /// have been observed. Native callers retain/join their cancellable probes,
 /// then await this whole parse/admission/commit/NXV operation without cancel.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn reread_range(ctx:&PassContext,settings:&PassSettings,db:&Db,group:&str,server:usize,start:u64,end:u64,max_articles:u64)->Result<Progress> {
+pub(crate) async fn reread_range(
+    ctx: &PassContext,
+    settings: &PassSettings,
+    db: &Db,
+    group: &str,
+    server: usize,
+    start: u64,
+    end: u64,
+    max_articles: u64,
+) -> Result<Progress> {
     if end < start {
         return Ok(Progress::default());
     }
     if end - start + 1 > max_articles {
-        return Err(RereadWindowTooWide {group:group.into(),count:end-start+1,start,end}.into());
+        return Err(RereadWindowTooWide { group: group.into(), count: end - start + 1, start, end }.into());
     }
     // a key no cursor has: the dates this pass finds are noted nowhere
     let key = format!("repair:{group}@{}", ctx.pool.host(server));
@@ -2587,12 +2622,15 @@ impl Finished {
     fn add(&mut self, start: u64, end: u64) {
         self.0.push((start, end));
         self.0.sort_unstable();
-        let mut kept=0;
+        let mut kept = 0;
         for i in 0..self.0.len() {
-            let (a,b)=self.0[i];
-            if kept>0 && a<=self.0[kept-1].1.saturating_add(1) {
-                self.0[kept-1].1=self.0[kept-1].1.max(b);
-            }else{self.0[kept]=(a,b);kept+=1;}
+            let (a, b) = self.0[i];
+            if kept > 0 && a <= self.0[kept - 1].1.saturating_add(1) {
+                self.0[kept - 1].1 = self.0[kept - 1].1.max(b);
+            } else {
+                self.0[kept] = (a, b);
+                kept += 1;
+            }
         }
         self.0.truncate(kept);
     }
@@ -2600,7 +2638,7 @@ impl Finished {
     /// How far `start..=end` is done from each end: the last number of the
     /// done run starting at `start`, the first of the one ending at `end`.
     fn ends(&self, start: u64, end: u64) -> (Option<u64>, Option<u64>) {
-        let done=&self.0;
+        let done = &self.0;
 
         let mut low = None;
         let mut next = start;
@@ -2778,7 +2816,13 @@ const SLICE_RETRY_FOR: Duration = Duration::from_secs(crate::chunks::CLAIM_TIMEO
 
 /// The parts of `range` not finished, refused for now or failed (`again`), cut into `size` long slices: the ones a
 /// stream never started after a slice failed.
-fn unread(range: (u64, u64), finished: &Finished, refused: &[(u64, u64)], again: &[(u64, u64)], size: u64) -> Vec<(u64, u64)> {
+fn unread(
+    range: (u64, u64),
+    finished: &Finished,
+    refused: &[(u64, u64)],
+    again: &[(u64, u64)],
+    size: u64,
+) -> Vec<(u64, u64)> {
     let mut taken: Vec<(u64, u64)> = finished.0.iter().chain(refused).chain(again).copied().collect();
     taken.sort_unstable();
     let mut out = Vec::new();
@@ -2843,7 +2887,10 @@ pub fn make_slices(start: u64, end: u64, size: u64, descending: bool) -> Vec<(u6
 mod slice_retry_tests {
     #[test]
     fn failed_slices_are_asked_again_in_halves_in_reading_order() {
-        assert_eq!(super::halved(vec![(10, 19), (0, 3), (7, 7)], false), vec![(0, 1), (2, 3), (7, 7), (10, 14), (15, 19)]);
+        assert_eq!(
+            super::halved(vec![(10, 19), (0, 3), (7, 7)], false),
+            vec![(0, 1), (2, 3), (7, 7), (10, 14), (15, 19)]
+        );
         assert_eq!(super::halved(vec![(0, 3), (10, 11)], true), vec![(11, 11), (10, 10), (2, 3), (0, 1)]);
         assert!(super::halved(Vec::new(), false).is_empty());
     }
@@ -2969,16 +3016,27 @@ mod tests {
         const CHILD: &str = "ATLAS_TEST_DURABLE_SLICE_SAVE";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "indexer::tests::an_already_durable_slice_saves_without_another_header_store_tick", "--nocapture"])
+                .args([
+                    "--exact",
+                    "indexer::tests::an_already_durable_slice_saves_without_another_header_store_tick",
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "isolated slice save failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "isolated slice save failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             return;
         }
 
-        use crate::nxv_store::{live, store::{KeepSet, Store, StoreConfig}};
+        use crate::nxv_store::{
+            live,
+            store::{KeepSet, Store, StoreConfig},
+        };
         let dir = tempfile::tempdir().unwrap();
         let mut config = StoreConfig::new(dir.path());
         config.sync_every = Duration::from_secs(3600);
@@ -2988,10 +3046,13 @@ mod tests {
 
         // This real native save has no release rows, so it never opens a PG connection.
         // The unparseable overview still needs durable raw capture before it counts as saved.
-        let pg = Arc::new(crate::pg::Pool::new(&crate::pg::StorageConfig {
-            url: "host=/atlas-unused-durability-fixture dbname=atlas".into(),
-            ..Default::default()
-        }).unwrap());
+        let pg = Arc::new(
+            crate::pg::Pool::new(&crate::pg::StorageConfig {
+                url: "host=/atlas-unused-durability-fixture dbname=atlas".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
         let db = Db {
             conn: Arc::new(MainConnection::Postgres(pg.clone())),
             native: Some(crate::pg::ingest::Native::new(pg, PgWriteLimits::default()).unwrap()),
@@ -3000,12 +3061,22 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let saved_without_tick = rt.block_on(async {
             let fetch = live::Fetch::begin().await.unwrap();
-            let lines = fetch.record("fixture", "example.durable", vec![
-                b"1\thello world\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable@fixture.test>\t\t10\t1".to_vec()
-            ]).await.unwrap();
+            let lines = fetch
+                .record(
+                    "fixture",
+                    "example.durable",
+                    vec![
+                        b"1\thello world\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable@fixture.test>\t\t10\t1"
+                            .to_vec(),
+                    ],
+                )
+                .await
+                .unwrap();
             let mut finish = Box::pin(fetch.finish());
-            assert!(tokio::time::timeout(Duration::from_millis(30), &mut finish).await.is_err(),
-                "capture must wait until its actual log bytes are durable");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), &mut finish).await.is_err(),
+                "capture must wait until its actual log bytes are durable"
+            );
             store.tick().unwrap();
             finish.await.unwrap();
 
@@ -3018,8 +3089,12 @@ mod tests {
             let saved = match result {
                 Ok(saved) => saved,
                 // Release the old implementation's blocking wait before reporting the regression.
-                Err(_) => { store.tick().unwrap(); saving.await }
-            }.unwrap();
+                Err(_) => {
+                    store.tick().unwrap();
+                    saving.await
+                }
+            }
+            .unwrap();
             assert_eq!(saved, Progress { articles: 1, ..Default::default() });
             assert_eq!(pool.unsaved_headers(), 0, "saved slices return their admission capacity");
             saved_without_tick
@@ -3056,7 +3131,12 @@ mod tests {
         client.batch_execute(&format!("set search_path to {}", schema.name)).unwrap();
         let owner = Arc::new(crate::pg::indexer_runtime::Owner::new(client));
         let db = owned_postgres_db(db, owner.clone(), PgWriteLimits::default()).unwrap();
-        schema.pool.get().unwrap().batch_execute("
+        schema
+            .pool
+            .get()
+            .unwrap()
+            .batch_execute(
+                "
             alter table backfill_chunks rename to sweep_fixture_chunks;
             create table sweep_fixture_statements (started timestamptz primary key);
             create function sweep_fixture_read() returns setof sweep_fixture_chunks
@@ -3065,12 +3145,14 @@ mod tests {
                 return query select * from sweep_fixture_chunks;
             end $$;
             create view backfill_chunks as select * from sweep_fixture_read();
-        ").unwrap();
+        ",
+            )
+            .unwrap();
         let groups = (0..3087).map(|i| format!("example.empty.{i}")).collect();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert_eq!(rt.block_on(sweep_to_take(&db, "provider.test".into(), groups)).unwrap(), None);
-        let statements: i64 = schema.pool.get().unwrap()
-            .query_one("select count(*) from sweep_fixture_statements", &[]).unwrap().get(0);
+        let statements: i64 =
+            schema.pool.get().unwrap().query_one("select count(*) from sweep_fixture_statements", &[]).unwrap().get(0);
         assert_eq!(statements, 1, "sweep candidates must share one PostgreSQL statement");
         assert_eq!(owner.failure(), None, "a healthy empty scan is not a storage outage");
         owner.close();
@@ -3087,16 +3169,33 @@ mod tests {
         conn.execute("update backfill_chunks set state=2 where grp not in ('pending','claimed')", &[]).unwrap();
         conn.execute("update backfill_chunks set state=2 where grp='pending' and day=19999", &[]).unwrap();
         conn.execute("update backfill_chunks set state=1 where grp='claimed' and day=20000", &[]).unwrap();
-        conn.execute("insert into backfill_sweeps(grp,server) values ('swept','provider.test'),('z-first','other.test')", &[]).unwrap();
+        conn.execute(
+            "insert into backfill_sweeps(grp,server) values ('swept','provider.test'),('z-first','other.test')",
+            &[],
+        )
+        .unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let groups = || ["absent", "pending", "claimed", "swept", "z-first", "a-second", "z-first"]
-            .into_iter().map(str::to_owned).collect();
-        assert_eq!(rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap().as_deref(), Some("z-first"));
+        let groups = || {
+            ["absent", "pending", "claimed", "swept", "z-first", "a-second", "z-first"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap().as_deref(),
+            Some("z-first")
+        );
         conn.execute("insert into backfill_sweeps(grp,server) values ('z-first','provider.test')", &[]).unwrap();
-        assert_eq!(rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap().as_deref(), Some("a-second"));
+        assert_eq!(
+            rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap().as_deref(),
+            Some("a-second")
+        );
         conn.execute("insert into backfill_sweeps(grp,server) values ('a-second','provider.test')", &[]).unwrap();
-        assert_eq!(rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap(), None,
-            "unselected completed groups and incomplete chunks must not leak into the result");
+        assert_eq!(
+            rt.block_on(sweep_to_take(&db, "provider.test".into(), groups())).unwrap(),
+            None,
+            "unselected completed groups and incomplete chunks must not leak into the result"
+        );
         assert_eq!(rt.block_on(sweep_to_take(&db, "provider.test".into(), Vec::new())).unwrap(), None);
     }
 
@@ -3200,12 +3299,16 @@ mod tests {
 
     #[test]
     fn adaptively_split_finished_ranges_coalesce_and_never_cover_a_missing_leaf() {
-        let mut finished=Finished::default();
-        for (a,b) in [(1,4),(9,12),(5,6)] {finished.add(a,b);}
-        assert_eq!(finished.ends(1,12),(Some(6),Some(9)),"the unreceived7-8 leaf prevents completion");
-        finished.add(7,8);assert_eq!(finished.ends(1,12),(Some(12),Some(1)));
-        assert_eq!(finished.0,[(1,12)],"one original slice split into many leaves retains one covered interval");
-        finished.add(5,6);assert_eq!(finished.0,[(1,12)],"replayed leaves cannot grow the retained interval set");
+        let mut finished = Finished::default();
+        for (a, b) in [(1, 4), (9, 12), (5, 6)] {
+            finished.add(a, b);
+        }
+        assert_eq!(finished.ends(1, 12), (Some(6), Some(9)), "the unreceived7-8 leaf prevents completion");
+        finished.add(7, 8);
+        assert_eq!(finished.ends(1, 12), (Some(12), Some(1)));
+        assert_eq!(finished.0, [(1, 12)], "one original slice split into many leaves retains one covered interval");
+        finished.add(5, 6);
+        assert_eq!(finished.0, [(1, 12)], "replayed leaves cannot grow the retained interval set");
     }
 
     /// `#key`s that differ by case are two servers, and the host in a key is

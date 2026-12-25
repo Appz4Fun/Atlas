@@ -51,7 +51,11 @@ impl Drop for Schema {
     }
 }
 
-enum InvalidSelectedConfig { Malformed, Dangling, Directory }
+enum InvalidSelectedConfig {
+    Malformed,
+    Dangling,
+    Directory,
+}
 
 // This is deliberately the real Atlas binary: a library call cannot observe
 // main's config migration or sealed-store setup before bg_indexer::run.
@@ -90,10 +94,13 @@ fn binary_refuses_selected_config_before_startup(kind: InvalidSelectedConfig) {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() { break Some(status); }
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
         if Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -101,15 +108,25 @@ fn binary_refuses_selected_config_before_startup(kind: InvalidSelectedConfig) {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(status.and_then(|status| status.code()), Some(1),
-        "the real binary must refuse before migration, databases or provider startup");
-    assert!(matches!(provider.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-        "selected-file refusal must precede every provider connection");
-    let mut names = std::fs::read_dir(home.path()).unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(1),
+        "the real binary must refuse before migration, databases or provider startup"
+    );
+    assert!(
+        matches!(provider.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "selected-file refusal must precede every provider connection"
+    );
+    let mut names = std::fs::read_dir(home.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["config.json", "config.toml", "refusal.log"],
-        "no SQLite, PID, status, NXV, backup or migrated config artifact may be created");
+    assert_eq!(
+        names,
+        ["config.json", "config.toml", "refusal.log"],
+        "no SQLite, PID, status, NXV, backup or migrated config artifact may be created"
+    );
     assert_eq!(std::fs::read(&json_path).unwrap(), json);
     assert!(!missing.exists());
     match kind {

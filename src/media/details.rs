@@ -36,7 +36,6 @@ const BACKFILL_REST: Duration = Duration::from_secs(6 * 3600);
 /// Past a start, soo it doesn't add to what starting up does.
 const BACKFILL_DELAY: Duration = Duration::from_secs(30);
 
-
 /// Scores are out of 100, whatever scale the source uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {

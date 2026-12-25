@@ -7,19 +7,34 @@ use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::rc::Rc;
 
-use super::*;
 use super::super::segment::{self, day_name};
+use super::*;
 use nntp_xover_engine::container::{AlignedBytes, DATA_START, NxvBlockView, compress_block_to_cold, crc32};
 
 const RATE: u64 = 64 * 1024 * 1024;
 const CHUNK: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::nxv_store) enum ReadKind { Index, Header, Metadata, Body, Log, Servers }
+pub(in crate::nxv_store) enum ReadKind {
+    Index,
+    Header,
+    Metadata,
+    Body,
+    Log,
+    Servers,
+}
 #[derive(Clone, Debug)]
-struct Event { kind: ReadKind, bytes: usize, at: Duration }
+struct Event {
+    kind: ReadKind,
+    bytes: usize,
+    at: Duration,
+}
 #[derive(Clone, Default)]
-struct Trace { events: Vec<Event>, sleeps: Vec<Duration>, early_wakes: usize }
+struct Trace {
+    events: Vec<Event>,
+    sleeps: Vec<Duration>,
+    early_wakes: usize,
+}
 struct Probe {
     start: Instant,
     elapsed: Duration,
@@ -29,16 +44,31 @@ struct Probe {
     on_first: Option<Box<dyn FnOnce()>>,
 }
 thread_local! { static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) }; }
-struct Scope { previous: Option<Probe> }
+struct Scope {
+    previous: Option<Probe>,
+}
 impl Scope {
     fn new(idle_after: Option<usize>, wakes_left: usize, on_first: Option<Box<dyn FnOnce()>>) -> Self {
-        let probe = Probe { start: Instant::now(), elapsed: Duration::ZERO, trace: Trace::default(), idle_after, wakes_left, on_first };
+        let probe = Probe {
+            start: Instant::now(),
+            elapsed: Duration::ZERO,
+            trace: Trace::default(),
+            idle_after,
+            wakes_left,
+            on_first,
+        };
         Self { previous: PROBE.with(|slot| slot.replace(Some(probe))) }
     }
-    fn trace(&self) -> Trace { PROBE.with(|slot| slot.borrow().as_ref().unwrap().trace.clone()) }
+    fn trace(&self) -> Trace {
+        PROBE.with(|slot| slot.borrow().as_ref().unwrap().trace.clone())
+    }
 }
 impl Drop for Scope {
-    fn drop(&mut self) { PROBE.with(|slot| { slot.replace(self.previous.take()); }); }
+    fn drop(&mut self) {
+        PROBE.with(|slot| {
+            slot.replace(self.previous.take());
+        });
+    }
 }
 
 pub(in crate::nxv_store) fn observe(kind: ReadKind, bytes: usize) {
@@ -53,7 +83,9 @@ pub(in crate::nxv_store) fn observe(kind: ReadKind, bytes: usize) {
         probe.on_first.take()
     });
     // Never retain a RefCell borrow across the actual recursive lock probe.
-    if let Some(callback) = callback { callback(); }
+    if let Some(callback) = callback {
+        callback();
+    }
 }
 pub(in crate::nxv_store) fn observe_metadata(len: usize) {
     // A conservative allowance for the parser's bounded metadata-page touches,
@@ -87,7 +119,9 @@ pub(in crate::nxv_store) fn clock_sleep(wait: Duration) -> bool {
             probe.wakes_left -= 1;
             probe.trace.early_wakes += 1;
             (wait / 2).max(Duration::from_nanos(1))
-        } else { wait };
+        } else {
+            wait
+        };
         probe.elapsed += slept;
         true
     })
@@ -100,8 +134,14 @@ fn assert_paced(trace: &Trace) {
     let mut previous = Duration::ZERO;
     for event in &trace.events {
         assert!(event.bytes <= CHUNK, "unbounded actual {:?} operation: {} bytes", event.kind, event.bytes);
-        assert!(event.at.saturating_sub(previous) >= cost(event.bytes),
-            "unpaced actual {:?}: {} bytes at {:?}, previous {:?}", event.kind, event.bytes, event.at, previous);
+        assert!(
+            event.at.saturating_sub(previous) >= cost(event.bytes),
+            "unpaced actual {:?}: {} bytes at {:?}, previous {:?}",
+            event.kind,
+            event.bytes,
+            event.at,
+            previous
+        );
         previous = event.at;
     }
     // Check arbitrary observed windows, independently of per-operation waits.
@@ -109,7 +149,8 @@ fn assert_paced(trace: &Trace) {
         let mut bytes = 0u128;
         for last in &trace.events[start..] {
             bytes += last.bytes as u128;
-            let allowance = u128::from(RATE) * last.at.saturating_sub(first.at).as_nanos() / 1_000_000_000 + CHUNK as u128;
+            let allowance =
+                u128::from(RATE) * last.at.saturating_sub(first.at).as_nanos() / 1_000_000_000 + CHUNK as u128;
             assert!(bytes <= allowance, "startup read window exceeded its rate plus one bounded chunk");
         }
     }
@@ -118,16 +159,30 @@ fn kind_bytes(trace: &Trace, kind: ReadKind) -> usize {
     trace.events.iter().filter(|e| e.kind == kind).map(|e| e.bytes).sum()
 }
 fn cfg(root: &Path) -> StoreConfig {
-    StoreConfig { bounded_maps: true, sealers: 1, sync_every: Duration::from_secs(3600), seal_idle: Duration::from_secs(3600), ..StoreConfig::new(root) }
+    StoreConfig {
+        bounded_maps: true,
+        sealers: 1,
+        sync_every: Duration::from_secs(3600),
+        seal_idle: Duration::from_secs(3600),
+        ..StoreConfig::new(root)
+    }
 }
-fn keep() -> KeepSet { KeepSet { live_from: i64::MIN / 2, ..Default::default() } }
-fn day() -> i64 { parse_day_name("2026-11-08").unwrap() }
+fn keep() -> KeepSet {
+    KeepSet { live_from: i64::MIN / 2, ..Default::default() }
+}
+fn day() -> i64 {
+    parse_day_name("2026-11-08").unwrap()
+}
 fn noise(seed: &mut u64, n: usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";
-    (0..n).map(|_| {
-        *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17;
-        char::from(ALPHABET[(*seed & 63) as usize])
-    }).collect()
+    (0..n)
+        .map(|_| {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            char::from(ALPHABET[(*seed & 63) as usize])
+        })
+        .collect()
 }
 fn line(art: u64, subject: &str) -> Vec<u8> {
     format!("{art}\t{subject}\tposter@x\tSun, 08 Nov 2026 10:00:00 +0000\t<m{art}@x>\t\t700000\t5000").into_bytes()
@@ -136,13 +191,17 @@ fn block(large: bool, generation: u32) -> Vec<u8> {
     let mut seed = 0x123456789abcdefu64;
     let lines: Vec<_> = if large {
         (1..=4096).map(|art| line(art, &noise(&mut seed, 768))).collect()
-    } else { vec![line(1, "Small.Recovery.Block-GRP")] };
+    } else {
+        vec![line(1, "Small.Recovery.Block-GRP")]
+    };
     let refs: Vec<_> = lines.iter().map(Vec::as_slice).collect();
     let block = NxvBlockBuilder::build_hot_block_meta(&refs, BlockMeta { server_id: 3, slab_gen: generation }).unwrap();
     let aligned = AlignedBytes::from_slice(&block);
     let view = NxvBlockView::from_mmap_slice(&aligned).unwrap();
     assert!(view.verify_body(), "real fixture checksum must pass");
-    if large { assert!(block.len() - DATA_START > CHUNK, "real high-entropy fixture must exceed one hash chunk"); }
+    if large {
+        assert!(block.len() - DATA_START > CHUNK, "real high-entropy fixture must exceed one hash chunk");
+    }
     block
 }
 fn paths(root: &Path, group: &str, day: i64) -> (PathBuf, PathBuf) {
@@ -158,10 +217,14 @@ fn seed(root: &Path, group: &str, day: i64, blocks: &[&[u8]]) -> Vec<Entry> {
     let mut entries = Vec::new();
     for (seq, block) in blocks.iter().enumerate() {
         let entry = segment::entry_for(block, offset, seq as u32, day).unwrap();
-        arena.write_all(block).unwrap(); index.write_all(&entry.to_bytes()).unwrap();
-        offset += block.len() as u64; entries.push(entry);
+        arena.write_all(block).unwrap();
+        index.write_all(&entry.to_bytes()).unwrap();
+        offset += block.len() as u64;
+        entries.push(entry);
     }
-    arena.flush().unwrap(); index.flush().unwrap(); entries
+    arena.flush().unwrap();
+    index.flush().unwrap();
+    entries
 }
 fn entries(store: &Store, group: &str, day: i64) -> Vec<Entry> {
     store.groups.read().unwrap()[group].segments.read().unwrap()[&day].snapshot().1
@@ -174,7 +237,9 @@ fn check_block(store: &Store, group: &str, day: i64, entry: Entry, cold: bool) {
     let view = NxvBlockView::from_mmap_slice(&map).unwrap();
     assert_eq!(view.is_cold(), cold);
     assert!(view.verify_body());
-    if cold { view.verify_cold_body().unwrap(); }
+    if cold {
+        view.verify_cold_body().unwrap();
+    }
 }
 
 #[test]
@@ -182,12 +247,15 @@ fn startup_recovery_paces_reads_across_groups_and_days() {
     let root = tempfile::tempdir().unwrap();
     let block = block(true, 7);
     let mut expected = Vec::new();
-    for group in ["g", "h"] { for day in [day(), day() + 1] {
-        expected.push((group, day, seed(root.path(), group, day, &[&block])));
-    }}
+    for group in ["g", "h"] {
+        for day in [day(), day() + 1] {
+            expected.push((group, day, seed(root.path(), group, day, &[&block])));
+        }
+    }
     let scope = Scope::new(None, 0, None);
     let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-    let trace = scope.trace(); drop(scope);
+    let trace = scope.trace();
+    drop(scope);
     assert_eq!(opened, Opened { segments: 4, blocks: 4, ..Default::default() });
     for (group, day, expected) in expected {
         assert_eq!(entries(&store, group, day), expected);
@@ -200,9 +268,16 @@ fn startup_recovery_paces_reads_across_groups_and_days() {
     assert_eq!(kind_bytes(&trace, ReadKind::Header), 4 * 64);
     assert_eq!(kind_bytes(&trace, ReadKind::Body), 4 * (block.len() - DATA_START));
     store.close().unwrap();
-    eprintln!("NXV pacing primary: segments={} blocks={} index_bytes={} header_bytes={} body_bytes={} max_operation={} fake_elapsed_ns={}",
-        opened.segments, opened.blocks, kind_bytes(&trace, ReadKind::Index), kind_bytes(&trace, ReadKind::Header), kind_bytes(&trace, ReadKind::Body),
-        trace.events.iter().map(|e| e.bytes).max().unwrap(), trace.events.last().unwrap().at.as_nanos());
+    eprintln!(
+        "NXV pacing primary: segments={} blocks={} index_bytes={} header_bytes={} body_bytes={} max_operation={} fake_elapsed_ns={}",
+        opened.segments,
+        opened.blocks,
+        kind_bytes(&trace, ReadKind::Index),
+        kind_bytes(&trace, ReadKind::Header),
+        kind_bytes(&trace, ReadKind::Body),
+        trace.events.iter().map(|e| e.bytes).max().unwrap(),
+        trace.events.last().unwrap().at.as_nanos()
+    );
     assert_paced(&trace);
 }
 
@@ -217,30 +292,38 @@ fn startup_recovery_charges_manifest_header_and_slab_log_reads() {
     let mut index_out = BufWriter::new(File::create(&index).unwrap());
     for seq in 0..count {
         let entry = Entry { offset: seq as u64 * small.len() as u64, seq: seq as u32, ..prototype };
-        arena_out.write_all(&small).unwrap(); index_out.write_all(&entry.to_bytes()).unwrap();
+        arena_out.write_all(&small).unwrap();
+        index_out.write_all(&entry.to_bytes()).unwrap();
     }
-    arena_out.flush().unwrap(); index_out.flush().unwrap();
-    let state = root.path().join(STATE_DIR); std::fs::create_dir(&state).unwrap();
+    arena_out.flush().unwrap();
+    index_out.flush().unwrap();
+    let state = root.path().join(STATE_DIR);
+    std::fs::create_dir(&state).unwrap();
     let servers = b"first.example\nsecond.example\npartial";
     std::fs::write(state.join(SERVERS_FILE), servers).unwrap();
-    let log_dir = root.path().join("h"); std::fs::create_dir(&log_dir).unwrap();
+    let log_dir = root.path().join("h");
+    std::fs::create_dir(&log_dir).unwrap();
     let log = log_dir.join(slab::log_name(1, day(), 9));
     let mut seed = 7;
     let mut log_bytes = Vec::new();
-    for art in [31, 32] { slab::frame(day() * DAY, &line(art, &noise(&mut seed, 600000)), &mut log_bytes); }
+    for art in [31, 32] {
+        slab::frame(day() * DAY, &line(art, &noise(&mut seed, 600000)), &mut log_bytes);
+    }
     log_bytes.extend_from_slice(&[1, 2, 3]);
     assert!(log_bytes.len() > CHUNK);
     std::fs::write(&log, &log_bytes).unwrap();
     let scope = Scope::new(None, 0, None);
     let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-    let trace = scope.trace(); drop(scope);
+    let trace = scope.trace();
+    drop(scope);
     assert_eq!(opened, Opened { segments: 1, blocks: count, logs_replayed: 1, rows_replayed: 2, ..Default::default() });
     assert_eq!(entries(&store, "g", day()).len(), count);
     assert_eq!(*store.servers.lock().unwrap(), vec!["first.example".to_owned(), "second.example".to_owned()]);
     let h = store.groups.read().unwrap()["h"].clone();
     let slabs = h.slabs.lock().unwrap();
     let reopened = &slabs.open[&(1, day())];
-    assert_eq!(reopened.slab_gen, 9); assert_eq!(reopened.len(), 2);
+    assert_eq!(reopened.slab_gen, 9);
+    assert_eq!(reopened.len(), 2);
     drop(slabs);
     assert_eq!(std::fs::read(&log).unwrap(), log_bytes[..log_bytes.len() - 3]);
     assert_eq!(kind_bytes(&trace, ReadKind::Index), count * ENTRY_LEN);
@@ -249,11 +332,13 @@ fn startup_recovery_charges_manifest_header_and_slab_log_reads() {
     assert!(kind_bytes(&trace, ReadKind::Servers) >= servers.len());
     store.close().unwrap();
     // A failed server decode must release startup ownership and publish nothing.
-    let bad = tempfile::tempdir().unwrap(); std::fs::create_dir(bad.path().join(STATE_DIR)).unwrap();
+    let bad = tempfile::tempdir().unwrap();
+    std::fs::create_dir(bad.path().join(STATE_DIR)).unwrap();
     std::fs::write(bad.path().join(STATE_DIR).join(SERVERS_FILE), [0xff]).unwrap();
     assert!(Store::open(cfg(bad.path()), keep()).is_err());
     std::fs::write(bad.path().join(STATE_DIR).join(SERVERS_FILE), b"fixed\n").unwrap();
-    let (fixed, _) = Store::open(cfg(bad.path()), keep()).unwrap(); fixed.close().unwrap();
+    let (fixed, _) = Store::open(cfg(bad.path()), keep()).unwrap();
+    fixed.close().unwrap();
     assert_paced(&trace);
 }
 
@@ -266,26 +351,38 @@ fn startup_recovery_preserves_crc_rollforward_truncation_and_lock() {
     OpenOptions::new().write(true).open(&index).unwrap().set_len(ENTRY_LEN as u64 + 30).unwrap();
     let a = OpenOptions::new().write(true).open(&arena).unwrap();
     let good_end = (first.len() + second.len()) as u64;
-    a.write_all_at(&[0xab; 350], good_end).unwrap(); drop(a);
+    a.write_all_at(&[0xab; 350], good_end).unwrap();
+    drop(a);
     let lock_seen = Rc::new(std::cell::Cell::new(false));
-    let seen = lock_seen.clone(); let path = root.path().to_owned();
-    let scope = Scope::new(None, 0, Some(Box::new(move || {
-        assert!(Store::open(cfg(&path), keep()).is_err(), "recovery must retain exclusive writer ownership"); seen.set(true);
-    })));
+    let seen = lock_seen.clone();
+    let path = root.path().to_owned();
+    let scope = Scope::new(
+        None,
+        0,
+        Some(Box::new(move || {
+            assert!(Store::open(cfg(&path), keep()).is_err(), "recovery must retain exclusive writer ownership");
+            seen.set(true);
+        })),
+    );
     let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-    let trace = scope.trace(); drop(scope);
+    let trace = scope.trace();
+    drop(scope);
     assert!(lock_seen.get());
     assert_eq!(opened, Opened { segments: 1, blocks: 2, ..Default::default() });
     assert_eq!(entries(&store, "g", day()), expected);
     assert_eq!(arena.metadata().unwrap().len(), good_end);
     assert_eq!(index.metadata().unwrap().len(), 2 * ENTRY_LEN as u64);
-    store.close().unwrap(); drop(store);
+    store.close().unwrap();
+    drop(store);
     let corrupt = tempfile::tempdir().unwrap();
     seed(corrupt.path(), "g", day(), &[&first, &second]);
     let (arena, index) = paths(corrupt.path(), "g", day());
     let a = OpenOptions::new().read(true).write(true).open(&arena).unwrap();
-    let offset = good_end - 70; let mut byte = [0]; a.read_exact_at(&mut byte, offset).unwrap();
-    a.write_all_at(&[byte[0] ^ 0xff], offset).unwrap(); drop(a);
+    let offset = good_end - 70;
+    let mut byte = [0];
+    a.read_exact_at(&mut byte, offset).unwrap();
+    a.write_all_at(&[byte[0] ^ 0xff], offset).unwrap();
+    drop(a);
     let (store, opened) = Store::open(cfg(corrupt.path()), keep()).unwrap();
     assert_eq!(opened, Opened { segments: 1, blocks: 1, ..Default::default() });
     assert_eq!(entries(&store, "g", day()), expected[..1]);
@@ -294,13 +391,17 @@ fn startup_recovery_preserves_crc_rollforward_truncation_and_lock() {
     check_block(&store, "g", day(), expected[0], false);
     store.close().unwrap();
     let cold = compress_block_to_cold(&first, 1).unwrap();
-    let cold_root = tempfile::tempdir().unwrap(); let expected = seed(cold_root.path(), "g", day(), &[&cold]);
+    let cold_root = tempfile::tempdir().unwrap();
+    let expected = seed(cold_root.path(), "g", day(), &[&cold]);
     let scope = Scope::new(None, 0, None);
     let (store, opened) = Store::open(cfg(cold_root.path()), keep()).unwrap();
-    let cold_trace = scope.trace(); drop(scope);
-    assert_eq!(opened.blocks, 1); assert_eq!(entries(&store, "g", day()), expected);
+    let cold_trace = scope.trace();
+    drop(scope);
+    assert_eq!(opened.blocks, 1);
+    assert_eq!(entries(&store, "g", day()), expected);
     assert_eq!(kind_bytes(&cold_trace, ReadKind::Body), 0, "original cold recovery does not hash/decompress its body");
-    check_block(&store, "g", day(), expected[0], true); store.close().unwrap();
+    check_block(&store, "g", day(), expected[0], true);
+    store.close().unwrap();
     assert_paced(&trace);
 }
 
@@ -314,37 +415,54 @@ fn startup_recovery_rejects_forged_large_lengths_without_hashing_claimed_body() 
         let mut header = small[..DATA_START].to_vec();
         header[48..52].copy_from_slice(&claimed.to_le_bytes());
         header[52..56].fill(0);
-        let checksum = crc32(&header); header[52..56].copy_from_slice(&checksum.to_le_bytes());
-        let file = File::create(&arena).unwrap(); file.set_len(extent).unwrap(); file.write_all_at(&header, 0).unwrap(); drop(file);
+        let checksum = crc32(&header);
+        header[52..56].copy_from_slice(&checksum.to_le_bytes());
+        let file = File::create(&arena).unwrap();
+        file.set_len(extent).unwrap();
+        file.write_all_at(&header, 0).unwrap();
+        drop(file);
         let scope = Scope::new(None, 0, None);
         let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-        let trace = scope.trace(); drop(scope);
+        let trace = scope.trace();
+        drop(scope);
         assert_eq!(opened, Opened { segments: 1, ..Default::default() });
         assert!(entries(&store, "g", day()).is_empty());
         assert_eq!(arena.metadata().unwrap().len(), 0);
         assert_eq!(kind_bytes(&trace, ReadKind::Body), 0, "unvalidated claimed bytes must never be hashed");
         assert_eq!(kind_bytes(&trace, ReadKind::Header), 64);
-        assert!(trace.events.iter().all(|e| e.bytes <= CHUNK), "a forged length must never become a giant read/admission");
-        store.close().unwrap(); all_traces.push(trace);
+        assert!(
+            trace.events.iter().all(|e| e.bytes <= CHUNK),
+            "a forged length must never become a giant read/admission"
+        );
+        store.close().unwrap();
+        all_traces.push(trace);
     }
     // Independent positive control: a genuine parsed hot block produces a body event.
-    let root = tempfile::tempdir().unwrap(); seed(root.path(), "g", day(), &[&small]);
+    let root = tempfile::tempdir().unwrap();
+    seed(root.path(), "g", day(), &[&small]);
     let scope = Scope::new(None, 0, None);
     let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-    let positive = scope.trace(); drop(scope);
-    assert_eq!(opened.blocks, 1); assert_eq!(kind_bytes(&positive, ReadKind::Body), small.len() - DATA_START);
+    let positive = scope.trace();
+    drop(scope);
+    assert_eq!(opened.blocks, 1);
+    assert_eq!(kind_bytes(&positive, ReadKind::Body), small.len() - DATA_START);
     store.close().unwrap();
-    for trace in all_traces { assert_paced(&trace); }
+    for trace in all_traces {
+        assert_paced(&trace);
+    }
 }
 
 #[test]
 fn startup_recovery_admission_discards_idle_credit_and_rechecks_early_wakes() {
-    let root = tempfile::tempdir().unwrap(); let small = block(false, 1);
+    let root = tempfile::tempdir().unwrap();
+    let small = block(false, 1);
     let expected = seed(root.path(), "g", day(), &[&small]);
     let scope = Scope::new(Some(1), 3, None);
     let (store, opened) = Store::open(cfg(root.path()), keep()).unwrap();
-    let trace = scope.trace(); drop(scope);
-    assert_eq!(opened.blocks, 1); assert_eq!(entries(&store, "g", day()), expected);
+    let trace = scope.trace();
+    drop(scope);
+    assert_eq!(opened.blocks, 1);
+    assert_eq!(entries(&store, "g", day()), expected);
     assert_eq!(kind_bytes(&trace, ReadKind::Header), 64);
     assert_eq!(kind_bytes(&trace, ReadKind::Body), small.len() - DATA_START);
     assert!(trace.events.iter().any(|e| e.at >= Duration::from_secs(60)), "fake idle gap must actually occur");
@@ -353,7 +471,6 @@ fn startup_recovery_admission_discards_idle_credit_and_rechecks_early_wakes() {
     assert_eq!(trace.early_wakes, 3, "actual admission must recheck each deterministic early wake");
     assert!(trace.sleeps.len() > trace.early_wakes);
 }
-
 
 #[test]
 fn startup_recovery_paces_orphan_manifest_opened_by_log_commit() {
@@ -366,7 +483,9 @@ fn startup_recovery_paces_orphan_manifest_opened_by_log_commit() {
     let mut random = 7;
     let lines: Vec<_> = [31, 32].into_iter().map(|art| line(art, &noise(&mut random, 600000))).collect();
     let mut log_bytes = Vec::new();
-    for line in &lines { slab::frame(day() * DAY, line, &mut log_bytes); }
+    for line in &lines {
+        slab::frame(day() * DAY, line, &mut log_bytes);
+    }
     assert!(log_bytes.len() > CHUNK);
     std::fs::write(&log, &log_bytes).unwrap();
     let mut config = cfg(root.path());
@@ -374,7 +493,8 @@ fn startup_recovery_paces_orphan_manifest_opened_by_log_commit() {
     assert!(lines.iter().map(|line| row_charge(line)).sum::<usize>() > config.memory_budget);
     let scope = Scope::new(None, 0, None);
     let (store, opened) = Store::open(config, keep()).unwrap();
-    let trace = scope.trace(); drop(scope);
+    let trace = scope.trace();
+    drop(scope);
     assert_eq!(opened, Opened { segments: 1, blocks: 1, logs_replayed: 1, rows_replayed: 2, ..Default::default() });
     let entries = entries(&store, "g", day());
     assert_eq!(entries.len(), 1);

@@ -96,7 +96,6 @@ impl GapCheck {
         }
         Some(GapSummary { total: self.total, have: selected.have, missing: selected.missing, stray })
     }
-
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,8 +118,12 @@ pub struct XmlWriter<W> {
 impl<W: Write> XmlWriter<W> {
     pub fn new(mut output: W, category: impl Read) -> io::Result<Self> {
         output.write_all(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")?;
-        output.write_all(b"<!DOCTYPE nzb PUBLIC \"-//newzBin//DTD NZB 1.1//EN\" \"http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd\">\n")?;
-        output.write_all(b"<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n  <head>\n    <meta type=\"category\">")?;
+        output.write_all(
+            b"<!DOCTYPE nzb PUBLIC \"-//newzBin//DTD NZB 1.1//EN\" \"http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd\">\n",
+        )?;
+        output.write_all(
+            b"<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n  <head>\n    <meta type=\"category\">",
+        )?;
         escaped(&mut output, category, false)?;
         output.write_all(b"</meta>\n")?;
         Ok(Self { output, phase: Phase::Head })
@@ -129,7 +132,11 @@ impl<W: Write> XmlWriter<W> {
     pub fn meta(&mut self, inferred: bool, text: impl Read) -> io::Result<()> {
         self.require(Phase::Head)?;
         self.phase = Phase::Failed;
-        self.output.write_all(if inferred { b"    <meta type=\"x-atlas-inferred\">" } else { b"    <meta type=\"x-atlas-incomplete\">" })?;
+        self.output.write_all(if inferred {
+            b"    <meta type=\"x-atlas-inferred\">"
+        } else {
+            b"    <meta type=\"x-atlas-incomplete\">"
+        })?;
         escaped(&mut self.output, text, false)?;
         self.output.write_all(b"</meta>\n")?;
         self.phase = Phase::Head;
@@ -247,8 +254,10 @@ impl<W: Write> FilesWriter<W> {
                 let mut start = 0;
                 for (at, character) in text.char_indices() {
                     let replacement: Option<&[u8]> = match character {
-                        '&' => Some(b"&amp;"), '<' => Some(b"&lt;"),
-                        '>' => Some(b"&gt;"), '"' => Some(b"&quot;"),
+                        '&' => Some(b"&amp;"),
+                        '<' => Some(b"&lt;"),
+                        '>' => Some(b"&gt;"),
+                        '"' => Some(b"&quot;"),
                         _ => None,
                     };
                     if let Some(replacement) = replacement {
@@ -289,7 +298,9 @@ fn escaped(output: &mut impl Write, text: impl Read, attribute: bool) -> io::Res
                 '\n' if attribute => Some(b"&#10;"),
                 '\r' if attribute => Some(b"&#13;"),
                 '\t' if attribute => Some(b"&#09;"),
-                ch if !matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}') => Some(b""),
+                ch if !matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}') => {
+                    Some(b"")
+                }
                 _ => None,
             };
             if let Some(replacement) = replacement {
@@ -345,10 +356,20 @@ mod tests {
             poster: Some("p\"&@example.test".into()),
             posted_date: Some("2020-01-01 00:00:00".into()),
         };
-        let expected = crate::nzb::render_checked(&release, std::slice::from_ref(&row), std::slice::from_ref(&release.group_name), true);
+        let expected = crate::nzb::render_checked(
+            &release,
+            std::slice::from_ref(&row),
+            std::slice::from_ref(&release.group_name),
+            true,
+        );
         let mut xml = XmlWriter::new(Vec::new(), release.group_name.as_bytes()).unwrap();
         xml.end_head().unwrap();
-        xml.file(row.poster.as_deref().unwrap().as_bytes(), crate::dates::article_timestamp(row.posted_date.as_deref().unwrap()), row.subject.as_deref().unwrap().as_bytes()).unwrap();
+        xml.file(
+            row.poster.as_deref().unwrap().as_bytes(),
+            crate::dates::article_timestamp(row.posted_date.as_deref().unwrap()),
+            row.subject.as_deref().unwrap().as_bytes(),
+        )
+        .unwrap();
         xml.group(release.group_name.as_bytes()).unwrap();
         xml.segments().unwrap();
         xml.segment(17, Some(1), b"a&b@example.test".as_slice()).unwrap();
@@ -381,12 +402,29 @@ mod tests {
         ] {
             for total in [None, Some(-1), Some(0), Some(3), Some(7), Some(crate::parser::MAX_PARTS + 1)] {
                 let mut check = GapCheck::new(total);
-                let rows: Vec<_> = parts.iter().map(|&part| {
-                    check.push(part).unwrap();
-                    ArticleRow { filename: Some("a.bin".into()), part, total_parts: total, message_id: String::new(), bytes: None, subject: None, poster: None, posted_date: None }
-                }).collect();
+                let rows: Vec<_> = parts
+                    .iter()
+                    .map(|&part| {
+                        check.push(part).unwrap();
+                        ArticleRow {
+                            filename: Some("a.bin".into()),
+                            part,
+                            total_parts: total,
+                            message_id: String::new(),
+                            bytes: None,
+                            subject: None,
+                            poster: None,
+                            posted_date: None,
+                        }
+                    })
+                    .collect();
                 let actual = check.finish();
-                let expected = crate::nzb::gaps(&rows).pop().map(|g| GapSummary { total: g.total, have: g.have, missing: g.missing, stray: g.stray });
+                let expected = crate::nzb::gaps(&rows).pop().map(|g| GapSummary {
+                    total: g.total,
+                    have: g.have,
+                    missing: g.missing,
+                    stray: g.stray,
+                });
                 // An absent physical file has no gap; it is checked by whole-post file counters.
                 assert_eq!(if rows.is_empty() { None } else { actual }, expected, "{parts:?} {total:?}");
             }
@@ -438,33 +476,59 @@ mod tests {
     fn one_shot_output_failures_never_allow_later_publication() {
         use std::cell::Cell;
         use std::rc::Rc;
-        struct OneShot { fail:Rc<Cell<bool>>, writes:Rc<Cell<usize>> }
-        impl Write for OneShot {
-            fn write(&mut self,bytes:&[u8])->io::Result<usize> {
-                self.writes.set(self.writes.get()+1);
-                if self.fail.replace(false) {Err(io::Error::other("one-shot output failure"))}else{Ok(bytes.len())}
-            }
-            fn flush(&mut self)->io::Result<()> {Ok(())}
+        struct OneShot {
+            fail: Rc<Cell<bool>>,
+            writes: Rc<Cell<usize>>,
         }
-        for operation in ["meta","end_head","file","group","segments","segment","end_file"] {
-            let fail=Rc::new(Cell::new(false));let writes=Rc::new(Cell::new(0));
-            let mut xml=XmlWriter::new(OneShot {fail:fail.clone(),writes:writes.clone()},io::empty()).unwrap();
-            if !matches!(operation,"meta"|"end_head") {xml.end_head().unwrap();}
-            if matches!(operation,"group"|"segments"|"segment"|"end_file") {xml.file(io::empty(),0,io::empty()).unwrap();}
-            if matches!(operation,"segment"|"end_file") {xml.segments().unwrap();}
+        impl Write for OneShot {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes.set(self.writes.get() + 1);
+                if self.fail.replace(false) {
+                    Err(io::Error::other("one-shot output failure"))
+                } else {
+                    Ok(bytes.len())
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for operation in ["meta", "end_head", "file", "group", "segments", "segment", "end_file"] {
+            let fail = Rc::new(Cell::new(false));
+            let writes = Rc::new(Cell::new(0));
+            let mut xml = XmlWriter::new(OneShot { fail: fail.clone(), writes: writes.clone() }, io::empty()).unwrap();
+            if !matches!(operation, "meta" | "end_head") {
+                xml.end_head().unwrap();
+            }
+            if matches!(operation, "group" | "segments" | "segment" | "end_file") {
+                xml.file(io::empty(), 0, io::empty()).unwrap();
+            }
+            if matches!(operation, "segment" | "end_file") {
+                xml.segments().unwrap();
+            }
             fail.set(true);
-            let failed=match operation {
-                "meta"=>xml.meta(false,io::empty()),"end_head"=>xml.end_head(),"file"=>xml.file(io::empty(),0,io::empty()),
-                "group"=>xml.group(io::empty()),"segments"=>xml.segments(),"segment"=>xml.segment(17,Some(1),io::empty()),
-                "end_file"=>xml.end_file(),_=>unreachable!(),
+            let failed = match operation {
+                "meta" => xml.meta(false, io::empty()),
+                "end_head" => xml.end_head(),
+                "file" => xml.file(io::empty(), 0, io::empty()),
+                "group" => xml.group(io::empty()),
+                "segments" => xml.segments(),
+                "segment" => xml.segment(17, Some(1), io::empty()),
+                "end_file" => xml.end_file(),
+                _ => unreachable!(),
             };
-            assert!(failed.is_err(),"{operation} must encounter the one-shot failure");
-            assert!(!fail.get(),"the sink recovers immediately");
-            let stopped_at=writes.get();
-            let _=xml.meta(false,io::empty());let _=xml.end_head();let _=xml.file(io::empty(),0,io::empty());
-            let _=xml.group(io::empty());let _=xml.segments();let _=xml.segment(17,Some(1),io::empty());let _=xml.end_file();
-            assert!(xml.finish().is_err(),"ignored {operation} failure cannot be published");
-            assert_eq!(writes.get(),stopped_at,"{operation}: poisoned writer must not append any bytes");
+            assert!(failed.is_err(), "{operation} must encounter the one-shot failure");
+            assert!(!fail.get(), "the sink recovers immediately");
+            let stopped_at = writes.get();
+            let _ = xml.meta(false, io::empty());
+            let _ = xml.end_head();
+            let _ = xml.file(io::empty(), 0, io::empty());
+            let _ = xml.group(io::empty());
+            let _ = xml.segments();
+            let _ = xml.segment(17, Some(1), io::empty());
+            let _ = xml.end_file();
+            assert!(xml.finish().is_err(), "ignored {operation} failure cannot be published");
+            assert_eq!(writes.get(), stopped_at, "{operation}: poisoned writer must not append any bytes");
         }
     }
 
@@ -479,7 +543,9 @@ mod tests {
             self.largest_write = self.largest_write.max(bytes.len());
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]
@@ -555,4 +621,3 @@ mod tests {
         assert!(list.finish().is_err());
     }
 }
-

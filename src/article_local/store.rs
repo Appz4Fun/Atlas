@@ -70,7 +70,8 @@ impl Store {
         let (boundary, count, token) = match split_of(&home)? {
             Some(split) => {
                 // an older build that doesnt split wrote here meanwhile: its newer releases would be looked for in shards
-                let newest: Option<i64> = home.lock()?.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
+                let newest: Option<i64> =
+                    home.lock()?.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
                 ensure!(
                     newest.is_none_or(|newest| newest <= split.0),
                     "the local article store {} holds release {} above its split at {}: a build that doesnt split it wrote there; start one that does on a copy from before",
@@ -81,15 +82,21 @@ impl Store {
                 split
             }
             None => {
-                let newest: Option<i64> = home.lock()?.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
+                let newest: Option<i64> =
+                    home.lock()?.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
                 let mut bytes = [0u8; 16];
-                getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness for the local article store's split: {e}"))?;
+                getrandom::fill(&mut bytes)
+                    .map_err(|e| anyhow::anyhow!("no randomness for the local article store's split: {e}"))?;
                 let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
                 let split = (newest.unwrap_or(i64::MIN), SHARDS, token);
                 // written before any shard is made, in one transaction: a shard never exists without the split it is of
                 let mut conn = home.lock()?;
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                for (key, value) in [("shard_boundary", split.0.to_string()), ("shards", split.1.to_string()), ("shard_token", split.2.clone())] {
+                for (key, value) in [
+                    ("shard_boundary", split.0.to_string()),
+                    ("shards", split.1.to_string()),
+                    ("shard_token", split.2.clone()),
+                ] {
                     tx.execute("insert into meta (key, value) values (?1, ?2)", params![key, value])?;
                 }
                 tx.commit()?;
@@ -100,10 +107,19 @@ impl Store {
         for n in 0..count {
             let shard = Shard::open_writer(&dir.join(shard_file(n)), catalogue, super::SHARD_CACHE_KIB)?;
             match shard.meta("shard_token")? {
-                Some(theirs) => ensure!(theirs == token, "{} belongs to another split of the local article store", shard.path().display()),
+                Some(theirs) => ensure!(
+                    theirs == token,
+                    "{} belongs to another split of the local article store",
+                    shard.path().display()
+                ),
                 None => {
-                    let empty: bool = shard.lock()?.query_row("select not exists(select 1 from segments)", [], |row| row.get(0))?;
-                    ensure!(empty, "{} holds articles but names no split of the local article store", shard.path().display());
+                    let empty: bool =
+                        shard.lock()?.query_row("select not exists(select 1 from segments)", [], |row| row.get(0))?;
+                    ensure!(
+                        empty,
+                        "{} holds articles but names no split of the local article store",
+                        shard.path().display()
+                    );
                     shard.set_meta("shard_token", &token)?;
                 }
             }
@@ -117,7 +133,10 @@ impl Store {
     pub(crate) fn open_reader(dir: &Path) -> Result<Self> {
         let home = Shard::open_reader(&dir.join(FILE))?;
         let Some((boundary, count, token)) = split_of(&home)? else {
-            bail!("the local article store {} isnt split yet: the indexer splits it when it starts", home.path().display());
+            bail!(
+                "the local article store {} isnt split yet: the indexer splits it when it starts",
+                home.path().display()
+            );
         };
         let mut shards = vec![home];
         for n in 0..count {
@@ -149,11 +168,7 @@ impl Store {
 
     /// Where `release`'s rows are: `articles.db` up to the boundary, a shard by id above it.
     pub(super) fn index_of(&self, release: i64) -> usize {
-        if release <= self.boundary {
-            0
-        } else {
-            1 + release.rem_euclid(self.shards.len() as i64 - 1) as usize
-        }
+        if release <= self.boundary { 0 } else { 1 + release.rem_euclid(self.shards.len() as i64 - 1) as usize }
     }
 
     /// The file holding `release`'s rows.
@@ -243,7 +258,8 @@ impl Store {
         }
         // on the store's lookup threads (`super::lookups`), not threads spawned for each call
         use rayon::prelude::*;
-        let found: Vec<Vec<bool>> = super::lookups().install(|| busy.par_iter().map(|&at| ask(at, &groups[at])).collect::<Result<_>>())?;
+        let found: Vec<Vec<bool>> =
+            super::lookups().install(|| busy.par_iter().map(|&at| ask(at, &groups[at])).collect::<Result<_>>())?;
         for (&at, found) in busy.iter().zip(found) {
             for (&i, known) in groups[at].iter().zip(found) {
                 answers[i] = known;
@@ -264,7 +280,13 @@ impl Store {
     /// their parts arent looked up. Each file the rows go to is written under its own lock, one after another, so a
     /// save holds one file's write connection at a time; saves of different files write side by side. Should one
     /// fail after another committed, the caller's PostgreSQL transaction fails and settling takes those rows out.
-    pub(crate) fn add_fresh(&self, xid: &str, rows: &[NewRow<'_>], max_part: i64, fresh: &HashSet<i64>) -> Result<Vec<NewParts>> {
+    pub(crate) fn add_fresh(
+        &self,
+        xid: &str,
+        rows: &[NewRow<'_>],
+        max_part: i64,
+        fresh: &HashSet<i64>,
+    ) -> Result<Vec<NewParts>> {
         ensure!(self.writer, "the local article store is open for reading only");
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -355,7 +377,9 @@ impl Store {
     /// wrote in instead of one of its own. Lost if the process ends first, then asked about as any unsettled
     /// transaction is.
     pub(crate) fn confirm_later(&self, xid: &str) {
-        let Some(shards) = self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(xid) else { return };
+        let Some(shards) = self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(xid) else {
+            return;
+        };
         for at in shards {
             let shard = &self.shards[at];
             let full = {
@@ -365,7 +389,8 @@ impl Store {
             };
             // a file no save writes any more: its waiting commits are marked now, each in a transaction of its own
             if full {
-                let waiting: Vec<String> = shard.confirmed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
+                let waiting: Vec<String> =
+                    shard.confirmed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
                 for xid in waiting {
                     if shard.confirm(&xid).is_ok() {
                         shard.confirmed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&xid);
@@ -446,7 +471,9 @@ impl Store {
 
 /// The split `articles.db` records: boundary, number of shards and token. `None` for a store no build split yet.
 fn split_of(home: &Shard) -> Result<Option<(i64, i64, String)>> {
-    let (Some(boundary), Some(count), Some(token)) = (home.meta("shard_boundary")?, home.meta("shards")?, home.meta("shard_token")?) else {
+    let (Some(boundary), Some(count), Some(token)) =
+        (home.meta("shard_boundary")?, home.meta("shards")?, home.meta("shard_token")?)
+    else {
         return Ok(None);
     };
     let count: i64 = count.parse().context("the local article store's number of shards is not a number")?;

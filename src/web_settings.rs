@@ -538,9 +538,8 @@ fn groups_section(cfg: &Config, managed: &Managed, token: &str) -> String {
     out
 }
 
-
 /// Render the existing group picker from an already selected data source.
-pub(crate) fn group_results(result:Result<Vec<String>,String>,api_key:&str)->String {
+pub(crate) fn group_results(result: Result<Vec<String>, String>, api_key: &str) -> String {
     let token = csrf_token(api_key);
     match result {
         Ok(groups) if groups.is_empty() => "<p class=\"hint\">No matching groups found.</p>".into(),

@@ -21,7 +21,6 @@ use super::query::MAX_TITLE;
 use super::resolve::{Ids, Resolved, TitleQuery, Trouble};
 use super::title::{Kind, normalize, split_country, title_key};
 
-
 pub const NFO_READ: usize = 65_536;
 
 static IMDB_IN_NFO: LazyLock<regex::bytes::Regex> =
@@ -310,23 +309,18 @@ mod tests {
                 let (kind, p) = target_of(&media, &spot).unwrap();
                 assert_eq!((kind, p.title.as_str(), p.year), (Kind::Movie, "The Matrix", Some(1999)));
                 assert_eq!(MediaLookup(media.clone()).skip_reason(&spot), None);
-
             },
         );
     }
 
     #[test]
     fn each_step_has_its_lane() {
-        crate::media::with_native_test_runtime(
-            "media::steps::tests::each_step_has_its_lane",
-            |runtime| {
-                let media = super::super::native_service(&runtime.owner, &Config::default()).unwrap();
-                assert_eq!(MediaParse(media.clone()).needs(), Needs::Database);
-                assert_eq!(MediaLookup(media.clone()).needs(), Needs::External);
-                assert_eq!(MediaNfo(media).needs(), Needs::Bodies);
-
-            },
-        );
+        crate::media::with_native_test_runtime("media::steps::tests::each_step_has_its_lane", |runtime| {
+            let media = super::super::native_service(&runtime.owner, &Config::default()).unwrap();
+            assert_eq!(MediaParse(media.clone()).needs(), Needs::Database);
+            assert_eq!(MediaLookup(media.clone()).needs(), Needs::External);
+            assert_eq!(MediaNfo(media).needs(), Needs::Bodies);
+        });
     }
 
     #[test]

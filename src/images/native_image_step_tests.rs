@@ -2,7 +2,7 @@
 //! to the global legacy image folder or fetch a body that cannot be admitted.
 use super::*;
 #[test]
-#[ignore="explicit isolated PG; real native image inventory and missing-grant refusal"]
+#[ignore = "explicit isolated PG; real native image inventory and missing-grant refusal"]
 fn native_images_missing_grant_is_transient_before_body_or_legacy_keep() {
     // The native cache/asset scope is intentionally sticky per worker thread;
     // keep it off the test harness's reusable thread.

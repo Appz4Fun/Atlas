@@ -1,8 +1,11 @@
 //! Closed commands for preserved costly facts, on the active cache transaction.
 
-use anyhow::Result;
 use super::super::natural_cache::{self as cache, Budget, Key};
-use crate::raw_store::{ArchiveRecord, Par2Record, ProbeRecord, SavedArchive, SavedArchiveFile, SavedPar2, SavedPrint, SavedProbe, SavedStill};
+use crate::raw_store::{
+    ArchiveRecord, Par2Record, ProbeRecord, SavedArchive, SavedArchiveFile, SavedPar2, SavedPrint, SavedProbe,
+    SavedStill,
+};
+use anyhow::Result;
 
 // Admission includes row/field envelopes and simultaneous decoded results.
 const BUDGET: Budget = Budget { bytes: 16 * 1024 * 1024, rows: 10_000 };
@@ -43,22 +46,46 @@ pub(crate) enum Reply {
 pub(crate) fn execute(tx: &mut postgres::Transaction<'_>, command: Command<'_>) -> Result<Reply> {
     use Command::*;
     Ok(match command {
-        Probe { key, parts, complete, stamp } => Reply::Probe(cache::probe(tx,key,parts,complete,stamp,BUDGET)?),
-        NfoPassword(key) => Reply::NfoPassword(cache::nfo_password(tx,key,BUDGET)?),
-        Stills(key) => Reply::Stills(cache::stills(tx,key,BUDGET)?),
-        AudioPrints(key) => Reply::AudioPrints(cache::audio_prints(tx,key,BUDGET)?),
-        ArchiveFiles { key, source } => Reply::ArchiveFiles(cache::archive_files(tx,key,source,BUDGET)?),
-        Archive { key, parts, complete } => Reply::Archive(cache::archive(tx,key,parts,complete,BUDGET)?),
-        Par2Files(key) => Reply::Par2Files(cache::par2_files(tx,key,BUDGET)?),
-        Par2 { key, parts, complete } => Reply::Par2(cache::par2(tx,key,parts,complete,BUDGET)?),
-        RecoveryVolumes(key) => Reply::RecoveryVolumes(cache::recovery_volumes(tx,key,BUDGET)?),
-        PutProbe(record) => { cache::put_probe(tx,record,BUDGET)?; Reply::Stored },
-        PutNfoPassword { key, password } => { cache::put_nfo_password(tx,key,password,BUDGET)?; Reply::Stored },
-        PutStills { key, stills } => { cache::put_stills(tx,key,stills,BUDGET)?; Reply::Stored },
-        PutAudioPrints { key, prints } => { cache::put_audio_prints(tx,key,prints,BUDGET)?; Reply::Stored },
-        PutArchive(record) => { cache::put_archive(tx,record,BUDGET)?; Reply::Stored },
-        PutPar2Files { key, inventory } => { cache::put_par2_files(tx,key,inventory,BUDGET)?; Reply::Stored },
-        PutPar2(record) => { cache::put_par2(tx,record,BUDGET)?; Reply::Stored },
-        PutRecoveryVolumes { key, volumes } => { cache::put_recovery_volumes(tx,key,volumes,BUDGET)?; Reply::Stored },
+        Probe { key, parts, complete, stamp } => Reply::Probe(cache::probe(tx, key, parts, complete, stamp, BUDGET)?),
+        NfoPassword(key) => Reply::NfoPassword(cache::nfo_password(tx, key, BUDGET)?),
+        Stills(key) => Reply::Stills(cache::stills(tx, key, BUDGET)?),
+        AudioPrints(key) => Reply::AudioPrints(cache::audio_prints(tx, key, BUDGET)?),
+        ArchiveFiles { key, source } => Reply::ArchiveFiles(cache::archive_files(tx, key, source, BUDGET)?),
+        Archive { key, parts, complete } => Reply::Archive(cache::archive(tx, key, parts, complete, BUDGET)?),
+        Par2Files(key) => Reply::Par2Files(cache::par2_files(tx, key, BUDGET)?),
+        Par2 { key, parts, complete } => Reply::Par2(cache::par2(tx, key, parts, complete, BUDGET)?),
+        RecoveryVolumes(key) => Reply::RecoveryVolumes(cache::recovery_volumes(tx, key, BUDGET)?),
+        PutProbe(record) => {
+            cache::put_probe(tx, record, BUDGET)?;
+            Reply::Stored
+        }
+        PutNfoPassword { key, password } => {
+            cache::put_nfo_password(tx, key, password, BUDGET)?;
+            Reply::Stored
+        }
+        PutStills { key, stills } => {
+            cache::put_stills(tx, key, stills, BUDGET)?;
+            Reply::Stored
+        }
+        PutAudioPrints { key, prints } => {
+            cache::put_audio_prints(tx, key, prints, BUDGET)?;
+            Reply::Stored
+        }
+        PutArchive(record) => {
+            cache::put_archive(tx, record, BUDGET)?;
+            Reply::Stored
+        }
+        PutPar2Files { key, inventory } => {
+            cache::put_par2_files(tx, key, inventory, BUDGET)?;
+            Reply::Stored
+        }
+        PutPar2(record) => {
+            cache::put_par2(tx, record, BUDGET)?;
+            Reply::Stored
+        }
+        PutRecoveryVolumes { key, volumes } => {
+            cache::put_recovery_volumes(tx, key, volumes, BUDGET)?;
+            Reply::Stored
+        }
     })
 }

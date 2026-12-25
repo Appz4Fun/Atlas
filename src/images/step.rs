@@ -13,9 +13,11 @@
 
 use sha2::Digest;
 
-use crate::config::Config;
-use crate::postprocess::step::{ImageRecord, Needs, Outcome, Reruns, Step, StepCtx, StepError, StepId, StepMutation, StepWrite};
 use crate::catalog_facts::{FileInfo, SegmentPick};
+use crate::config::Config;
+use crate::postprocess::step::{
+    ImageRecord, Needs, Outcome, Reruns, Step, StepCtx, StepError, StepId, StepMutation, StepWrite,
+};
 
 use super::{is_image_name, jpeg, sniff};
 
@@ -270,14 +272,25 @@ fn image_record(file: &str, bytes: &[u8], sha256: &str) -> Option<ImageRecord> {
         .as_ref()
         .and_then(|i| i.xmp.original_document_id.clone().or_else(|| i.xmp.document_id.clone()))
         .filter(|id| is_telling_document_id(id));
-    Some(ImageRecord { file: file.to_string(),sha256: sha256.to_string(),format: sniffed.format.to_string(),
-        width: sniffed.width,height: sniffed.height,bytes: bytes.len() as i64,meta,exif_id,document_id })
+    Some(ImageRecord {
+        file: file.to_string(),
+        sha256: sha256.to_string(),
+        format: sniffed.format.to_string(),
+        width: sniffed.width,
+        height: sniffed.height,
+        bytes: bytes.len() as i64,
+        meta,
+        exif_id,
+        document_id,
+    })
 }
 
-fn image_error(error:anyhow::Error)->StepError {
+fn image_error(error: anyhow::Error) -> StepError {
     if error.is::<crate::pg::worker_assets::ImageChanged>() || error.downcast_ref::<std::io::Error>().is_some() {
         StepError::Transient(error.to_string())
-    }else{StepError::from_cache(error)}
+    } else {
+        StepError::from_cache(error)
+    }
 }
 
 #[derive(Default)]
@@ -325,9 +338,7 @@ impl Step for ImagesStep {
         // fifty): looked for in the upload's rows by its name
         for name in &asked {
             if !files.iter().any(|f| f.filename == *name) {
-                files.extend(
-                    ctx.data().requested_image_file(release_id, name)?,
-                );
+                files.extend(ctx.data().requested_image_file(release_id, name)?);
             }
         }
         let all = pictures(&files);
@@ -348,7 +359,10 @@ impl Step for ImagesStep {
         let now = chrono::Utc::now().timestamp();
         let mut answers: Vec<StepWrite> = Vec::new();
         let answer = |file: &str, a: Answer, answers: &mut Vec<StepWrite>| {
-            answers.push(StepWrite::for_mutation(release_id, StepMutation::AnswerImageRequest { file: file.to_string(),done_at: now,answer: a }));
+            answers.push(StepWrite::for_mutation(
+                release_id,
+                StepMutation::AnswerImageRequest { file: file.to_string(), done_at: now, answer: a },
+            ));
         };
         // asked for, but no longer among its files, or past what one may take
         for name in &asked {
@@ -363,25 +377,37 @@ impl Step for ImagesStep {
         if wanted.is_empty() && books.is_empty() {
             return Ok(Outcome { writes: answers, ..Outcome::default() });
         }
-        let native=matches!(ctx.data(),crate::postprocess::data::StepData::Native(_));
+        let native = matches!(ctx.data(), crate::postprocess::data::StepData::Native(_));
         let max_bytes = (limits.picture_max_parts.max(MAX_PARTS as i64) as usize).saturating_mul(1 << 20);
-        let mut image_frame=if native {
-            let grant=crate::pg::worker_assets::current().map_err(image_error)?.ok_or_else(||StepError::Transient("native image namespace has not been selected".into()))?;
-            Some(grant.image_frame(release_id,max_bytes as u64).map_err(image_error)?)
-        }else{None};
+        let mut image_frame = if native {
+            let grant = crate::pg::worker_assets::current()
+                .map_err(image_error)?
+                .ok_or_else(|| StepError::Transient("native image namespace has not been selected".into()))?;
+            Some(grant.image_frame(release_id, max_bytes as u64).map_err(image_error)?)
+        } else {
+            None
+        };
         let before = ctx.data().kept_images(release_id)?;
         // room for the biggest picture one may ask for, whatever `picture_max_parts` says
         let mut left = RUN_PARTS.max(limits.picture_max_parts.max(1) as usize);
         let mut writes = vec![StepWrite::for_mutation(release_id, StepMutation::ClearImages)];
         let mut kept = 0i64;
-        let mut row = |name: &str, body: &[u8], writes: &mut Vec<StepWrite>, frame:&mut Option<crate::pg::worker_assets::ImageFrame>| -> Result<bool,StepError> {
+        let mut row = |name: &str,
+                       body: &[u8],
+                       writes: &mut Vec<StepWrite>,
+                       frame: &mut Option<crate::pg::worker_assets::ImageFrame>|
+         -> Result<bool, StepError> {
             // read before it's kept: a file named .jpg that isn't a picture never reaches the folder
             let sha256 = sha256_hex(body);
             let Some(image) = image_record(name, body, &sha256) else { return Ok(false) };
-            if let Some(frame)=frame {
-                if !frame.keep(body).map_err(image_error)? {return Err(StepError::Transient("native image cache could not reach its 2GiB target".into()));}
-            }else if keep(body).is_none(){return Ok(false);}
-            writes.push(StepWrite::for_mutation(release_id, StepMutation::KeepImage { position: kept,image }));
+            if let Some(frame) = frame {
+                if !frame.keep(body).map_err(image_error)? {
+                    return Err(StepError::Transient("native image cache could not reach its 2GiB target".into()));
+                }
+            } else if keep(body).is_none() {
+                return Ok(false);
+            }
+            writes.push(StepWrite::for_mutation(release_id, StepMutation::KeepImage { position: kept, image }));
             kept += 1;
             Ok(true)
         };
@@ -392,9 +418,14 @@ impl Step for ImagesStep {
         // a picture read without asking may be as big as `MAX_PARTS` articles, whatever `picture_max_parts` says
         for (file, was_asked) in wanted {
             // read on an earlier run and still in the folder: not fetched again
-            let cached=if let Some(frame)=image_frame.as_mut() {
-                match before.get(&file.filename) {Some(sha)=>frame.cached(&file.filename,sha).map_err(image_error)?,None=>None}
-            }else {before.get(&file.filename).and_then(|sha|image_file(sha)).and_then(|path|std::fs::read(path).ok())};
+            let cached = if let Some(frame) = image_frame.as_mut() {
+                match before.get(&file.filename) {
+                    Some(sha) => frame.cached(&file.filename, sha).map_err(image_error)?,
+                    None => None,
+                }
+            } else {
+                before.get(&file.filename).and_then(|sha| image_file(sha)).and_then(|path| std::fs::read(path).ok())
+            };
             let body = match cached {
                 Some(body) => Some(body),
                 None if stopped => {
@@ -414,7 +445,9 @@ impl Step for ImagesStep {
                     let body = crate::archive::steps::whole_file_within(ctx, file, &mut left, max_bytes);
                     ctx.used_bodies = used;
                     match body {
-                        Err(StepError::OutOfBudget | StepError::Transient(_)) if writes.len() > 1 || !answers.is_empty() => {
+                        Err(StepError::OutOfBudget | StepError::Transient(_))
+                            if writes.len() > 1 || !answers.is_empty() =>
+                        {
                             (stopped, unfinished) = (true, true);
                             continue;
                         }
@@ -422,14 +455,19 @@ impl Step for ImagesStep {
                     }
                 }
                 None => match crate::archive::steps::whole_file_within(ctx, file, &mut left, max_bytes) {
-                    Err(StepError::OutOfBudget | StepError::Transient(_)) if writes.len() > 1 || !answers.is_empty() => {
+                    Err(StepError::OutOfBudget | StepError::Transient(_))
+                        if writes.len() > 1 || !answers.is_empty() =>
+                    {
                         (stopped, unfinished) = (true, true);
                         continue;
                     }
                     other => other?,
                 },
             };
-            let shown=match body.as_deref(){Some(body)=>row(&file.filename,body,&mut writes,&mut image_frame)?,None=>false};
+            let shown = match body.as_deref() {
+                Some(body) => row(&file.filename, body, &mut writes, &mut image_frame)?,
+                None => false,
+            };
             if was_asked {
                 let a = match (&body, shown) {
                     (_, true) => Answer::Shown,
@@ -449,16 +487,22 @@ impl Step for ImagesStep {
             }
             let Some(body) = crate::archive::steps::whole_file(ctx, file, &mut book_left)? else { continue };
             for inside in super::container::pictures(&body, room) {
-                if row(&format!("{} › {}", file.filename, inside.name), &inside.bytes, &mut writes,&mut image_frame)? {
+                if row(&format!("{} › {}", file.filename, inside.name), &inside.bytes, &mut writes, &mut image_frame)?
+                {
                     book_images += 1;
                 }
             }
         }
         let wait_until = unfinished.then_some(now + ASKED_RESUME_SECS);
-        let hold=image_frame.map(|frame|frame.finish().map(|frame|Box::new(frame) as Box<dyn std::any::Any+Send>)).transpose().map_err(image_error)?;
-        if kept == 0 {return Ok(Outcome {writes:answers,wait_until,hold,..Outcome::default()});}
+        let hold = image_frame
+            .map(|frame| frame.finish().map(|frame| Box::new(frame) as Box<dyn std::any::Any + Send>))
+            .transpose()
+            .map_err(image_error)?;
+        if kept == 0 {
+            return Ok(Outcome { writes: answers, wait_until, hold, ..Outcome::default() });
+        }
         writes.extend(answers);
-        Ok(Outcome {matched:true,writes,wait_until,hold,..Outcome::default()})
+        Ok(Outcome { matched: true, writes, wait_until, hold, ..Outcome::default() })
     }
 }
 
@@ -652,6 +696,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test,unix))]
-#[path="native_image_step_tests.rs"]
+#[cfg(all(test, unix))]
+#[path = "native_image_step_tests.rs"]
 mod native_tests;

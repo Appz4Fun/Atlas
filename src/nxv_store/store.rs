@@ -212,49 +212,96 @@ pub(super) struct FetchRequest {
     changed: Arc<tokio::sync::Notify>,
 }
 #[derive(Default)]
-struct FetchState {group:Option<String>,ticket:Option<Ticket>}
+struct FetchState {
+    group: Option<String>,
+    ticket: Option<Ticket>,
+}
 impl FetchRequest {
-    fn group(&self,group:&str)->Result<()> {
-        let mut state=self.state.lock().map_err(|_|anyhow!("header request state is poisoned"))?;
-        anyhow::ensure!(state.group.as_deref().is_none_or(|g|g==group),"one header fetch changed its group");
-        if state.group.is_none(){state.group=Some(group.to_owned());}Ok(())
+    fn group(&self, group: &str) -> Result<()> {
+        let mut state = self.state.lock().map_err(|_| anyhow!("header request state is poisoned"))?;
+        anyhow::ensure!(state.group.as_deref().is_none_or(|g| g == group), "one header fetch changed its group");
+        if state.group.is_none() {
+            state.group = Some(group.to_owned());
+        }
+        Ok(())
     }
-    fn remember(&self,ticket:&Ticket)->Result<()> {
-        let mut state=self.state.lock().map_err(|_|anyhow!("header request state is poisoned"))?;
-        if let Some(prior)=&state.ticket {anyhow::ensure!(Arc::ptr_eq(&prior.group,&ticket.group),"header request acknowledgment changed group");if prior.epoch>=ticket.epoch{return Ok(())}}
+    fn remember(&self, ticket: &Ticket) -> Result<()> {
+        let mut state = self.state.lock().map_err(|_| anyhow!("header request state is poisoned"))?;
+        if let Some(prior) = &state.ticket {
+            anyhow::ensure!(Arc::ptr_eq(&prior.group, &ticket.group), "header request acknowledgment changed group");
+            if prior.epoch >= ticket.epoch {
+                return Ok(());
+            }
+        }
         // Keep only this request's latest exact acknowledgment; its capture
         // days and a later foreign sync_point are not needed for this drain.
-        state.ticket=Some(Ticket {group:ticket.group.clone(),epoch:ticket.epoch,shared:ticket.shared.clone(),days:Vec::new()});Ok(())
+        state.ticket = Some(Ticket {
+            group: ticket.group.clone(),
+            epoch: ticket.epoch,
+            shared: ticket.shared.clone(),
+            days: Vec::new(),
+        });
+        Ok(())
     }
-    pub(super) async fn finish(mut self:Arc<Self>,store:Arc<Store>)->Result<()> {
-        let ready=loop {
+    pub(super) async fn finish(mut self: Arc<Self>, store: Arc<Store>) -> Result<()> {
+        let ready = loop {
             // Register before inspecting the count. CaptureHold drops its
             // request clone BEFORE notifying, preventing a lost final wake.
-            let notify=self.changed.clone();let notified=notify.notified();tokio::pin!(notified);notified.as_mut().enable();
-            match Arc::try_unwrap(self) {Ok(ready)=>break ready,Err(active)=>{self=active;notified.await;}}
+            let notify = self.changed.clone();
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match Arc::try_unwrap(self) {
+                Ok(ready) => break ready,
+                Err(active) => {
+                    self = active;
+                    notified.await;
+                }
+            }
         };
-        let FetchRequest {permit,state,..}=ready;
-        let mut hold=CaptureHold {request:None,permit:Some(permit),shared:store.shared.clone(),finished:false};
-        if let Some(error)=store.failure(){hold.finished=true;return Err(anyhow!("the header store stopped: {error}"))}
-        let ticket=state.into_inner().map_err(|_|anyhow!("header request state is poisoned"))?.ticket;
-        if let Some(ticket)=ticket {
+        let FetchRequest { permit, state, .. } = ready;
+        let mut hold =
+            CaptureHold { request: None, permit: Some(permit), shared: store.shared.clone(), finished: false };
+        if let Some(error) = store.failure() {
+            hold.finished = true;
+            return Err(anyhow!("the header store stopped: {error}"));
+        }
+        let ticket = state.into_inner().map_err(|_| anyhow!("header request state is poisoned"))?.ticket;
+        if let Some(ticket) = ticket {
             // The acknowledgment and admission move together into the existing
             // blocking pool. Even cancellation of this await cannot release
             // capacity ahead of already-started durable storage work.
-            tokio::task::spawn_blocking(move|| {
-                let result=ticket.wait(Duration::from_secs(600));
-                if let Err(error)=&result {hold.shared.fail(anyhow!("{error:#}"));}
-                hold.finished=true;result
-            }).await?
-        } else {hold.finished=true;Ok(())}
+            tokio::task::spawn_blocking(move || {
+                let result = ticket.wait(Duration::from_secs(600));
+                if let Err(error) = &result {
+                    hold.shared.fail(anyhow!("{error:#}"));
+                }
+                hold.finished = true;
+                result
+            })
+            .await?
+        } else {
+            hold.finished = true;
+            Ok(())
+        }
     }
 }
-struct CaptureHold {request:Option<Arc<FetchRequest>>,permit:Option<OwnedSemaphorePermit>,shared:Arc<Shared>,finished:bool}
+struct CaptureHold {
+    request: Option<Arc<FetchRequest>>,
+    permit: Option<OwnedSemaphorePermit>,
+    shared: Arc<Shared>,
+    finished: bool,
+}
 impl Drop for CaptureHold {
     fn drop(&mut self) {
-        if !self.finished&&(self.request.is_some()||self.permit.is_some()){self.shared.fail(anyhow!("admitted header recording task ended without its result"));}
-        let notify=self.request.as_ref().map(|request|request.changed.clone());drop(self.request.take());
-        if let Some(notify)=notify {notify.notify_waiters();}
+        if !self.finished && (self.request.is_some() || self.permit.is_some()) {
+            self.shared.fail(anyhow!("admitted header recording task ended without its result"));
+        }
+        let notify = self.request.as_ref().map(|request| request.changed.clone());
+        drop(self.request.take());
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
         // Owned permit fields drop only after failure publication above.
     }
 }
@@ -557,7 +604,13 @@ impl Store {
             // linker's first pass), soo a day the linker hasn't linked survives a restart
             let everything = KeepSet { live_from: i64::MIN / 2, ..KeepSet::default() };
             let group = open_group_with_recovery_read(
-                &dir, &name, &everything, &mut opened, &mut recovery, cfg.bounded_maps, Some(&mut read_pacer),
+                &dir,
+                &name,
+                &everything,
+                &mut opened,
+                &mut recovery,
+                cfg.bounded_maps,
+                Some(&mut read_pacer),
             )?;
             groups.insert(name, group);
         }
@@ -578,7 +631,10 @@ impl Store {
             HashMap::new()
         });
         match cfg.retention {
-            Some(age) => eprintln!("header store retention: day files not written for {:.1}h are deleted", age.as_secs_f64() / 3600.0),
+            Some(age) => eprintln!(
+                "header store retention: day files not written for {:.1}h are deleted",
+                age.as_secs_f64() / 3600.0
+            ),
             None => eprintln!("header store retention: off (day files kept until the keep set and linker let them go)"),
         }
         let mut barrier_identity = [0; 16];
@@ -908,8 +964,12 @@ impl Store {
         Ok(fetch)
     }
 
-    pub(super) async fn fetch_request(&self)->Result<Arc<FetchRequest>> {
-        Ok(Arc::new(FetchRequest {permit:self.wait_for_fetch().await?,state:Mutex::new(FetchState::default()),changed:Arc::new(tokio::sync::Notify::new())}))
+    pub(super) async fn fetch_request(&self) -> Result<Arc<FetchRequest>> {
+        Ok(Arc::new(FetchRequest {
+            permit: self.wait_for_fetch().await?,
+            state: Mutex::new(FetchState::default()),
+            changed: Arc::new(tokio::sync::Notify::new()),
+        }))
     }
 
     fn request_drain(&self) {
@@ -940,15 +1000,30 @@ impl Store {
         clamp: Clamp,
         fetch: Option<Arc<OwnedSemaphorePermit>>,
     ) -> Result<(Vec<Vec<u8>>, Ticket)> {
-        self.record_live_request(server,group,lines,clamp,fetch,None).await
+        self.record_live_request(server, group, lines, clamp, fetch, None).await
     }
 
-    pub(super) async fn record_live_for_fetch(self:&Arc<Self>,server:&str,group:&str,lines:Vec<Vec<u8>>,clamp:Clamp,request:Arc<FetchRequest>)->Result<(Vec<Vec<u8>>,Ticket)> {
+    pub(super) async fn record_live_for_fetch(
+        self: &Arc<Self>,
+        server: &str,
+        group: &str,
+        lines: Vec<Vec<u8>>,
+        clamp: Clamp,
+        request: Arc<FetchRequest>,
+    ) -> Result<(Vec<Vec<u8>>, Ticket)> {
         request.group(group)?;
-        self.record_live_request(server,group,lines,clamp,None,Some(request)).await
+        self.record_live_request(server, group, lines, clamp, None, Some(request)).await
     }
 
-    async fn record_live_request(self:&Arc<Self>,server:&str,group:&str,lines:Vec<Vec<u8>>,clamp:Clamp,fetch:Option<Arc<OwnedSemaphorePermit>>,request:Option<Arc<FetchRequest>>)->Result<(Vec<Vec<u8>>,Ticket)> {
+    async fn record_live_request(
+        self: &Arc<Self>,
+        server: &str,
+        group: &str,
+        lines: Vec<Vec<u8>>,
+        clamp: Clamp,
+        fetch: Option<Arc<OwnedSemaphorePermit>>,
+        request: Option<Arc<FetchRequest>>,
+    ) -> Result<(Vec<Vec<u8>>, Ticket)> {
         let budget = self.cfg.memory_budget;
         let charge = listing_charge(&lines);
         if charge <= budget {
@@ -956,7 +1031,7 @@ impl Store {
             let (store, server, group) = (Arc::clone(self), server.to_owned(), group.to_owned());
             return tokio::task::spawn_blocking(move || {
                 let _fetch = fetch;
-                let ticket = store.record_for_request(&server,&group,&lines,clamp,None,permit,request)?;
+                let ticket = store.record_for_request(&server, &group, &lines, clamp, None, permit, request)?;
                 Ok((lines, ticket))
             })
             .await?;
@@ -987,10 +1062,10 @@ impl Store {
             let permit = self.reserve_memory(bytes as u32).await?;
             let (store, server, group) = (Arc::clone(self), server.to_owned(), group.to_owned());
             let (batch, fetch) = (Arc::clone(&lines), fetch.clone());
-            let request=request.clone();
+            let request = request.clone();
             let mut ticket = tokio::task::spawn_blocking(move || {
                 let _fetch = fetch;
-                store.record_for_request(&server,&group,&batch[range],clamp,bounds,permit,request)
+                store.record_for_request(&server, &group, &batch[range], clamp, bounds, permit, request)
             })
             .await??;
             for (day, count) in std::mem::take(&mut ticket.days) {
@@ -1005,13 +1080,30 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_for_request(&self,server:&str,group:&str,lines:&[Vec<u8>],clamp:Clamp,bounds:Option<((i64,i64),bool)>,permit:OwnedSemaphorePermit,request:Option<Arc<FetchRequest>>)->Result<Ticket> {
-        let mut hold=CaptureHold {request,permit:None,shared:self.shared.clone(),finished:false};
-        let result=self.record_charged(server,group,lines,clamp,bounds,permit).and_then(|ticket| {
-            if let Some(request)=&hold.request {request.remember(&ticket)?;}Ok(ticket)
+    fn record_for_request(
+        &self,
+        server: &str,
+        group: &str,
+        lines: &[Vec<u8>],
+        clamp: Clamp,
+        bounds: Option<((i64, i64), bool)>,
+        permit: OwnedSemaphorePermit,
+        request: Option<Arc<FetchRequest>>,
+    ) -> Result<Ticket> {
+        let mut hold = CaptureHold { request, permit: None, shared: self.shared.clone(), finished: false };
+        let result = self.record_charged(server, group, lines, clamp, bounds, permit).and_then(|ticket| {
+            if let Some(request) = &hold.request {
+                request.remember(&ticket)?;
+            }
+            Ok(ticket)
         });
-        if let Err(error)=&result {if hold.request.is_some(){self.shared.fail(anyhow!("{error:#}"));}}
-        hold.finished=true;result
+        if let Err(error) = &result {
+            if hold.request.is_some() {
+                self.shared.fail(anyhow!("{error:#}"));
+            }
+        }
+        hold.finished = true;
+        result
     }
 
     fn record_charged(
@@ -1871,8 +1963,8 @@ fn open_group_with_recovery_read(
                 pacer: pacer.as_deref_mut(),
                 kind: ReadKind::Log,
             }
-                .read_to_end(&mut bytes)
-                .with_context(|| format!("reading {}", path.display()))?;
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("reading {}", path.display()))?;
             anyhow::ensure!(bytes.len() as u64 <= MAX_RECOVERY_LOG_BYTES, "slab log is too large: {}", path.display());
             let mut records = slab::records(&bytes);
             let mut rows = Vec::new();
@@ -1919,7 +2011,8 @@ fn recover_sealed_log(
     let block = NxvBlockBuilder::build_hot_block_meta(&lines, BlockMeta { server_id: server, slab_gen })?;
     let existed = group.segments.read().unwrap_or_else(|e| e.into_inner()).contains_key(&day);
     opened.blocks += commit_with_recovery_read(
-        &[Pending { group: Arc::clone(group), day, slab_gen, block, log: path, _memory: None }], pacer,
+        &[Pending { group: Arc::clone(group), day, slab_gen, block, log: path, _memory: None }],
+        pacer,
     )?;
     opened.segments += usize::from(!existed);
     // Sequential startup recovery can touch many segments before housekeeping first runs.
@@ -2060,11 +2153,11 @@ fn commit_with_recovery_read(batch: &[Pending], mut pacer: Option<&mut RecoveryR
 }
 
 #[cfg(test)]
-#[path="recovery_pacing_tests.rs"]
+#[path = "recovery_pacing_tests.rs"]
 pub(super) mod recovery_pacing_tests;
 
 #[cfg(test)]
-#[path="fetch_finish_tests.rs"]
+#[path = "fetch_finish_tests.rs"]
 mod fetch_finish_tests;
 
 #[cfg(test)]

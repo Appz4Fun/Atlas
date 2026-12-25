@@ -107,7 +107,10 @@ fn a_files_own_tags_pin_its_ids_against_a_lookup_by_name() {
                 .owner
                 .with(|client| {
                     let id = client.query_one("select id from releases", &[])?.try_get::<_, i64>(0)?;
-                    client.execute("insert into media_release(release_id,kind,title_key,quality) values($1,2,77,0)", &[&id])?;
+                    client.execute(
+                        "insert into media_release(release_id,kind,title_key,quality) values($1,2,77,0)",
+                        &[&id],
+                    )?;
                     Ok(id)
                 })
                 .unwrap();

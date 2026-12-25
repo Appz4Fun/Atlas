@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-
 #[cfg(test)]
 #[path = "result_envelope_tests.rs"]
 mod result_envelope_tests;
@@ -250,9 +249,10 @@ impl StepCtx<'_> {
 
     /// An article's CRC, kept with this run's writes.
     fn keep_crc(&mut self, message_id: &str, decoded: usize, crc: u32) {
-        self.crcs.push(StepWrite::for_mutation(self.release.id, StepMutation::RecordSegmentCrc {
-            message_id: message_id.to_string(),decoded: decoded as i64,crc32: crc,
-        }));
+        self.crcs.push(StepWrite::for_mutation(
+            self.release.id,
+            StepMutation::RecordSegmentCrc { message_id: message_id.to_string(), decoded: decoded as i64, crc32: crc },
+        ));
     }
 
     /// Whether a server still has an article, with nothing transferred. None: it wasn't asked.
@@ -340,24 +340,34 @@ pub struct StepWrite {
 }
 
 impl StepWrite {
-    pub fn for_mutation(release_id:i64,mutation:StepMutation)->Self {Self {release_id,mutation}}
+    pub fn for_mutation(release_id: i64, mutation: StepMutation) -> Self {
+        Self { release_id, mutation }
+    }
 
     /// Read-only result data for step composition, never a target/lease grant.
     /// Native effects still require the actor's Claim and Observed validation.
-    pub fn mutation(&self)->&StepMutation {&self.mutation}
+    pub fn mutation(&self) -> &StepMutation {
+        &self.mutation
+    }
 
-    pub(crate) fn native_mutation_for(&self,release_id:i64)->Result<&StepMutation,StepError> {
-        if self.release_id!=release_id {return Err(StepError::Retry("native Step result targets another release".into()));}
+    pub(crate) fn native_mutation_for(&self, release_id: i64) -> Result<&StepMutation, StepError> {
+        if self.release_id != release_id {
+            return Err(StepError::Retry("native Step result targets another release".into()));
+        }
         self.native_mutation()
     }
-    pub(crate) fn native_observed_for(&self,release_id:i64,targets:&crate::pg::stage_queue::participants::Observed)->Result<&StepMutation,StepError> {
-        if self.release_id!=release_id || !targets.permits(release_id,&self.mutation) {
+    pub(crate) fn native_observed_for(
+        &self,
+        release_id: i64,
+        targets: &crate::pg::stage_queue::participants::Observed,
+    ) -> Result<&StepMutation, StepError> {
+        if self.release_id != release_id || !targets.permits(release_id, &self.mutation) {
             return Err(StepError::Retry("native result has no observed target".into()));
         }
         Ok(&self.mutation)
     }
 
-    pub fn native_mutation(&self)->Result<&StepMutation,StepError> {
+    pub fn native_mutation(&self) -> Result<&StepMutation, StepError> {
         if self.mutation.requires_target_resolution() {
             return Err(StepError::Retry("Step targets require the native resolver".into()));
         }
@@ -366,9 +376,14 @@ impl StepWrite {
 
     /// Retained v1 tags and fields are digest data. Only Stage's original
     /// Claim/Observed/settlement protocol admits these effects.
-    pub(crate) fn encode_native_v1(&self,step:StepMask,bytes:&mut usize,sink:&mut impl FnMut(&[u8]))->anyhow::Result<()> {
-        let (tag,values)=self.mutation.v1_fields(self.release_id);
-        super::result_value::encode_write_v1(step,tag,&values,bytes,sink)
+    pub(crate) fn encode_native_v1(
+        &self,
+        step: StepMask,
+        bytes: &mut usize,
+        sink: &mut impl FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        let (tag, values) = self.mutation.v1_fields(self.release_id);
+        super::result_value::encode_write_v1(step, tag, &values, bytes, sink)
     }
 }
 
@@ -401,8 +416,12 @@ pub enum StepError {
 }
 
 impl StepError {
-    pub fn from_cache(error:anyhow::Error)->Self {Self::Native(error)}
-    pub fn from_inventory(error:anyhow::Error)->Self {Self::Native(error)}
+    pub fn from_cache(error: anyhow::Error) -> Self {
+        Self::Native(error)
+    }
+    pub fn from_inventory(error: anyhow::Error) -> Self {
+        Self::Native(error)
+    }
 }
 
 #[cfg(test)]
@@ -413,14 +432,26 @@ mod tests {
     #[test]
     fn a_context_without_native_authority_needs_no_sqlite_connection() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let bodies = BodyFetcher::new(Arc::new(crate::nntp::Pool::new(&[])),runtime.handle().clone(),
-            Arc::new(AtomicBool::new(false)),crate::config::PostprocessConfig::default(),
-            Arc::new(crate::postprocess::stats::Stats::default()));
-        let context = StepCtx { release: ReleaseInfo::default(),data: super::super::data::StepData::NativeUnavailable,
-            facts: Vec::new(),bodies: &bodies,used_bodies: 0,deadline: Instant::now(),lane_can_fetch: false,
-            crcs: Vec::new(),pictures: false };
+        let bodies = BodyFetcher::new(
+            Arc::new(crate::nntp::Pool::new(&[])),
+            runtime.handle().clone(),
+            Arc::new(AtomicBool::new(false)),
+            crate::config::PostprocessConfig::default(),
+            Arc::new(crate::postprocess::stats::Stats::default()),
+        );
+        let context = StepCtx {
+            release: ReleaseInfo::default(),
+            data: super::super::data::StepData::NativeUnavailable,
+            facts: Vec::new(),
+            bodies: &bodies,
+            used_bodies: 0,
+            deadline: Instant::now(),
+            lane_can_fetch: false,
+            crcs: Vec::new(),
+            pictures: false,
+        };
         assert!(context.files().unwrap_err().is::<crate::postprocess::data::NativeReadUnavailable>());
         assert!(context.files().is_err());
-        assert!(context.segments(1,&store::SegmentPick::First(1)).is_err());
+        assert!(context.segments(1, &store::SegmentPick::First(1)).is_err());
     }
 }

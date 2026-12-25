@@ -93,21 +93,34 @@ fn record_failure(db: &Db, error: &anyhow::Error) {
 pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
     let mut labels = Vec::new();
     for cause in error.chain().take(9) {
-        if labels.len() == 8 { labels.push("truncated".into()); break; }
+        if labels.len() == 8 {
+            labels.push("truncated".into());
+            break;
+        }
         let label = if let Some(pg) = cause.downcast_ref::<postgres::Error>() {
             let message = pg.to_string();
-            if let Some(code) = pg.code() { format!("postgres:{}", code.code()) }
-            else if let Some(index) = message.strip_prefix("error serializing parameter ")
-                .and_then(|value| value.parse::<usize>().ok()) { format!("postgres_parameter:{index}") }
-            else if let Some(index) = message.strip_prefix("error deserializing column ")
-                .and_then(|value| value.parse::<usize>().ok()) { format!("postgres_column:{index}") }
-            else if pg.is_closed() { "postgres_closed".into() }
-            else { "postgres".into() }
+            if let Some(code) = pg.code() {
+                format!("postgres:{}", code.code())
+            } else if let Some(index) =
+                message.strip_prefix("error serializing parameter ").and_then(|value| value.parse::<usize>().ok())
+            {
+                format!("postgres_parameter:{index}")
+            } else if let Some(index) =
+                message.strip_prefix("error deserializing column ").and_then(|value| value.parse::<usize>().ok())
+            {
+                format!("postgres_column:{index}")
+            } else if pg.is_closed() {
+                "postgres_closed".into()
+            } else {
+                "postgres".into()
+            }
         } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             format!("io:{:?}", io.kind())
-        } else if cause.is::<super::outage::AttemptEnded>() { "attempt_ended".into() }
-        else if cause.is::<super::outage::SessionUnavailable>() { "session_unavailable".into() }
-        else {
+        } else if cause.is::<super::outage::AttemptEnded>() {
+            "attempt_ended".into()
+        } else if cause.is::<super::outage::SessionUnavailable>() {
+            "session_unavailable".into()
+        } else {
             let message = cause.to_string();
             let known = match message.as_str() {
                 "native startup assets" => "startup_assets",
@@ -120,8 +133,9 @@ pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
                 "native startup media counts" => "startup_media_counts",
                 "native media counts tick" => "media_counts_tick",
                 "native catalog header root changed" => "catalog_header_root_changed",
-                "worker assets require a standard thread" | "native workers must start on a standard thread"
-                    | "native media count requires a standard lane" => "standard_lane_required",
+                "worker assets require a standard thread"
+                | "native workers must start on a standard thread"
+                | "native media count requires a standard lane" => "standard_lane_required",
                 "retained manifest file digest mismatch" => "asset_manifest_digest",
                 "retained asset root identity changed" => "asset_root_identity",
                 "native worker panicked" | "native Stage coordinator panicked" => "stage_panicked",
@@ -135,12 +149,16 @@ pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
                 "native linker source block checksum failed" => "block_checksum",
                 "opening native linker source cursor at durable offset" => "source_cursor_open",
                 "native linker source row count changed" => "source_row_count_changed",
-                "native linker source exceeds manifest row count" | "native source cursor exceeds manifest rows" => "source_rows_exceeded",
+                "native linker source exceeds manifest row count" | "native source cursor exceeds manifest rows" => {
+                    "source_rows_exceeded"
+                }
                 "native linker source ended before manifest row count" => "source_ended_early",
                 "native completed source cursor differs from manifest rows" => "source_complete_count",
                 "block outside snapshot" | "block is outside native linker snapshot" => "snapshot_block_outside",
                 "snapshot manifest mismatch" => "snapshot_manifest_mismatch",
-                "snapshot arena identity changed" | "segment was recreated before snapshot capture" => "snapshot_identity_changed",
+                "snapshot arena identity changed" | "segment was recreated before snapshot capture" => {
+                    "snapshot_identity_changed"
+                }
                 "snapshot block truncated" => "snapshot_block_truncated",
                 "native mutation requires READ COMMITTED isolation" => "mutation_isolation",
                 _ => "",
@@ -148,7 +166,9 @@ pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
             if known.is_empty() {
                 use sha2::Digest;
                 format!("unknown_sha256:{:x}", sha2::Sha256::digest(message.as_bytes()))
-            } else { known.into() }
+            } else {
+                known.into()
+            }
         };
         labels.push(label);
     }
@@ -231,7 +251,10 @@ pub(crate) async fn run(db: Db, store: Arc<Store>, stopping: impl Fn() -> bool) 
                     Ok(false) => pause(&stopping).await,
                     Err(error) => {
                         record_failure(&db, &error);
-                        eprintln!("native header linker: progress failed; durable phase retained; epoch={completed}; cause={}", failure_diagnostic(&error));
+                        eprintln!(
+                            "native header linker: progress failed; durable phase retained; epoch={completed}; cause={}",
+                            failure_diagnostic(&error)
+                        );
                         return;
                     }
                 }
@@ -239,7 +262,10 @@ pub(crate) async fn run(db: Db, store: Arc<Store>, stopping: impl Fn() -> bool) 
             Ok(false) => tokio::task::yield_now().await,
             Err(error) => {
                 record_failure(&db, &error);
-                eprintln!("native header linker: attempt failed; durable phase retained; epoch={current:?}; cause={}", failure_diagnostic(&error));
+                eprintln!(
+                    "native header linker: attempt failed; durable phase retained; epoch={current:?}; cause={}",
+                    failure_diagnostic(&error)
+                );
                 return;
             }
         }
@@ -255,21 +281,38 @@ mod tests {
     fn linker_failure_diagnostic_keeps_static_cause_and_redacts_private_values() {
         let error = anyhow::anyhow!("credential-sentinel group-sentinel /private/path-sentinel")
             .context("native source generation changed before staging completed");
-        assert_eq!(failure_diagnostic(&error), "source_generation_changed <- unknown_sha256:ddc0ad173f84906bfa6b8e381de7e29e79615366b5b9e4dace3001900510e41f");
+        assert_eq!(
+            failure_diagnostic(&error),
+            "source_generation_changed <- unknown_sha256:ddc0ad173f84906bfa6b8e381de7e29e79615366b5b9e4dace3001900510e41f"
+        );
         let error = anyhow::Error::new(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied, "credential-sentinel /private/path-sentinel",
-        )).context("group-sentinel");
-        assert_eq!(failure_diagnostic(&error), "unknown_sha256:3e90a8d09c7202c6e63548c1f995d8b4762f63d2b6c165d6124ffb4ef7ed3ce9 <- io:PermissionDenied");
+            std::io::ErrorKind::PermissionDenied,
+            "credential-sentinel /private/path-sentinel",
+        ))
+        .context("group-sentinel");
+        assert_eq!(
+            failure_diagnostic(&error),
+            "unknown_sha256:3e90a8d09c7202c6e63548c1f995d8b4762f63d2b6c165d6124ffb4ef7ed3ce9 <- io:PermissionDenied"
+        );
     }
 
     #[test]
     fn linker_failure_diagnostic_preserves_cancellation_and_bounds_chain_output() {
         let ended = anyhow::Error::new(super::super::outage::AttemptEnded).context("private-sentinel");
-        assert_eq!(failure_diagnostic(&ended), "unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440 <- attempt_ended");
+        assert_eq!(
+            failure_diagnostic(&ended),
+            "unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440 <- attempt_ended"
+        );
         let mut error = anyhow::anyhow!("private-sentinel");
-        for _ in 0..12 { error = error.context("private-sentinel"); }
+        for _ in 0..12 {
+            error = error.context("private-sentinel");
+        }
         let diagnostic = failure_diagnostic(&error);
-        assert_eq!(diagnostic, vec!["unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440"; 8].join(" <- ") + " <- truncated");
+        assert_eq!(
+            diagnostic,
+            vec!["unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440"; 8].join(" <- ")
+                + " <- truncated"
+        );
         assert!(!diagnostic.contains("sentinel"));
     }
 
@@ -286,7 +329,10 @@ mod tests {
             ("native startup media counts", "startup_media_counts"),
         ] {
             let error = anyhow::anyhow!("private-password group-name /private/config").context(context);
-            assert_eq!(failure_diagnostic(&error), format!("{label} <- unknown_sha256:7f38e817d592af1c877ebd73a446f7d33034939021dc07ab781742f2bd8251ac"));
+            assert_eq!(
+                failure_diagnostic(&error),
+                format!("{label} <- unknown_sha256:7f38e817d592af1c877ebd73a446f7d33034939021dc07ab781742f2bd8251ac")
+            );
             assert_eq!(super::super::outage::classify(&error), super::super::outage::Failure::Fatal);
         }
     }
@@ -294,7 +340,10 @@ mod tests {
     #[test]
     fn unknown_native_failure_has_exact_stable_fingerprint_without_raw_text() {
         let error = anyhow::anyhow!("native file lacks admitted original name");
-        assert_eq!(failure_diagnostic(&error), "unknown_sha256:59c81009a0090ad0d83bc09807079d23ec8ed4e9c8f0e46ef73c5833011d7606");
+        assert_eq!(
+            failure_diagnostic(&error),
+            "unknown_sha256:59c81009a0090ad0d83bc09807079d23ec8ed4e9c8f0e46ef73c5833011d7606"
+        );
         assert!(!failure_diagnostic(&error).contains("original name"));
         assert_eq!(super::super::outage::classify(&error), super::super::outage::Failure::Fatal);
     }
@@ -1012,10 +1061,7 @@ mod tests {
                 }
                 assert!(done, "bounded phase driver failed to progress");
                 drop(pin);
-                let count =
-                    on_native_db(&db, |c| Ok(crate::pg::testing::articles(c)))
-                        .await
-                        .unwrap();
+                let count = on_native_db(&db, |c| Ok(crate::pg::testing::articles(c))).await.unwrap();
                 assert_eq!(count, expected);
                 if expected == 12 {
                     assert_eq!(source_cache.verifications, 1, "normal row pages rehashed the same raw block");

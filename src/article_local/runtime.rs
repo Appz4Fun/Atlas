@@ -38,7 +38,11 @@ fn named(client: &mut impl postgres::GenericClient) -> Result<Option<String>> {
 /// settled, and a catalogue with articles still in PostgreSQL has them moved.
 /// The catalogue then names the store: its counts are of the articles in it,
 /// so a start with another store, an emptied one or none is refused.
-pub(crate) fn ensure_writer(owner: &mut postgres::Client, schema: &str, stop: &AtomicBool) -> Result<Option<Arc<Store>>> {
+pub(crate) fn ensure_writer(
+    owner: &mut postgres::Client,
+    schema: &str,
+    stop: &AtomicBool,
+) -> Result<Option<Arc<Store>>> {
     let store = match super::of_schema(schema) {
         Some(store) => store,
         None => {
@@ -58,7 +62,8 @@ pub(crate) fn ensure_writer(owner: &mut postgres::Client, schema: &str, stop: &A
         Some(id) => id,
         None => {
             let mut bytes = [0u8; 16];
-            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness for the local article store's id: {e}"))?;
+            getrandom::fill(&mut bytes)
+                .map_err(|e| anyhow::anyhow!("no randomness for the local article store's id: {e}"))?;
             let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             store.set_meta("id", &id)?;
             id
@@ -74,7 +79,11 @@ pub(crate) fn ensure_writer(owner: &mut postgres::Client, schema: &str, stop: &A
         store.settle(|xid| super::pg_ended(owner, xid))?;
     }
     if store.meta("imported")?.is_none() {
-        ensure!(named.is_none(), "the local article store {} lost its place in the move out of PostgreSQL", store.path().display());
+        ensure!(
+            named.is_none(),
+            "the local article store {} lost its place in the move out of PostgreSQL",
+            store.path().display()
+        );
         import(owner, &store, stop)?;
     }
     if named.is_none() {
@@ -98,7 +107,8 @@ pub(crate) fn ensure_reader(client: &mut impl postgres::GenericClient, schema: &
     let Some(named) = named(client)? else { return Ok(()) };
     let store = Store::open_reader(&root).context("opening the local article store the catalogue names")?;
     ensure!(
-        store.meta("id")?.as_deref() == Some(named.as_str()) && store.catalogue()?.as_deref() == Some(binding(client, schema)?.as_str()),
+        store.meta("id")?.as_deref() == Some(named.as_str())
+            && store.catalogue()?.as_deref() == Some(binding(client, schema)?.as_str()),
         "the local article store {} is not the one this catalogue counts",
         store.path().display()
     );
@@ -174,7 +184,20 @@ fn import_range(client: &mut postgres::Client, store: &Store, from: i64, until: 
     use Type as T;
     let mut rows = BinaryCopyOutIter::new(
         reader,
-        &[T::INT8, T::INT8, T::BYTEA, T::INT8, T::INT8, T::BYTEA, T::BYTEA, T::BYTEA, T::INT8, T::INT8, T::INT8, T::INT8],
+        &[
+            T::INT8,
+            T::INT8,
+            T::BYTEA,
+            T::INT8,
+            T::INT8,
+            T::BYTEA,
+            T::BYTEA,
+            T::BYTEA,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+        ],
     );
     let mut batch = Vec::with_capacity(IMPORT_ROWS);
     let mut moved = 0;
@@ -255,7 +278,10 @@ mod tests {
         crate::pg::release_writer::save(
             &mut client,
             &[
-                release("one", vec![article(Some("a.rar"), "<a1@x>", Some(1)), article(Some("a.rar"), "<a2@x>", Some(2))]),
+                release(
+                    "one",
+                    vec![article(Some("a.rar"), "<a1@x>", Some(1)), article(Some("a.rar"), "<a2@x>", Some(2))],
+                ),
                 release("two", vec![article(None, "<n1@x>", None)]),
             ],
             1,
@@ -272,7 +298,12 @@ mod tests {
             .iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        assert_eq!(store.has(&[(ids[0].0, b"<a1@x>"), (ids[0].0, b"<a2@x>"), (ids[1].0, b"<n1@x>"), (ids[1].0, b"<a1@x>")]).unwrap(), vec![true, true, true, false]);
+        assert_eq!(
+            store
+                .has(&[(ids[0].0, b"<a1@x>"), (ids[0].0, b"<a2@x>"), (ids[1].0, b"<n1@x>"), (ids[1].0, b"<a1@x>")])
+                .unwrap(),
+            vec![true, true, true, false]
+        );
         let envelope = store.envelope(ids[1].0, b"<n1@x>").unwrap().expect("a nameless article keeps its envelope");
         assert_eq!(envelope.subject, b"nameless yEnc");
         assert_eq!(envelope.poster, b"poster");
@@ -282,7 +313,10 @@ mod tests {
         crate::article_local::register(&schema.name, store).unwrap();
         let again = crate::pg::release_writer::save(
             &mut client,
-            &[release("one", vec![article(Some("a.rar"), "<a2@x>", Some(2)), article(Some("a.rar"), "<a3@x>", Some(2))])],
+            &[release(
+                "one",
+                vec![article(Some("a.rar"), "<a2@x>", Some(2)), article(Some("a.rar"), "<a3@x>", Some(2))],
+            )],
             2,
         );
         crate::article_local::unregister(&schema.name);
@@ -386,7 +420,12 @@ mod tests {
                             .map(|a| Article {
                                 filename: Some(format!("bench.{round}.{r}.part{:03}.rar", a / 100)),
                                 message_id: format!("<{round:02}{r:04}{a:06}abcdef0123456789@bench.example.test>"),
-                                subject: format!("Bench.Release.{round}.{r} [{}/50] \"bench.part{:03}.rar\" yEnc ({}/100)", a / 100 + 1, a / 100, a % 100 + 1),
+                                subject: format!(
+                                    "Bench.Release.{round}.{r} [{}/50] \"bench.part{:03}.rar\" yEnc ({}/100)",
+                                    a / 100 + 1,
+                                    a / 100,
+                                    a % 100 + 1
+                                ),
                                 part: Some((a % 100 + 1) as i64),
                                 total_parts: Some(100),
                                 bytes: 750_000,

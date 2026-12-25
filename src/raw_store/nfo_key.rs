@@ -20,7 +20,11 @@ pub(crate) fn decode(encoded: &str) -> anyhow::Result<String> {
     anyhow::ensure!(hex.len() % 2 == 0, "invalid NFO natural-name encoding");
     let mut bytes = Vec::with_capacity(hex.len() / 2);
     for pair in hex.as_bytes().chunks_exact(2) {
-        let digit = |b: u8| match b { b'0'..=b'9' => Some(b-b'0'), b'a'..=b'f' => Some(b-b'a'+10), _ => None };
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
         let high = digit(pair[0]).ok_or_else(|| anyhow::anyhow!("invalid NFO natural-name encoding"))?;
         let low = digit(pair[1]).ok_or_else(|| anyhow::anyhow!("invalid NFO natural-name encoding"))?;
         bytes.push(high * 16 + low);
@@ -47,7 +51,9 @@ mod tests {
 
     #[test]
     fn malformed_or_unversioned_names_are_refused() {
-        for name in ["Kept", "atlas.nfo-name.v1:0", "atlas.nfo-name.v1:FF", "atlas.nfo-name.v1:ff", "atlas.nfo-name.v2:00"] {
+        for name in
+            ["Kept", "atlas.nfo-name.v1:0", "atlas.nfo-name.v1:FF", "atlas.nfo-name.v1:ff", "atlas.nfo-name.v2:00"]
+        {
             assert!(decode(name).is_err());
         }
     }

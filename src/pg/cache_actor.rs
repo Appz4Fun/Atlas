@@ -27,9 +27,14 @@ pub(crate) struct NativeCacheScope {
 }
 
 impl NativeCacheScope {
-    pub(crate) fn bind(owner: &Arc<Owner>) -> Result<Self> {Self::bind_with_assets(owner,None)}
-    pub(crate) fn bind_with_assets(owner: &Arc<Owner>,assets:Option<&Arc<super::worker_assets::Grant>>) -> Result<Self> {
-        let assets=super::worker_assets::Scope::bind(owner,assets)?;
+    pub(crate) fn bind(owner: &Arc<Owner>) -> Result<Self> {
+        Self::bind_with_assets(owner, None)
+    }
+    pub(crate) fn bind_with_assets(
+        owner: &Arc<Owner>,
+        assets: Option<&Arc<super::worker_assets::Grant>>,
+    ) -> Result<Self> {
+        let assets = super::worker_assets::Scope::bind(owner, assets)?;
         ensure!(owner.cache_destination().is_some(), "cache requires a validated native owner");
         NATIVE_SELECTED.with(|selected| selected.set(true));
         let bound = Arc::downgrade(owner);
@@ -70,13 +75,17 @@ pub(crate) fn execute_if_native(command: NativeCacheCommand<'_>) -> Result<Optio
     let storage = match crate::config::checked_storage_config() {
         Ok(storage) => storage,
         Err(_) => {
-            if let Some(owner) = &owner { owner.fail(Failure::Fatal); }
+            if let Some(owner) = &owner {
+                owner.fail(Failure::Fatal);
+            }
             bail!("natural cache configuration is unavailable");
         }
     };
     let Some(owner) = owner else {
         let was_native = NATIVE_SELECTED.with(|selected| selected.get());
-        if storage.is_postgres() { NATIVE_SELECTED.with(|selected| selected.set(true)); }
+        if storage.is_postgres() {
+            NATIVE_SELECTED.with(|selected| selected.set(true));
+        }
         ensure!(!registered && !was_native, "natural cache attempt has ended");
         storage.check().map_err(|_| anyhow::anyhow!("natural cache configuration is unavailable"))?;
         ensure!(!storage.is_postgres(), "natural cache requires the native owner scope");
@@ -90,29 +99,42 @@ pub(crate) fn execute_if_native(command: NativeCacheCommand<'_>) -> Result<Optio
     // Stage lanes are existing standard threads. An entered Tokio context is not a sync-client lane.
     ensure!(tokio::runtime::Handle::try_current().is_err(), "natural cache requires a standard worker thread");
     owner.with(move |client| {
-        ensure!(destination_identity(client, &destination.storage.schema)? == destination.identity,
-            "natural cache destination identity changed");
-        ensure!(super::migrate::version(client, &destination.storage.schema)? == destination.version,
-            "natural cache schema version changed");
+        ensure!(
+            destination_identity(client, &destination.storage.schema)? == destination.identity,
+            "natural cache destination identity changed"
+        );
+        ensure!(
+            super::migrate::version(client, &destination.storage.schema)? == destination.version,
+            "natural cache schema version changed"
+        );
         let table = format!("\"{}\".ext_opensubtitles", destination.storage.schema);
         let mut tx = client.transaction()?;
         super::history_gate::native(&mut tx)?;
         let reply = match command {
-            NativeCacheCommand::Costly(command) => NativeCacheReply::Costly(costly::execute(&mut tx,command)?),
+            NativeCacheCommand::Costly(command) => NativeCacheReply::Costly(costly::execute(&mut tx, command)?),
             NativeCacheCommand::LookupOpenSubtitles { hash } => {
                 let row = tx.query_opt(&format!(
                     "select imdb_id,tmdb_id,kind,title,year,season,episode,release_name from {table} where moviehash=$1"
                 ), &[&hash])?;
-                let found = row.map(|row| Feature {
-                    imdb_id: row.get(0), tmdb_id: row.get(1), kind: row.get(2), title: row.get(3),
-                    year: row.get(4), season: row.get(5), episode: row.get(6), release_name: row.get(7),
-                }).map(|feature| if feature.imdb_id.is_some() { Some(feature) } else { None });
+                let found = row
+                    .map(|row| Feature {
+                        imdb_id: row.get(0),
+                        tmdb_id: row.get(1),
+                        kind: row.get(2),
+                        title: row.get(3),
+                        year: row.get(4),
+                        season: row.get(5),
+                        episode: row.get(6),
+                        release_name: row.get(7),
+                    })
+                    .map(|feature| if feature.imdb_id.is_some() { Some(feature) } else { None });
                 NativeCacheReply::Lookup(found)
             }
             NativeCacheCommand::PutOpenSubtitles { hash, feature, checked_at } => {
                 let f = feature.unwrap_or_default();
-                tx.execute(&format!(
-                    "insert into {table} as existing
+                tx.execute(
+                    &format!(
+                        "insert into {table} as existing
                      (moviehash,imdb_id,tmdb_id,kind,title,year,season,episode,release_name,raw_json_zst,checked_at)
                      values($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10)
                      on conflict(moviehash) do update set
@@ -123,7 +145,20 @@ pub(crate) fn execute_if_native(command: NativeCacheCommand<'_>) -> Result<Optio
                      episode=coalesce(excluded.episode,existing.episode),
                      release_name=coalesce(excluded.release_name,existing.release_name),
                      raw_json_zst=NULL, checked_at=excluded.checked_at"
-                ), &[&super::nul_free(&hash),&f.imdb_id,&f.tmdb_id,&super::nul_free_opt(&f.kind),&super::nul_free_opt(&f.title),&f.year,&f.season,&f.episode,&super::nul_free_opt(&f.release_name),&checked_at])?;
+                    ),
+                    &[
+                        &super::nul_free(&hash),
+                        &f.imdb_id,
+                        &f.tmdb_id,
+                        &super::nul_free_opt(&f.kind),
+                        &super::nul_free_opt(&f.title),
+                        &f.year,
+                        &f.season,
+                        &f.episode,
+                        &super::nul_free_opt(&f.release_name),
+                        &checked_at,
+                    ],
+                )?;
                 NativeCacheReply::Stored
             }
         };

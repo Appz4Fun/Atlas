@@ -166,7 +166,14 @@ pub(crate) fn post_with_storage(
     // unrelated native actor mutations or contacting a provider/database.
     if signed_in && path == "/ui/settings/servers" {
         if !storage.is_postgres() || crate::config::checked_storage_config().as_ref().ok() != Some(storage) {
-            return Some(html(503, diag("caution", "configuration unavailable", "Storage configuration changed or could not be read. Reload before saving.")));
+            return Some(html(
+                503,
+                diag(
+                    "caution",
+                    "configuration unavailable",
+                    "Storage configuration changed or could not be read. Reload before saving.",
+                ),
+            ));
         }
         return crate::web_settings::post(path, body, csrf, api_key);
     }
@@ -3669,20 +3676,15 @@ mod tests {
             passed_over: false,
         };
         let state = |requests: Vec<crate::images::step::Request>| {
-            fresh::native_picture_state("a.jpg", &crate::pg::fresh_pictures::Pictures {
-                images: Vec::new(), stills: Vec::new(), requests,
-            }, &HashMap::new())
+            fresh::native_picture_state(
+                "a.jpg",
+                &crate::pg::fresh_pictures::Pictures { images: Vec::new(), stills: Vec::new(), requests },
+                &HashMap::new(),
+            )
         };
         assert_eq!(state(vec![]), PictureState::Offer);
-        assert_eq!(
-            state(vec![req(Some(2), Some("unreadable"))]),
-            PictureState::Failed("unreadable".into())
-        );
-        assert_eq!(
-            state(vec![req(Some(2), Some("shown"))]),
-            PictureState::Offer,
-            "its file went from the folder"
-        );
+        assert_eq!(state(vec![req(Some(2), Some("unreadable"))]), PictureState::Failed("unreadable".into()));
+        assert_eq!(state(vec![req(Some(2), Some("shown"))]), PictureState::Offer, "its file went from the folder");
         assert!(matches!(state(vec![req(None, None)]), PictureState::Queued(_)));
         let passed = crate::images::step::Request { passed_over: true, ..req(None, None) };
         assert!(matches!(state(vec![passed]), PictureState::Failed(_)), "no run will answer it");

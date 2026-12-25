@@ -6,8 +6,8 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// A configured request/byte/headroom limit, distinct from physical I/O or
 /// arithmetic/invariant failure. Only the pool's actual admission branches
@@ -15,10 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug)]
 pub(crate) struct AdmissionError(&'static str);
 impl std::fmt::Display for AdmissionError {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(self.0)}
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
 }
 impl std::error::Error for AdmissionError {}
-fn admission(kind:io::ErrorKind,message:&'static str)->io::Error {io::Error::new(kind,AdmissionError(message))}
+fn admission(kind: io::ErrorKind, message: &'static str) -> io::Error {
+    io::Error::new(kind, AdmissionError(message))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -87,7 +91,8 @@ impl Pool {
     }
 
     fn check_disk(&self, bytes: u64) -> io::Result<()> {
-        let required = self.limits.free_bytes.checked_add(bytes).ok_or_else(|| io::Error::other("NZB disk admission overflow"))?;
+        let required =
+            self.limits.free_bytes.checked_add(bytes).ok_or_else(|| io::Error::other("NZB disk admission overflow"))?;
         if available_bytes(&self.root)? < required {
             return Err(admission(io::ErrorKind::Other, "insufficient free space for NZB spool"));
         }
@@ -156,7 +161,8 @@ impl Spool {
     /// for fixed-size row/ID lengths discovered by streaming conversion. Any
     /// I/O failure poisons the spool so a partially patched file cannot finish.
     pub(crate) fn patch(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        let end = offset.checked_add(bytes.len() as u64).ok_or_else(|| io::Error::other("NZB patch extent overflow"))?;
+        let end =
+            offset.checked_add(bytes.len() as u64).ok_or_else(|| io::Error::other("NZB patch extent overflow"))?;
         if self.complete || self.failed || end > self.bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid provisional NZB patch"));
         }
@@ -182,11 +188,7 @@ impl Spool {
     /// Publish a completed body through a private temporary file on the target
     /// filesystem. The extra copy is admitted in both aggregate bytes and
     /// destination free space before writing; failure never exposes a prefix.
-    pub(crate) fn publish_atomic(
-        mut self,
-        target: &Path,
-        mut check: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<()> {
+    pub(crate) fn publish_atomic(mut self, target: &Path, mut check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         if !self.complete {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "NZB body is not complete"));
         }
@@ -202,7 +204,9 @@ impl Spool {
             loop {
                 check()?;
                 let got = self.read(&mut bytes)?;
-                if got == 0 { break; }
+                if got == 0 {
+                    break;
+                }
                 admitted.write_all(&bytes[..got])?;
             }
             admitted.flush()?;
@@ -226,8 +230,15 @@ impl OutputReservation {
         if total > pool.limits.total_bytes {
             return Err(admission(io::ErrorKind::Other, "NZB atomic output exceeds aggregate spool admission"));
         }
-        let credit = usage.disk_credit.checked_add(bytes).ok_or_else(|| io::Error::other("NZB output disk reservation overflow"))?;
-        let floor = pool.limits.free_bytes.checked_add(credit).ok_or_else(|| io::Error::other("NZB output disk floor overflow"))?;
+        let credit = usage
+            .disk_credit
+            .checked_add(bytes)
+            .ok_or_else(|| io::Error::other("NZB output disk reservation overflow"))?;
+        let floor = pool
+            .limits
+            .free_bytes
+            .checked_add(credit)
+            .ok_or_else(|| io::Error::other("NZB output disk floor overflow"))?;
         if available_bytes(parent)? < floor {
             return Err(admission(io::ErrorKind::Other, "insufficient destination free space for atomic NZB output"));
         }
@@ -259,7 +270,9 @@ impl Write for AdmittedOutput<'_> {
         self.reservation.written(written);
         Ok(written)
     }
-    fn flush(&mut self) -> io::Result<()> { self.output.flush() }
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
 }
 
 impl Write for Spool {
@@ -281,7 +294,10 @@ impl Write for Spool {
             let remaining = self.pool.limits.per_request_bytes - self.bytes;
             let target = amount.max(remaining.min(1024 * 1024));
             let added = target - self.disk_credit;
-            let all_credit = usage.disk_credit.checked_add(added).ok_or_else(|| io::Error::other("NZB disk reservation overflow"))?;
+            let all_credit = usage
+                .disk_credit
+                .checked_add(added)
+                .ok_or_else(|| io::Error::other("NZB disk reservation overflow"))?;
             // Admit ALL writers' unwritten credits together. Independent free
             // checks could otherwise reserve the same remaining disk space.
             self.pool.check_disk(all_credit)?;
@@ -319,9 +335,13 @@ impl Read for Spool {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "NZB spool is not complete"));
         }
         let limit = buffer.len().min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
-        if limit == 0 { return Ok(0) }
+        if limit == 0 {
+            return Ok(0);
+        }
         let read = self.file.read(&mut buffer[..limit])?;
-        if read == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "completed NZB spool was truncated")); }
+        if read == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "completed NZB spool was truncated"));
+        }
         self.remaining -= read as u64;
         Ok(read)
     }
@@ -351,14 +371,19 @@ fn available_bytes(path: &Path) -> io::Result<u64> {
     // SAFETY: a successful statvfs initialized result.
     let result = unsafe { result.assume_init() };
     #[allow(clippy::unnecessary_cast)]
-    (result.f_bavail as u64).checked_mul(result.f_frsize as u64).ok_or_else(|| io::Error::other("free-space count overflow"))
+    (result.f_bavail as u64)
+        .checked_mul(result.f_frsize as u64)
+        .ok_or_else(|| io::Error::other("free-space count overflow"))
 }
 
 #[cfg(not(unix))]
 fn available_bytes(path: &Path) -> io::Result<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let canonical = path.canonicalize()?;
-    disks.list().iter().filter(|disk| canonical.starts_with(disk.mount_point()))
+    disks
+        .list()
+        .iter()
+        .filter(|disk| canonical.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())
         .map(|disk| disk.available_space())
         .ok_or_else(|| io::Error::other("cannot determine NZB spool free space"))
@@ -369,30 +394,72 @@ mod tests {
     use super::*;
 
     fn pool(root: &Path, requests: usize, bytes: u64) -> Arc<Pool> {
-        Pool::new(root.to_owned(), Limits { requests, per_request_bytes: bytes, total_bytes: bytes, free_bytes: 0 }).unwrap()
+        Pool::new(root.to_owned(), Limits { requests, per_request_bytes: bytes, total_bytes: bytes, free_bytes: 0 })
+            .unwrap()
     }
 
-    fn marked(error:&io::Error)->bool {error.get_ref().is_some_and(|cause|cause.is::<AdmissionError>())}
+    fn marked(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|cause| cause.is::<AdmissionError>())
+    }
 
     #[test]
     fn admission_marker_preserves_the_existing_io_kind_and_message() {
-        for (kind,text) in [(io::ErrorKind::WouldBlock,"NZB spool requests are busy"),(io::ErrorKind::Other,"NZB requests exceed total spool admission")] {
-            let error=admission(kind,text);assert!(marked(&error));assert_eq!(error.kind(),kind);assert_eq!(error.to_string(),text);
+        for (kind, text) in [
+            (io::ErrorKind::WouldBlock, "NZB spool requests are busy"),
+            (io::ErrorKind::Other, "NZB requests exceed total spool admission"),
+        ] {
+            let error = admission(kind, text);
+            assert!(marked(&error));
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), text);
         }
-        assert!(!marked(&io::Error::other("NZB requests exceed total spool admission")),"matching text is not an admission marker");
+        assert!(
+            !marked(&io::Error::other("NZB requests exceed total spool admission")),
+            "matching text is not an admission marker"
+        );
     }
 
     #[test]
     fn configured_spool_limits_have_a_typed_marker_without_reclassifying_io() {
-        let root=tempfile::tempdir().unwrap();let one=pool(root.path(),1,4);let mut body=one.open().unwrap();
-        let busy=one.open().unwrap_err();assert!(marked(&busy));assert_eq!(busy.kind(),io::ErrorKind::WouldBlock);assert_eq!(busy.to_string(),"NZB spool requests are busy");
-        let size=body.write_all(b"12345").unwrap_err();assert!(marked(&size));assert_eq!(size.kind(),io::ErrorKind::Other);assert_eq!(size.to_string(),"NZB request exceeds spool admission");drop(body);
-        let two=Pool::new(root.path().into(),Limits {requests:2,per_request_bytes:4,total_bytes:4,free_bytes:0}).unwrap();
-        let mut first=two.open().unwrap();first.write_all(b"1234").unwrap();let mut second=two.open().unwrap();
-        assert!(marked(&second.write_all(b"1").unwrap_err()));drop((first,second));
-        let full=Pool::new(root.path().into(),Limits {requests:1,per_request_bytes:4,total_bytes:4,free_bytes:u64::MAX}).unwrap();assert!(marked(&full.open().unwrap_err()));
-        for error in [io::Error::from_raw_os_error(libc::EIO),io::Error::from_raw_os_error(libc::EACCES),io::Error::other("NZB spool total overflow"),io::Error::new(io::ErrorKind::WouldBlock,"OS contention")] {assert!(!marked(&error));}
-        let missing=root.path().join("missing");assert!(!marked(&Pool::new(missing,Limits {requests:1,per_request_bytes:4,total_bytes:4,free_bytes:0}).unwrap_err()));
+        let root = tempfile::tempdir().unwrap();
+        let one = pool(root.path(), 1, 4);
+        let mut body = one.open().unwrap();
+        let busy = one.open().unwrap_err();
+        assert!(marked(&busy));
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(busy.to_string(), "NZB spool requests are busy");
+        let size = body.write_all(b"12345").unwrap_err();
+        assert!(marked(&size));
+        assert_eq!(size.kind(), io::ErrorKind::Other);
+        assert_eq!(size.to_string(), "NZB request exceeds spool admission");
+        drop(body);
+        let two =
+            Pool::new(root.path().into(), Limits { requests: 2, per_request_bytes: 4, total_bytes: 4, free_bytes: 0 })
+                .unwrap();
+        let mut first = two.open().unwrap();
+        first.write_all(b"1234").unwrap();
+        let mut second = two.open().unwrap();
+        assert!(marked(&second.write_all(b"1").unwrap_err()));
+        drop((first, second));
+        let full = Pool::new(
+            root.path().into(),
+            Limits { requests: 1, per_request_bytes: 4, total_bytes: 4, free_bytes: u64::MAX },
+        )
+        .unwrap();
+        assert!(marked(&full.open().unwrap_err()));
+        for error in [
+            io::Error::from_raw_os_error(libc::EIO),
+            io::Error::from_raw_os_error(libc::EACCES),
+            io::Error::other("NZB spool total overflow"),
+            io::Error::new(io::ErrorKind::WouldBlock, "OS contention"),
+        ] {
+            assert!(!marked(&error));
+        }
+        let missing = root.path().join("missing");
+        assert!(!marked(
+            &Pool::new(missing, Limits { requests: 1, per_request_bytes: 4, total_bytes: 4, free_bytes: 0 })
+                .unwrap_err()
+        ));
     }
 
     // Removing the lifetime permit must fail while a completed body is retained.
@@ -453,7 +520,11 @@ mod tests {
     #[test]
     fn disk_headroom_is_checked_before_an_output_is_created() {
         let root = tempfile::tempdir().unwrap();
-        let pool = Pool::new(root.path().to_owned(), Limits { requests: 1, per_request_bytes: 5, total_bytes: 5, free_bytes: u64::MAX }).unwrap();
+        let pool = Pool::new(
+            root.path().to_owned(),
+            Limits { requests: 1, per_request_bytes: 5, total_bytes: 5, free_bytes: u64::MAX },
+        )
+        .unwrap();
         assert!(pool.open().is_err());
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     }
@@ -482,14 +553,26 @@ mod tests {
     #[test]
     fn disk_reservations_cover_all_writers_and_end_before_body_sending() {
         let root = tempfile::tempdir().unwrap();
-        let pool = Pool::new(root.path().to_owned(), Limits { requests: 2, per_request_bytes: 8, total_bytes: 16, free_bytes: 0 }).unwrap();
+        let pool = Pool::new(
+            root.path().to_owned(),
+            Limits { requests: 2, per_request_bytes: 8, total_bytes: 16, free_bytes: 0 },
+        )
+        .unwrap();
         let mut first = pool.open().unwrap();
         let mut second = pool.open().unwrap();
         first.write_all(b"12").unwrap();
         second.write_all(b"34").unwrap();
-        assert_eq!(pool.usage.lock().unwrap().disk_credit, 12, "both writers' possible remaining allocations are admitted");
+        assert_eq!(
+            pool.usage.lock().unwrap().disk_credit,
+            12,
+            "both writers' possible remaining allocations are admitted"
+        );
         let body = first.finish().unwrap();
-        assert_eq!(pool.usage.lock().unwrap().disk_credit, 6, "a completed immutable body needs no unwritten allocation");
+        assert_eq!(
+            pool.usage.lock().unwrap().disk_credit,
+            6,
+            "a completed immutable body needs no unwritten allocation"
+        );
         drop(second);
         assert_eq!(pool.usage.lock().unwrap().disk_credit, 0);
         assert_eq!(pool.usage.lock().unwrap().bytes, 2, "the slow consumer still owns its completed disk bytes");
@@ -500,9 +583,11 @@ mod tests {
     #[test]
     fn atomic_destination_is_complete_and_temporary_copy_is_admitted() {
         let root = tempfile::tempdir().unwrap();
-        let pool = Pool::new(root.path().to_owned(), Limits {
-            requests: 2, per_request_bytes: 32, total_bytes: 64, free_bytes: 0,
-        }).unwrap();
+        let pool = Pool::new(
+            root.path().to_owned(),
+            Limits { requests: 2, per_request_bytes: 32, total_bytes: 64, free_bytes: 0 },
+        )
+        .unwrap();
         let mut body = pool.open().unwrap();
         body.write_all(b"<complete/>").unwrap();
         let target = root.path().join("finished.nzb");
@@ -512,32 +597,49 @@ mod tests {
         let usage = pool.usage.lock().unwrap();
         assert_eq!((usage.requests, usage.bytes, usage.disk_credit), (0, 0, 0));
         drop(usage);
-        let tight = Pool::new(root.path().to_owned(), Limits {
-            requests: 1, per_request_bytes: 32, total_bytes: 32, free_bytes: 0,
-        }).unwrap();
+        let tight = Pool::new(
+            root.path().to_owned(),
+            Limits { requests: 1, per_request_bytes: 32, total_bytes: 32, free_bytes: 0 },
+        )
+        .unwrap();
         let mut body = tight.open().unwrap();
         body.write_all(&[b'x'; 24]).unwrap();
         assert!(body.finish().unwrap().publish_atomic(&target, || Ok(())).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(), b"<complete/>", "quota failure cannot replace the previous destination");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"<complete/>",
+            "quota failure cannot replace the previous destination"
+        );
     }
 
     #[test]
     fn cancellation_during_atomic_copy_preserves_destination_and_releases_quota() {
         let root = tempfile::tempdir().unwrap();
-        let pool = Pool::new(root.path().to_owned(), Limits {
-            requests: 1, per_request_bytes: 128 * 1024, total_bytes: 256 * 1024, free_bytes: 0,
-        }).unwrap();
+        let pool = Pool::new(
+            root.path().to_owned(),
+            Limits { requests: 1, per_request_bytes: 128 * 1024, total_bytes: 256 * 1024, free_bytes: 0 },
+        )
+        .unwrap();
         let mut body = pool.open().unwrap();
         io::copy(&mut io::repeat(b'x').take(128 * 1024), &mut body).unwrap();
         let target = root.path().join("finished.nzb");
         std::fs::write(&target, b"old").unwrap();
         let mut checks = 0;
-        assert!(body.finish().unwrap().publish_atomic(&target, || {
-            checks += 1;
-            if checks >= 4 { Err(io::Error::other("synthetic cancellation")) } else { Ok(()) }
-        }).is_err());
+        assert!(
+            body.finish()
+                .unwrap()
+                .publish_atomic(&target, || {
+                    checks += 1;
+                    if checks >= 4 { Err(io::Error::other("synthetic cancellation")) } else { Ok(()) }
+                })
+                .is_err()
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1, "partial destination temporary file must be removed");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            1,
+            "partial destination temporary file must be removed"
+        );
         let usage = pool.usage.lock().unwrap();
         assert_eq!((usage.requests, usage.bytes, usage.disk_credit), (0, 0, 0));
     }
@@ -557,4 +659,3 @@ mod tests {
         assert!(Pool::new(link, limits).is_err());
     }
 }
-

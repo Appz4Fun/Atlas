@@ -194,7 +194,10 @@ mod tests {
     #[test]
     #[ignore = "requires an explicitly admitted isolated PostgreSQL schema"]
     fn native_team_filter_matches_the_parsed_bracket_prefix_and_literal_suffixes() {
-        use crate::{parser::{Article, Release}, pg};
+        use crate::{
+            parser::{Article, Release},
+            pg,
+        };
         use std::time::{Duration, Instant};
         let schema = pg::testing::Schema::native_writer().expect("explicit isolated ATLAS_PG_TEST_URL required");
         let mut client = schema.pool.get().unwrap();
@@ -225,17 +228,29 @@ mod tests {
         ];
         let mut ids = Vec::new();
         for (index, name) in names.iter().enumerate() {
-            let saved = pg::release_writer::save(&mut client, &[Release {
-                name: (*name).into(), group: "alt.binaries.test".into(), poster: format!("poster-{index}"),
-                date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
-                articles: vec![Article {
-                    filename: Some("video.mkv".into()), subject: "video.mkv yEnc (1/1)".into(),
-                    message_id: format!("<team-filter-{index}@example.invalid>"),
-                    part: Some(1), total_parts: Some(1), bytes: 64, ..Default::default()
-                }], ..Default::default()
-            }], 1).unwrap();
+            let saved = pg::release_writer::save(
+                &mut client,
+                &[Release {
+                    name: (*name).into(),
+                    group: "alt.binaries.test".into(),
+                    poster: format!("poster-{index}"),
+                    date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
+                    articles: vec![Article {
+                        filename: Some("video.mkv".into()),
+                        subject: "video.mkv yEnc (1/1)".into(),
+                        message_id: format!("<team-filter-{index}@example.invalid>"),
+                        part: Some(1),
+                        total_parts: Some(1),
+                        bytes: 64,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                1,
+            )
+            .unwrap();
             assert_eq!((saved.releases, saved.files, saved.parts), (1, 1, 1));
-            ids.push(client.query_one("select id from releases where name=$1", &[name]).unwrap().get::<_,i64>(0));
+            ids.push(client.query_one("select id from releases where name=$1", &[name]).unwrap().get::<_, i64>(0));
         }
         // This is the same parser group used to build the release's team link.
         let parsed_team = crate::release_tags::parse(names[0]).group.unwrap();
@@ -248,19 +263,35 @@ mod tests {
             ("x' OR true --", vec![22]),
         ] {
             let fields = Fields { team: team.into(), ..Default::default() };
-            let view = pg::fresh_reader::ReadView::open(&mut client, &schema.name, Default::default(), Instant::now() + Duration::from_secs(10)).unwrap();
+            let view = pg::fresh_reader::ReadView::open(
+                &mut client,
+                &schema.name,
+                Default::default(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .unwrap();
             let (rows, total) = view.field_search(&fields, "", None, 0, 50).unwrap();
             assert_eq!(total, wanted.len() as u64, "team {team:?}");
             let expected = wanted.into_iter().rev().map(|index| ids[index]).collect::<Vec<_>>();
             assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected, "team {team:?}");
         }
         // Team shares one bound parameter after other fields and before words.
-        let fields = Fields { group: "alt.binaries.test".into(), poster: "poster-0".into(), size: "64".into(),
-            team: parsed_team, ..Default::default() };
-        let view = pg::fresh_reader::ReadView::open(&mut client, &schema.name, Default::default(), Instant::now() + Duration::from_secs(10)).unwrap();
+        let fields = Fields {
+            group: "alt.binaries.test".into(),
+            poster: "poster-0".into(),
+            size: "64".into(),
+            team: parsed_team,
+            ..Default::default()
+        };
+        let view = pg::fresh_reader::ReadView::open(
+            &mut client,
+            &schema.name,
+            Default::default(),
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
         let (rows, total) = view.field_search(&fields, "Anime", None, 0, 50).unwrap();
         assert_eq!(total, 1);
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [ids[0]]);
     }
-
 }

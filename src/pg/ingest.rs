@@ -91,7 +91,9 @@ impl std::error::Error for SharedError {
     }
 }
 
-fn told(outcome: std::result::Result<std::result::Result<(), Arc<anyhow::Error>>, tokio::sync::oneshot::error::RecvError>) -> Result<()> {
+fn told(
+    outcome: std::result::Result<std::result::Result<(), Arc<anyhow::Error>>, tokio::sync::oneshot::error::RecvError>,
+) -> Result<()> {
     match outcome {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(anyhow::Error::new(SharedError(error))),
@@ -190,7 +192,10 @@ fn next_batch(queues: &Queues, group: &str) -> Vec<Waiting> {
     let mut batch = Vec::new();
     let mut size = 0usize;
     while let Some(next) = queue.pending.front() {
-        if next.logical != logical || batch.len() >= MERGE_JOBS || (!batch.is_empty() && size + next.bytes > MERGE_BYTES) {
+        if next.logical != logical
+            || batch.len() >= MERGE_JOBS
+            || (!batch.is_empty() && size + next.bytes > MERGE_BYTES)
+        {
             break;
         }
         size += next.bytes;
@@ -228,7 +233,13 @@ fn save_batch(helpers: &Helpers, mut batch: Vec<Waiting>) {
 
 /// Drain `group`'s queue on this blocking thread, holding `slot`, for up to `DRAIN_ROUNDS` merged saves; then hand
 /// on to a new task that waits for a slot again. `guard` lets the group go if this ends any other way.
-fn drain(handle: tokio::runtime::Handle, slots: Arc<Semaphore>, helpers: Arc<Helpers>, mut guard: LetGo, slot: tokio::sync::OwnedSemaphorePermit) {
+fn drain(
+    handle: tokio::runtime::Handle,
+    slots: Arc<Semaphore>,
+    helpers: Arc<Helpers>,
+    mut guard: LetGo,
+    slot: tokio::sync::OwnedSemaphorePermit,
+) {
     for _ in 0..DRAIN_ROUNDS {
         let batch = next_batch(&guard.queues, &guard.group);
         if batch.is_empty() {
@@ -337,16 +348,23 @@ impl Source {
 /// Keep it through the caller's commit/rollback, reusing it only after dropping
 /// each previously checked batch before allocating the next one.
 pub(crate) struct NativeSavePermit {
-    owner:Arc<super::indexer_runtime::Owner>,
-    max_job_bytes:usize,
-    _memory:tokio::sync::OwnedSemaphorePermit,
-    _slot:tokio::sync::OwnedSemaphorePermit,
+    owner: Arc<super::indexer_runtime::Owner>,
+    max_job_bytes: usize,
+    _memory: tokio::sync::OwnedSemaphorePermit,
+    _slot: tokio::sync::OwnedSemaphorePermit,
 }
 impl NativeSavePermit {
-    pub(crate) fn max_job_bytes(&self)->usize {self.max_job_bytes}
-    pub(crate) fn check_batch(&self,releases:&Vec<Release>)->Result<()> {
-        if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}
-        ensure!(payload_bytes(releases,releases.capacity())<=self.max_job_bytes,"native reserved batch exceeds max_job_bytes");
+    pub(crate) fn max_job_bytes(&self) -> usize {
+        self.max_job_bytes
+    }
+    pub(crate) fn check_batch(&self, releases: &Vec<Release>) -> Result<()> {
+        if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(super::outage::AttemptEnded.into());
+        }
+        ensure!(
+            payload_bytes(releases, releases.capacity()) <= self.max_job_bytes,
+            "native reserved batch exceeds max_job_bytes"
+        );
         Ok(())
     }
 }
@@ -378,19 +396,27 @@ impl Native {
         })
     }
 
-    pub(crate) fn check_native_owner(&self,owner:&Arc<super::indexer_runtime::Owner>)->Result<()> {
-        ensure!(matches!(&self.source,Source::Owner(actual) if Arc::ptr_eq(actual,owner)),"native save requires its original owner backend");
-        if owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}
+    pub(crate) fn check_native_owner(&self, owner: &Arc<super::indexer_runtime::Owner>) -> Result<()> {
+        ensure!(
+            matches!(&self.source,Source::Owner(actual) if Arc::ptr_eq(actual,owner)),
+            "native save requires its original owner backend"
+        );
+        if owner.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(super::outage::AttemptEnded.into());
+        }
         Ok(())
     }
 
     /// Reserve before expanding input into Articles. Both permits come from
     /// this same Native, in ordinary save_job's memory-then-slot order.
-    pub(crate) async fn reserve_native_for_owner(&self,owner:&Arc<super::indexer_runtime::Owner>)->Result<NativeSavePermit> {
+    pub(crate) async fn reserve_native_for_owner(
+        &self,
+        owner: &Arc<super::indexer_runtime::Owner>,
+    ) -> Result<NativeSavePermit> {
         self.check_native_owner(owner)?;
-        let memory_wait=self.memory.clone().acquire_many_owned(self.limits.max_job_bytes);
+        let memory_wait = self.memory.clone().acquire_many_owned(self.limits.max_job_bytes);
         tokio::pin!(memory_wait);
-        let memory=loop {
+        let memory = loop {
             self.check_native_owner(owner)?;
             tokio::select! {
                 result=&mut memory_wait=>break result?,
@@ -398,9 +424,9 @@ impl Native {
             }
         };
         self.check_native_owner(owner)?;
-        let slot_wait=self.slots.clone().acquire_owned();
+        let slot_wait = self.slots.clone().acquire_owned();
         tokio::pin!(slot_wait);
-        let slot=loop {
+        let slot = loop {
             self.check_native_owner(owner)?;
             tokio::select! {
                 result=&mut slot_wait=>break result?,
@@ -408,7 +434,12 @@ impl Native {
             }
         };
         self.check_native_owner(owner)?;
-        Ok(NativeSavePermit {owner:owner.clone(),max_job_bytes:self.limits.max_job_bytes as usize,_memory:memory,_slot:slot})
+        Ok(NativeSavePermit {
+            owner: owner.clone(),
+            max_job_bytes: self.limits.max_job_bytes as usize,
+            _memory: memory,
+            _slot: slot,
+        })
     }
 
     pub(crate) async fn save_at(&self, releases: Vec<Release>, logical_now: i64) -> Result<()> {
@@ -567,9 +598,9 @@ impl Native {
             let share = if n + 1 == count {
                 std::mem::replace(&mut memory, self.memory.clone().try_acquire_many_owned(0).expect("zero permits"))
             } else {
-                memory.split(bytes.min(memory.num_permits().saturating_sub(1))).unwrap_or_else(|| {
-                    self.memory.clone().try_acquire_many_owned(0).expect("zero permits")
-                })
+                memory
+                    .split(bytes.min(memory.num_permits().saturating_sub(1)))
+                    .unwrap_or_else(|| self.memory.clone().try_acquire_many_owned(0).expect("zero permits"))
             };
             saves.push(self.save_coalesced(helpers.clone(), key, releases, bytes, share, logical_now));
         }
@@ -671,54 +702,93 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    #[ignore="requires isolated PostgreSQL for original native resource ownership"]
+    #[ignore = "requires isolated PostgreSQL for original native resource ownership"]
     fn owner_save_permit_rejects_foreign_or_pooled_backend_and_checks_actual_capacity() {
-        let schema=crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL required");
-        let runtime=crate::pg::stage_queue_tests::runtime(&schema);
+        let schema = crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL required");
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
         runtime.db.check_native_owner(&runtime.owner).unwrap();
-        let foreign=Arc::new(super::super::indexer_runtime::Owner::new(postgres::Client::connect(&schema.url,postgres::NoTls).unwrap()));
+        let foreign = Arc::new(super::super::indexer_runtime::Owner::new(
+            postgres::Client::connect(&schema.url, postgres::NoTls).unwrap(),
+        ));
         assert!(runtime.db.check_native_owner(&foreign).is_err());
-        let pooled=Native::new(Arc::new(crate::pg::Pool::new(&crate::pg::StorageConfig {
-            backend:crate::pg::Backend::Postgres,url:schema.url.clone(),schema:schema.name.clone(),allow_plaintext:true,..Default::default()
-        }).unwrap()),PgWriteLimits::default()).unwrap();
+        let pooled = Native::new(
+            Arc::new(
+                crate::pg::Pool::new(&crate::pg::StorageConfig {
+                    backend: crate::pg::Backend::Postgres,
+                    url: schema.url.clone(),
+                    schema: schema.name.clone(),
+                    allow_plaintext: true,
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            PgWriteLimits::default(),
+        )
+        .unwrap();
         assert!(pooled.check_native_owner(&runtime.owner).is_err());
-        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let permit=rt.block_on(runtime.db.reserve_native_for_owner(&runtime.owner)).unwrap();
-        let valid=release("permit.example",'a');permit.check_batch(&valid).unwrap();
-        let oversized=Vec::<Release>::with_capacity(permit.max_job_bytes()/std::mem::size_of::<Release>()+1);
-        assert!(oversized.is_empty());assert!(permit.check_batch(&oversized).is_err(),"empty capacity still owns memory");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let permit = rt.block_on(runtime.db.reserve_native_for_owner(&runtime.owner)).unwrap();
+        let valid = release("permit.example", 'a');
         permit.check_batch(&valid).unwrap();
-        assert_eq!(runtime.owner.failure(),None);
-        runtime.owner.with(|client| {let count:i64=client.query_one("select count(*) from releases",&[])?.get(0);assert_eq!(count,0);Ok(())}).unwrap();
-        drop(permit);foreign.close();runtime.owner.close();
+        let oversized = Vec::<Release>::with_capacity(permit.max_job_bytes() / std::mem::size_of::<Release>() + 1);
+        assert!(oversized.is_empty());
+        assert!(permit.check_batch(&oversized).is_err(), "empty capacity still owns memory");
+        permit.check_batch(&valid).unwrap();
+        assert_eq!(runtime.owner.failure(), None);
+        runtime
+            .owner
+            .with(|client| {
+                let count: i64 = client.query_one("select count(*) from releases", &[])?.get(0);
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .unwrap();
+        drop(permit);
+        foreign.close();
+        runtime.owner.close();
     }
 
     #[test]
-    #[ignore="requires isolated PostgreSQL for shared native admission and stop"]
+    #[ignore = "requires isolated PostgreSQL for shared native admission and stop"]
     fn owner_save_permit_shares_writer_slots_and_returns_partial_admission_on_cancel_or_stop() {
         use std::sync::atomic::Ordering;
-        let schema=crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL required");
-        let runtime=crate::pg::stage_queue_tests::runtime(&schema);
-        let limits=PgWriteLimits {max_pending_bytes:8192,max_job_bytes:4096,concurrent_saves:1};
-        let native=Native::with_owner(runtime.owner.clone(),limits).unwrap();let clone=native.clone();
-        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let schema = crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL required");
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        let limits = PgWriteLimits { max_pending_bytes: 8192, max_job_bytes: 4096, concurrent_saves: 1 };
+        let native = Native::with_owner(runtime.owner.clone(), limits).unwrap();
+        let clone = native.clone();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let held=native.reserve_native_for_owner(&runtime.owner).await.unwrap();
-            assert_eq!(native.memory.available_permits(),4096);assert_eq!(native.slots.available_permits(),0);
-            let mut ordinary=Box::pin(clone.save_job(release("shared.example",'b'),None));
-            assert!(tokio::time::timeout(Duration::from_millis(50),&mut ordinary).await.is_err(),"ordinary writer must wait on the same held slot");
-            assert!(native.memory.available_permits()<4096);drop(ordinary);assert_eq!(native.memory.available_permits(),4096);
-            let mut canceled=Box::pin(clone.reserve_native_for_owner(&runtime.owner));
-            assert!(tokio::time::timeout(Duration::from_millis(50),&mut canceled).await.is_err());
-            assert_eq!(native.memory.available_permits(),0);drop(canceled);assert_eq!(native.memory.available_permits(),4096);
-            let mut stopped=Box::pin(clone.reserve_native_for_owner(&runtime.owner));
-            assert!(tokio::time::timeout(Duration::from_millis(50),&mut stopped).await.is_err());
-            runtime.owner.stop.store(true,Ordering::Release);
-            let error=match tokio::time::timeout(Duration::from_secs(1),stopped).await.unwrap() {Ok(_)=>panic!("stopped owner must not gain admission"),Err(error)=>error};
-            assert!(crate::pg::outage::is_attempt_ended(&error));assert_eq!(native.memory.available_permits(),4096);
-            assert!(held.check_batch(&release("stopped.example",'c')).is_err());
-            assert_eq!(runtime.owner.failure(),None);drop(held);
-            assert_eq!(native.memory.available_permits(),8192);assert_eq!(native.slots.available_permits(),1);
+            let held = native.reserve_native_for_owner(&runtime.owner).await.unwrap();
+            assert_eq!(native.memory.available_permits(), 4096);
+            assert_eq!(native.slots.available_permits(), 0);
+            let mut ordinary = Box::pin(clone.save_job(release("shared.example", 'b'), None));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut ordinary).await.is_err(),
+                "ordinary writer must wait on the same held slot"
+            );
+            assert!(native.memory.available_permits() < 4096);
+            drop(ordinary);
+            assert_eq!(native.memory.available_permits(), 4096);
+            let mut canceled = Box::pin(clone.reserve_native_for_owner(&runtime.owner));
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut canceled).await.is_err());
+            assert_eq!(native.memory.available_permits(), 0);
+            drop(canceled);
+            assert_eq!(native.memory.available_permits(), 4096);
+            let mut stopped = Box::pin(clone.reserve_native_for_owner(&runtime.owner));
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut stopped).await.is_err());
+            runtime.owner.stop.store(true, Ordering::Release);
+            let error = match tokio::time::timeout(Duration::from_secs(1), stopped).await.unwrap() {
+                Ok(_) => panic!("stopped owner must not gain admission"),
+                Err(error) => error,
+            };
+            assert!(crate::pg::outage::is_attempt_ended(&error));
+            assert_eq!(native.memory.available_permits(), 4096);
+            assert!(held.check_batch(&release("stopped.example", 'c')).is_err());
+            assert_eq!(runtime.owner.failure(), None);
+            drop(held);
+            assert_eq!(native.memory.available_permits(), 8192);
+            assert_eq!(native.slots.available_permits(), 1);
         });
         runtime.owner.close();
     }

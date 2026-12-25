@@ -948,7 +948,9 @@ pub(crate) fn native_live_from_facts(facts: &crate::pg::fresh_statistics::Native
             "the recorded late matcher's backlog"
         )
     );
-    let offline = if facts.live_owner { "" } else {
+    let offline = if facts.live_owner {
+        ""
+    } else {
         "<p class=\"sort\">The live indexer owner is unavailable. Retained catalog counts remain available; live activity and rates are unavailable. Previous observations are not shown as current.</p>"
     };
     let measured = if w.computed.as_ref().is_some_and(|window| !window.rates.series.is_empty()) {

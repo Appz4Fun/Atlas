@@ -1,7 +1,10 @@
 //! Real PostgreSQL regressions for the conservative unchanged-chunk proof.
 //! The observer belongs only to each disposable Schema; production triggers stay enabled.
 use super::*;
-use crate::predb::{import::{Counts, Entry, MAX_CATEGORY}, keys::name_key};
+use crate::predb::{
+    import::{Counts, Entry, MAX_CATEGORY},
+    keys::name_key,
+};
 
 const TITLE: &str = "Alpha.Beta.Gamma.2024.1080p.WEB-DL.H.264-TESTGRP";
 
@@ -24,12 +27,20 @@ fn guarded(client: &mut postgres::Client) -> Transaction<'_> {
     super::super::history_gate::native(&mut tx).unwrap();
     tx
 }
-fn entry(title: &str) -> Entry { Entry { title: title.into(), ..Default::default() } }
+fn entry(title: &str) -> Entry {
+    Entry { title: title.into(), ..Default::default() }
+}
 fn applied(status: ImportStatus) -> (Counts, i64) {
     let ImportStatus::Applied { counts, revision } = status else { panic!("completed matcher unexpectedly pending") };
     (counts, revision)
 }
-fn import(client: &mut postgres::Client, source: i64, entries: &[Entry], now: i64, cursor: Option<(i64, i64)>) -> (Counts, i64) {
+fn import(
+    client: &mut postgres::Client,
+    source: i64,
+    entries: &[Entry],
+    now: i64,
+    cursor: Option<(i64, i64)>,
+) -> (Counts, i64) {
     let mut tx = guarded(client);
     let result = applied(import_page_in(&mut tx, source, entries, now, cursor).unwrap());
     tx.commit().unwrap();
@@ -40,7 +51,9 @@ fn rebuild(client: &mut postgres::Client) {
         let mut tx = guarded(client);
         let ready = matches!(advance_in(&mut tx, 512).unwrap(), BuildStatus::Ready(_));
         tx.commit().unwrap();
-        if ready { break }
+        if ready {
+            break;
+        }
     }
 }
 fn id(client: &mut impl GenericClient, title: &str) -> i64 {
@@ -64,29 +77,43 @@ fn facts(client: &mut impl GenericClient) -> Vec<String> {
         "select coalesce(jsonb_agg(to_jsonb(t))::text,'[]') from ext_predb_page_events t",
         "select coalesce(jsonb_agg(to_jsonb(t))::text,'[]') from ext_http_cache t",
         "select coalesce(jsonb_agg(to_jsonb(t) order by owner_code)::text,'[]') from history_companion_receipts t",
-    ].into_iter().map(|sql| client.query_one(sql, &[]).unwrap().get(0)).collect()
+    ]
+    .into_iter()
+    .map(|sql| client.query_one(sql, &[]).unwrap().get(0))
+    .collect()
 }
 fn install_observer(client: &mut postgres::Client) {
-    client.batch_execute("create table qa_predb_title_updates(affected bigint not null);
+    client
+        .batch_execute(
+            "create table qa_predb_title_updates(affected bigint not null);
         create function qa_predb_observe_title_update() returns trigger language plpgsql as $$
         begin insert into qa_predb_title_updates(affected) select count(*) from changed_titles; return null; end $$;
         create trigger qa_predb_observe_title_update after update on ext_predb_titles
-        referencing new table as changed_titles for each statement execute function qa_predb_observe_title_update()").unwrap();
+        referencing new table as changed_titles for each statement execute function qa_predb_observe_title_update()",
+        )
+        .unwrap();
 }
 fn observed(client: &mut impl GenericClient) -> (i64, i64) {
-    let row = client.query_one("select count(*)::bigint,coalesce(sum(affected),0)::bigint from qa_predb_title_updates", &[]).unwrap();
+    let row = client
+        .query_one("select count(*)::bigint,coalesce(sum(affected),0)::bigint from qa_predb_title_updates", &[])
+        .unwrap();
     (row.get(0), row.get(1))
 }
 fn reset_observer(client: &mut postgres::Client) {
     client.execute("delete from qa_predb_title_updates", &[]).unwrap();
 }
-fn title_fact(client: &mut impl GenericClient, title: &str) -> (String, i64, Option<String>, Option<i64>, Option<i64>, Option<i64>, i64, Option<String>, i64) {
+fn title_fact(
+    client: &mut impl GenericClient,
+    title: &str,
+) -> (String, i64, Option<String>, Option<i64>, Option<i64>, Option<i64>, i64, Option<String>, i64) {
     let r = client.query_one("select title,source,category,size_bytes,files,pre_at,nuked,nuke_reason,added_at from ext_predb_titles where title=$1", &[&title]).unwrap();
-    (r.get(0),r.get(1),r.get(2),r.get(3),r.get(4),r.get(5),r.get(6),r.get(7),r.get(8))
+    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5), r.get(6), r.get(7), r.get(8))
 }
 fn feed(client: &mut impl GenericClient) -> (i64, i64, i64, i64) {
-    let row = client.query_one("select resume_page,gap_floor,inserted,updated from ext_predb_feeds where source=1", &[]).unwrap();
-    (row.get(0),row.get(1),row.get(2),row.get(3))
+    let row = client
+        .query_one("select resume_page,gap_floor,inserted,updated from ext_predb_feeds where source=1", &[])
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2), row.get(3))
 }
 
 #[test]
@@ -99,12 +126,16 @@ fn unchanged_chunk_avoids_per_entry_title_update_statements() {
     let known = id(&mut *client, TITLE);
     // Maximum-width success must be covered independently of the duplicate-key
     // proof below and the separate over-budget fallback fixture.
-    let distinct_page = (0..512).map(|index| entry(&format!("Distinct.Small.Title.{index:04}-GRP"))).collect::<Vec<_>>();
+    let distinct_page =
+        (0..512).map(|index| entry(&format!("Distinct.Small.Title.{index:04}-GRP"))).collect::<Vec<_>>();
     assert_eq!(distinct_page.iter().map(|e| name_key(&e.title)).collect::<std::collections::HashSet<_>>().len(), 512);
     let (distinct_seed, _) = import(&mut client, 1, &distinct_page, 5, None);
     assert_eq!(distinct_seed, Counts { inserted: 512, ..Default::default() });
     let distinct_titles = distinct_page.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
-    let distinct_known: i64 = client.query_one("select min(id) from ext_predb_titles where title=any($1::text[])", &[&distinct_titles]).unwrap().get(0);
+    let distinct_known: i64 = client
+        .query_one("select min(id) from ext_predb_titles where title=any($1::text[])", &[&distinct_titles])
+        .unwrap()
+        .get(0);
     install_observer(&mut client);
     // A positive affected-row control makes a broken observer fail before the cost assertion.
     let changed = Entry { category: Some("TV".into()), ..seeded };
@@ -118,7 +149,10 @@ fn unchanged_chunk_avoids_per_entry_title_update_statements() {
     assert_eq!(facts(&mut *client), before, "unchanged page altered durable source/cache/key/feed/certification facts");
     let (statements, affected) = observed(&mut *client);
     // Root archives --nocapture terminal output, including this sanitized evidence before RED.
-    println!("predb unchanged primary: entries=512 inserted={} updated={} skipped={} title_update_statements={statements} affected_rows={affected}", counts.inserted, counts.updated, counts.skipped);
+    println!(
+        "predb unchanged primary: entries=512 inserted={} updated={} skipped={} title_update_statements={statements} affected_rows={affected}",
+        counts.inserted, counts.updated, counts.skipped
+    );
     assert_eq!(affected, 0, "unchanged entries must not affect title rows");
     assert_eq!(statements, 0, "unchanged chunk must avoid per-entry title UPDATE statements");
     reset_observer(&mut client);
@@ -138,14 +172,31 @@ fn unchanged_fastpath_preserves_case_fill_nuke_and_min_known() {
     let unicode_title = "İstanbul.Alpha.Beta.2024-GRP";
     // 255 ASCII bytes followed by a two-byte character must truncate before that character.
     let long_reason = format!("{}é", "r".repeat(255));
-    let full = Entry { category: Some("TV".into()), size_bytes: Some(123), files: Some(4), pre_at: Some(10), nuked: 7, nuke_reason: Some(long_reason.clone()), ..entry(unicode_title) };
-    let missing_files = Entry { category: Some("TV".into()), size_bytes: Some(99), pre_at: Some(8), ..entry("Files.Only.Fill-GRP") };
+    let full = Entry {
+        category: Some("TV".into()),
+        size_bytes: Some(123),
+        files: Some(4),
+        pre_at: Some(10),
+        nuked: 7,
+        nuke_reason: Some(long_reason.clone()),
+        ..entry(unicode_title)
+    };
+    let missing_files =
+        Entry { category: Some("TV".into()), size_bytes: Some(99), pre_at: Some(8), ..entry("Files.Only.Fill-GRP") };
     let empty = entry("Empty.Fields.Title-GRP");
     import(&mut client, 1, &[full.clone(), missing_files.clone(), empty.clone()], 5, None);
     let known = id(&mut *client, unicode_title);
     let before = facts(&mut *client);
     let mut variants = vec![
-        Entry { title: format!("  {}  ", unicode_title.to_lowercase()), category: Some("MOVIE".into()), size_bytes: Some(999), files: Some(999), pre_at: Some(999), nuked: 0, nuke_reason: Some("ignored".into()) },
+        Entry {
+            title: format!("  {}  ", unicode_title.to_lowercase()),
+            category: Some("MOVIE".into()),
+            size_bytes: Some(999),
+            files: Some(999),
+            pre_at: Some(999),
+            nuked: 0,
+            nuke_reason: Some("ignored".into()),
+        },
         Entry { nuke_reason: Some("".into()), ..full.clone() },
         full,
         Entry { category: Some("x".repeat(MAX_CATEGORY + 1)), ..empty },
@@ -157,10 +208,16 @@ fn unchanged_fastpath_preserves_case_fill_nuke_and_min_known() {
     let (counts, _) = import(&mut client, 9, &variants, 88, Some((900, 900)));
     assert_eq!(counts, Counts { skipped: 7, min_known_id: Some(known), ..Default::default() });
     assert_eq!(facts(&mut *client), before);
-    assert_eq!(title_fact(&mut *client, unicode_title), (unicode_title.into(), 1, Some("TV".into()), Some(123), Some(4), Some(10), 7, Some("r".repeat(255)), 5));
+    assert_eq!(
+        title_fact(&mut *client, unicode_title),
+        (unicode_title.into(), 1, Some("TV".into()), Some(123), Some(4), Some(10), 7, Some("r".repeat(255)), 5)
+    );
     install_observer(&mut client);
     let (counts, _) = import(&mut client, 9, &[Entry { files: Some(6), ..missing_files }], 89, None);
-    assert_eq!(counts, Counts { updated: 1, min_known_id: Some(id(&mut *client, "Files.Only.Fill-GRP")), ..Default::default() });
+    assert_eq!(
+        counts,
+        Counts { updated: 1, min_known_id: Some(id(&mut *client, "Files.Only.Fill-GRP")), ..Default::default() }
+    );
     assert_eq!(observed(&mut *client), (1, 1), "files-only fill must fall through to a real write");
     assert_eq!(title_fact(&mut *client, "Files.Only.Fill-GRP").4, Some(6));
     // The shared import footer repairs the title total even for an invalid-only no-op.
@@ -169,7 +226,10 @@ fn unchanged_fastpath_preserves_case_fill_nuke_and_min_known() {
     let (invalid, after_revision) = import(&mut client, 9, &[entry("short")], 90, None);
     assert_eq!(invalid, Counts { skipped: 1, ..Default::default() });
     assert_eq!(after_revision, before_revision);
-    assert_eq!(client.query_one("select value from ext_predb_meta where key='titles'", &[]).unwrap().get::<_, i64>(0), 3);
+    assert_eq!(
+        client.query_one("select value from ext_predb_meta where key='titles'", &[]).unwrap().get::<_, i64>(0),
+        3
+    );
 }
 
 #[test]
@@ -183,7 +243,13 @@ fn mixed_chunk_falls_back_before_any_effect_and_preserves_order() {
         entry(TITLE),
         Entry { category: Some("TV".into()), files: Some(1), ..entry(new) },
         Entry { category: Some("TV".into()), files: Some(4), ..entry(&TITLE.to_lowercase()) },
-        Entry { category: Some("MOVIE".into()), files: Some(7), nuked: 2, nuke_reason: Some("first.reason".into()), ..entry(new) },
+        Entry {
+            category: Some("MOVIE".into()),
+            files: Some(7),
+            nuked: 2,
+            nuke_reason: Some("first.reason".into()),
+            ..entry(new)
+        },
         Entry { nuked: 2, nuke_reason: Some("later.reason".into()), ..entry(new) },
         Entry { category: Some("MOVIE".into()), ..entry(TITLE) },
     ];
@@ -191,27 +257,46 @@ fn mixed_chunk_falls_back_before_any_effect_and_preserves_order() {
     let (counts, _) = import(&mut client, 9, &page, 10, Some((42, 7)));
     assert_eq!(counts, Counts { inserted: 1, updated: 3, skipped: 2, min_known_id: Some(known) });
     assert_eq!(title_fact(&mut *client, TITLE), (TITLE.into(), 1, Some("TV".into()), None, Some(4), None, 0, None, 5));
-    assert_eq!(title_fact(&mut *client, new), (new.into(), 9, Some("TV".into()), None, Some(1), None, 2, Some("later.reason".into()), 10));
+    assert_eq!(
+        title_fact(&mut *client, new),
+        (new.into(), 9, Some("TV".into()), None, Some(1), None, 2, Some("later.reason".into()), 10)
+    );
     // Sequential fallback issues 1+0+1+2+2+1 statements in entry order;
     // the known fill and the two nuke/reason writes affect one row each.
     assert_eq!(observed(&mut *client), (7, 3));
     // Reversing fill-only duplicates changes which value wins; no speculative probe write may win first.
-    for (name, first, second) in [("Order.Forward.Title-GRP", "TV", "MOVIE"), ("Order.Reversed.Title-GRP", "MOVIE", "TV")] {
-        let (counts, _) = import(&mut client, 1, &[Entry { category: Some(first.into()), ..entry(name) }, Entry { category: Some(second.into()), ..entry(name) }], 11, None);
+    for (name, first, second) in
+        [("Order.Forward.Title-GRP", "TV", "MOVIE"), ("Order.Reversed.Title-GRP", "MOVIE", "TV")]
+    {
+        let (counts, _) = import(
+            &mut client,
+            1,
+            &[
+                Entry { category: Some(first.into()), ..entry(name) },
+                Entry { category: Some(second.into()), ..entry(name) },
+            ],
+            11,
+            None,
+        );
         assert_eq!(counts, Counts { inserted: 1, skipped: 1, ..Default::default() });
         assert_eq!(title_fact(&mut *client, name).2.as_deref(), Some(first));
     }
     // Real, naturally equal name keys nominate distinct literal titles. At 16 rows the
     // last literal candidate must still be selected, rather than trusting the first key hit.
-    let variants = (0..16).map(|mask| {
-        let s = |bit| if mask & (1 << bit) == 0 { "." } else { "_" };
-        entry(&format!("Collision{}Alpha{}Beta{}Gamma{}Title-GRP", s(0), s(1), s(2), s(3)))
-    }).collect::<Vec<_>>();
+    let variants = (0..16)
+        .map(|mask| {
+            let s = |bit| if mask & (1 << bit) == 0 { "." } else { "_" };
+            entry(&format!("Collision{}Alpha{}Beta{}Gamma{}Title-GRP", s(0), s(1), s(2), s(3)))
+        })
+        .collect::<Vec<_>>();
     assert!(variants.iter().all(|e| name_key(&e.title) == name_key(&variants[0].title)));
     assert_eq!(import(&mut client, 1, &variants, 12, None).0.inserted, 16);
     let before = facts(&mut *client);
     let target = id(&mut *client, &variants[15].title);
-    assert_eq!(import(&mut client, 1, &[variants[15].clone()], 13, None).0, Counts { skipped: 1, min_known_id: Some(target), ..Default::default() });
+    assert_eq!(
+        import(&mut client, 1, &[variants[15].clone()], 13, None).0,
+        Counts { skipped: 1, min_known_id: Some(target), ..Default::default() }
+    );
     assert_eq!(facts(&mut *client), before);
     // Adding another separator spelling creates 17 genuine candidates; legacy admission
     // must still fail, never let a bulk proof treat overflow as a miss or certified no-op.
@@ -234,10 +319,16 @@ fn multichunk_noop_tail_preserves_changed_revision_and_page_cursor() {
     import(&mut client, 1, &[known_entry.clone()], 5, None);
     let known = id(&mut *client, TITLE);
     install_observer(&mut client);
-    for (reverse, name, cursor) in [(false, "Earlier.Chunk.New.Title-GRP", 42), (true, "Final.Chunk.New.Title-GRP", 43)] {
+    for (reverse, name, cursor) in [(false, "Earlier.Chunk.New.Title-GRP", 42), (true, "Final.Chunk.New.Title-GRP", 43)]
+    {
         let before_revision = revision(&mut *client);
         let mut page = vec![known_entry.clone(); 513];
-        if reverse { page[512] = entry(name); } else { page[0] = entry(name); page[512] = entry(name); }
+        if reverse {
+            page[512] = entry(name);
+        } else {
+            page[0] = entry(name);
+            page[512] = entry(name);
+        }
         let (counts, after_revision) = import(&mut client, 1, &page, 10, Some((cursor, 7)));
         assert_eq!(counts, Counts { inserted: 1, skipped: 512, min_known_id: Some(known), ..Default::default() });
         // The first changed chunk advances once; an unchanged final chunk must retain it.
@@ -247,9 +338,9 @@ fn multichunk_noop_tail_preserves_changed_revision_and_page_cursor() {
         assert_eq!(feed(&mut *client), (cursor, 7, cursor - 40, 0));
         assert_eq!(observed(&mut *client).1, 0);
         let row = client.query_one("select title_rows,(select count(*) from ext_predb_titles),key_rows,(select count(*) from ext_predb_title_keys),top_id,(select max(id) from ext_predb_titles) from ext_predb_key_meta", &[]).unwrap();
-        assert_eq!(row.get::<_,i64>(0), row.get::<_,i64>(1));
-        assert_eq!(row.get::<_,i64>(2), row.get::<_,i64>(3));
-        assert_eq!(row.get::<_,Option<i64>>(4), row.get::<_,Option<i64>>(5));
+        assert_eq!(row.get::<_, i64>(0), row.get::<_, i64>(1));
+        assert_eq!(row.get::<_, i64>(2), row.get::<_, i64>(3));
+        assert_eq!(row.get::<_, Option<i64>>(4), row.get::<_, Option<i64>>(5));
         let before = facts(&mut *client);
         let (noop, same_revision) = import(&mut client, 1, &page, 20, Some((999, 999)));
         assert_eq!(noop, Counts { skipped: 513, min_known_id: Some(known), ..Default::default() });
@@ -284,13 +375,20 @@ fn bulk_probe_budget_fallback_and_rollback_preserve_certification() {
     assert!(extents.get::<_, i64>(2) <= TEXT_BYTES);
     assert_eq!(extents.get::<_, i64>(3), 512);
     let incoming_titles = page.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
-    let known: i64 = client.query_one("select min(id) from ext_predb_titles where title=any($1::text[])", &[&incoming_titles]).unwrap().get(0);
+    let known: i64 = client
+        .query_one("select min(id) from ext_predb_titles where title=any($1::text[])", &[&incoming_titles])
+        .unwrap()
+        .get(0);
     install_observer(&mut client);
     let before = facts(&mut *client);
     let (counts, _) = import(&mut client, 1, &page, 10, Some((999, 999)));
     assert_eq!(counts, Counts { skipped: 512, min_known_id: Some(known), ..Default::default() });
     assert_eq!(facts(&mut *client), before);
-    assert_eq!(observed(&mut *client), (512, 0), "over-budget candidate payload must retain the original sequential path");
+    assert_eq!(
+        observed(&mut *client),
+        (512, 0),
+        "over-budget candidate payload must retain the original sequential path"
+    );
     reset_observer(&mut client);
     let before = facts(&mut *client);
     let before_revision = revision(&mut *client);

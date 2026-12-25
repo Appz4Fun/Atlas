@@ -130,16 +130,30 @@ impl Admission {
             }
             // Up to INGEST_TURNS ingestion turns, then a waiting ordinary one. Only
             // an actual ordinary admission advances the service/selection subturn.
-            let ordinary = if state.waiting[1].is_empty() { 2 }
-                else if state.waiting[2].is_empty() || !state.selection_next { 1 } else { 2 };
-            let chosen = if state.waiting[0].is_empty() { ordinary }
-                else if state.waiting[ordinary].is_empty() || state.next < INGEST_TURNS { 0 } else { ordinary };
-            if !state.active && chosen == class
-                && state.waiting[class].front().is_some_and(|id| Arc::ptr_eq(id, &turn.id)) {
+            let ordinary = if state.waiting[1].is_empty() {
+                2
+            } else if state.waiting[2].is_empty() || !state.selection_next {
+                1
+            } else {
+                2
+            };
+            let chosen = if state.waiting[0].is_empty() {
+                ordinary
+            } else if state.waiting[ordinary].is_empty() || state.next < INGEST_TURNS {
+                0
+            } else {
+                ordinary
+            };
+            if !state.active
+                && chosen == class
+                && state.waiting[class].front().is_some_and(|id| Arc::ptr_eq(id, &turn.id))
+            {
                 state.waiting[class].pop_front();
                 state.active = true;
                 state.next = if class == 0 { state.next.saturating_add(1) } else { 0 };
-                if class != 0 { state.selection_next = class == 1; }
+                if class != 0 {
+                    state.selection_next = class == 1;
+                }
                 turn.active = true;
                 drop(state);
                 return Ok(turn);
@@ -147,8 +161,11 @@ impl Admission {
             // Existing operator-stop sites write the shared atomic directly.
             // Timed wake observes them even when the active PG call is stuck;
             // fail/close also notify immediately. This is not a SQL timeout.
-            state = self.changed.wait_timeout(state, std::time::Duration::from_millis(25))
-                .map_err(|_| anyhow::anyhow!("native owner admission is poisoned"))?.0;
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(25))
+                .map_err(|_| anyhow::anyhow!("native owner admission is poisoned"))?
+                .0;
         }
     }
 }
@@ -168,20 +185,29 @@ impl Drop for OwnerTurn<'_> {
 /// Only public source-relative components may appear in an operational log.
 fn source_callsite(file: &str, line: u32) -> String {
     let normalized = file.replace('\\', "/");
-    let source = if normalized.starts_with("src/") { Some(&normalized[4..]) }
-        else { normalized.rsplit_once("/src/").map(|(_, source)| source) };
+    let source = if normalized.starts_with("src/") {
+        Some(&normalized[4..])
+    } else {
+        normalized.rsplit_once("/src/").map(|(_, source)| source)
+    };
     let mut parts = vec!["src"];
     if let Some(source) = source {
         for part in source.split('/') {
             match part {
-                "" | "." => {},
-                ".." if parts.len() > 1 => { parts.pop(); },
+                "" | "." => {}
+                ".." if parts.len() > 1 => {
+                    parts.pop();
+                }
                 ".." => return format!("unknown:{line}"),
-                _ if part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => parts.push(part),
+                _ if part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => {
+                    parts.push(part)
+                }
                 _ => return format!("unknown:{line}"),
             }
         }
-        if parts.len() > 1 { return format!("{}:{line}", parts.join("/")); }
+        if parts.len() > 1 {
+            return format!("{}:{line}", parts.join("/"));
+        }
     }
     format!("unknown:{line}")
 }
@@ -209,8 +235,13 @@ impl Owner {
         }
     }
 
-    fn with_cache_destination(client: postgres::Client, storage: super::StorageConfig,
-        identity: DestinationIdentity, version: i32, epoch: super::stage::OwnerEpoch) -> Self {
+    fn with_cache_destination(
+        client: postgres::Client,
+        storage: super::StorageConfig,
+        identity: DestinationIdentity,
+        version: i32,
+        epoch: super::stage::OwnerEpoch,
+    ) -> Self {
         let mut owner = Self::new(client);
         owner.cache_destination = Some(CacheDestination { storage, identity, version });
         owner.epoch = Some(epoch);
@@ -221,7 +252,9 @@ impl Owner {
         self.cache_destination.as_ref()
     }
 
-    pub(crate) fn epoch(&self)->Option<&super::stage::OwnerEpoch> {self.epoch.as_ref()}
+    pub(crate) fn epoch(&self) -> Option<&super::stage::OwnerEpoch> {
+        self.epoch.as_ref()
+    }
 
     #[track_caller]
     pub(crate) fn with<T>(&self, work: impl FnOnce(&mut postgres::Client) -> Result<T>) -> Result<T> {
@@ -251,7 +284,9 @@ impl Owner {
     #[track_caller]
     fn with_class<T>(&self, class: usize, work: impl FnOnce(&mut postgres::Client) -> Result<T>) -> Result<T> {
         let _turn = self.admission.enter(class, &self.stop, &self.accepting).map_err(|error| {
-            if !super::outage::is_attempt_ended(&error) { self.fail(Failure::Fatal); }
+            if !super::outage::is_attempt_ended(&error) {
+                self.fail(Failure::Fatal);
+            }
             error
         })?;
         // Declared after the turn: the original Client guard always drops
@@ -265,24 +300,32 @@ impl Owner {
         }
         *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
         let result = match held.as_mut() {
-            Some(client) if !client.is_closed() => self.epoch.as_ref().map_or(Ok(()),|epoch|self.verify_epoch(epoch,client))
-                .and_then(|()|{
+            Some(client) if !client.is_closed() => {
+                self.epoch.as_ref().map_or(Ok(()), |epoch| self.verify_epoch(epoch, client)).and_then(|()| {
                     if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
                         Err(AttemptEnded.into())
-                    } else {work(client)}
-                }),
+                    } else {
+                        work(client)
+                    }
+                })
+            }
             _ => Err(SessionUnavailable.into()),
         };
         *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if let Err(error) = &result {
             // A bounded read can observe the operator's stop between pages.
             // It did no new work; preserve any independently recorded failure.
-            let canceled=super::outage::is_attempt_ended(error) && self.stop.load(Ordering::Acquire);
+            let canceled = super::outage::is_attempt_ended(error) && self.stop.load(Ordering::Acquire);
             // One release past an admission limit fails that release's step, not the session.
             if super::outage::is_over_admission(error) || super::outage::is_step_timed_out(error) {
                 eprintln!("native owner callback failed one step; caller={}; cause={error:#}", caller_diagnostic());
             } else if !canceled || self.failure().is_some() {
-                eprintln!("native owner callback failed; caller={}; prior_failure={:?}; cause={}", caller_diagnostic(), self.failure(), super::linker_runtime::failure_diagnostic(error));
+                eprintln!(
+                    "native owner callback failed; caller={}; prior_failure={:?}; cause={}",
+                    caller_diagnostic(),
+                    self.failure(),
+                    super::linker_runtime::failure_diagnostic(error)
+                );
                 self.fail(classify(error));
             }
         }
@@ -319,12 +362,14 @@ impl Owner {
         fn start(client: &mut postgres::Client) -> Result<postgres::Transaction<'_>, postgres::Error> {
             client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()
         }
-        let on_owner = |work: Box<dyn FnOnce(&mut postgres::Transaction<'_>) -> Result<T> + '_>| self.with(|client| {
-            let mut tx = start(client)?;
-            let value = work(&mut tx)?;
-            tx.commit()?;
-            Ok(value)
-        });
+        let on_owner = |work: Box<dyn FnOnce(&mut postgres::Transaction<'_>) -> Result<T> + '_>| {
+            self.with(|client| {
+                let mut tx = start(client)?;
+                let value = work(&mut tx)?;
+                tx.commit()?;
+                Ok(value)
+            })
+        };
         let (Some(pool), Some(epoch)) = (self.readers.get(), self.epoch.as_ref()) else {
             return on_owner(Box::new(work));
         };
@@ -373,7 +418,11 @@ impl Owner {
             if super::outage::is_over_admission(error) || super::outage::is_step_timed_out(error) {
                 eprintln!("native reader failed one step; caller={caller}; cause={error:#}");
             } else if !canceled || self.failure().is_some() {
-                eprintln!("native reader failed; caller={caller}; prior_failure={:?}; cause={}", self.failure(), super::linker_runtime::failure_diagnostic(error));
+                eprintln!(
+                    "native reader failed; caller={caller}; prior_failure={:?}; cause={}",
+                    self.failure(),
+                    super::linker_runtime::failure_diagnostic(error)
+                );
                 self.fail(classify(error));
             }
         }
@@ -385,7 +434,9 @@ impl Owner {
     pub(crate) fn hold_readers_for_test(&self) -> Vec<super::Conn<'_>> {
         let pool = self.readers.get().expect("reader sessions");
         let mut held = Vec::new();
-        while let Ok(conn) = pool.get_before(std::time::Instant::now() + std::time::Duration::from_millis(200)) { held.push(conn); }
+        while let Ok(conn) = pool.get_before(std::time::Instant::now() + std::time::Duration::from_millis(200)) {
+            held.push(conn);
+        }
         held
     }
 
@@ -437,31 +488,50 @@ impl Owner {
 
     /// Closed intentional-stop accounting, after actual worker joins and before
     /// close. This is not a stop-tolerant callback API or replacement session.
-    pub(crate) fn finalize_native_stop(&self,joined:&crate::postprocess::native::JoinedWorkers,now:i64)->Result<Vec<super::stage_queue::StopDisposition>> {
+    pub(crate) fn finalize_native_stop(
+        &self,
+        joined: &crate::postprocess::native::JoinedWorkers,
+        now: i64,
+    ) -> Result<Vec<super::stage_queue::StopDisposition>> {
         use super::stage_queue::StopAuthorityError;
-        if !joined.for_owner(self) || !self.stop.load(Ordering::Acquire) || tokio::runtime::Handle::try_current().is_ok() {
-            return Err(StopAuthorityError.into())
+        if !joined.for_owner(self)
+            || !self.stop.load(Ordering::Acquire)
+            || tokio::runtime::Handle::try_current().is_ok()
+        {
+            return Err(StopAuthorityError.into());
         }
-        let recorded=||match self.failure() {
-            None=>Ok(()),Some(Failure::Unavailable)=>Err(anyhow::Error::new(SessionUnavailable)),
-            Some(Failure::Fatal)=>Err(anyhow::anyhow!("native stop finalization has a recorded fatal failure")),
+        let recorded = || match self.failure() {
+            None => Ok(()),
+            Some(Failure::Unavailable) => Err(anyhow::Error::new(SessionUnavailable)),
+            Some(Failure::Fatal) => Err(anyhow::anyhow!("native stop finalization has a recorded fatal failure")),
         };
         recorded()?;
-        let mut held=self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         recorded()?;
-        let client=held.as_mut().ok_or_else(||anyhow::Error::new(super::outage::AttemptEnded))?;
-        let epoch=self.epoch.as_ref().ok_or_else(||anyhow::Error::new(StopAuthorityError))?;
-        *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=Some(std::time::Instant::now());
-        let result=(|| {
+        let client = held.as_mut().ok_or_else(|| anyhow::Error::new(super::outage::AttemptEnded))?;
+        let epoch = self.epoch.as_ref().ok_or_else(|| anyhow::Error::new(StopAuthorityError))?;
+        *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+        let result = (|| {
             epoch.verify(client)?;
-            let mut tx=client.transaction()?;super::history_gate::native(&mut tx)?;epoch.verify(&mut tx)?;
-            let mut report=Vec::new();
-            for claim in joined.pending() {report.push(super::stage_queue::finalize_stop_in(&mut tx,epoch,claim,now)?);}
-            epoch.verify(&mut tx)?;recorded()?;tx.commit()?;Ok(report)
+            let mut tx = client.transaction()?;
+            super::history_gate::native(&mut tx)?;
+            epoch.verify(&mut tx)?;
+            let mut report = Vec::new();
+            for claim in joined.pending() {
+                report.push(super::stage_queue::finalize_stop_in(&mut tx, epoch, claim, now)?);
+            }
+            epoch.verify(&mut tx)?;
+            recorded()?;
+            tx.commit()?;
+            Ok(report)
         })();
-        *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=None;
-        if let Err(error)=&result {
-            eprintln!("native owner stop finalization failed; prior_failure={:?}; cause={}", self.failure(), super::linker_runtime::failure_diagnostic(error));
+        *self.busy_since.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if let Err(error) = &result {
+            eprintln!(
+                "native owner stop finalization failed; prior_failure={:?}; cause={}",
+                self.failure(),
+                super::linker_runtime::failure_diagnostic(error)
+            );
             self.fail(classify(error));
         }
         result
@@ -489,7 +559,10 @@ pub(crate) fn destination_identity(client: &mut postgres::Client, schema: &str) 
     destination_identity_in(client, schema)
 }
 
-pub(crate) fn destination_identity_in(client: &mut impl postgres::GenericClient, schema: &str) -> Result<DestinationIdentity> {
+pub(crate) fn destination_identity_in(
+    client: &mut impl postgres::GenericClient,
+    schema: &str,
+) -> Result<DestinationIdentity> {
     let row = client.query_one(
         "select current_database(),current_user,session_user,d.oid,r.oid,s.oid,n.oid,n.nspowner,c.oid
          from pg_database d join pg_roles r on r.rolname=current_user
@@ -551,11 +624,12 @@ impl Runtime {
             .get(0);
         ensure!(locked, "another native indexer owns this PostgreSQL schema");
         owner.batch_execute(&format!("set search_path to \"{}\"", storage.schema))?;
-        let epoch=super::stage::open_epoch(&mut owner,&storage,&headers,version)?;
+        let epoch = super::stage::open_epoch(&mut owner, &storage, &headers, version)?;
         // Before any save: the local article store, when config.toml turns it on.
         // The sole-indexer lock above means every save of an earlier process has ended.
         let stop = AtomicBool::new(false);
-        crate::article_local::ensure_writer(&mut owner, &storage.schema, &stop).context("opening the local article store")?;
+        crate::article_local::ensure_writer(&mut owner, &storage.schema, &stop)
+            .context("opening the local article store")?;
         {
             let mut tx = owner.transaction()?;
             super::history_gate::native(&mut tx).context("historical readiness before native cursor initialization")?;
@@ -576,9 +650,11 @@ impl Runtime {
             })
             .context("initializing native indexer cursors")?;
         }
-        let owner = Arc::new(Owner::with_cache_destination(owner, storage.clone(), identity.clone(), version,epoch));
+        let owner = Arc::new(Owner::with_cache_destination(owner, storage.clone(), identity.clone(), version, epoch));
         let mut db = crate::indexer::owned_postgres_db(db, owner.clone(), PgWriteLimits::default())?;
-        if let Some(n) = config.native_helper_writers.filter(|&n| n > 0).map(|n| n.min(super::ingest::HELPER_WRITERS_MOST)) {
+        if let Some(n) =
+            config.native_helper_writers.filter(|&n| n > 0).map(|n| n.min(super::ingest::HELPER_WRITERS_MOST))
+        {
             // saves beside the owner session, fenced on its epoch by the write guard (migration 0016)
             let epoch = *owner.epoch().context("native owner epoch is unavailable")?.id();
             let pool = Arc::new(super::Pool::new(&super::StorageConfig { max_connections: n, ..storage.clone() })?);
@@ -587,15 +663,20 @@ impl Runtime {
         }
         let readers = config.native_reader_sessions.unwrap_or(READER_SESSIONS);
         if readers > 0 {
-            owner.set_readers(Arc::new(super::Pool::new(&super::StorageConfig { max_connections: readers, ..storage.clone() })?));
+            owner.set_readers(Arc::new(super::Pool::new(&super::StorageConfig {
+                max_connections: readers,
+                ..storage.clone()
+            })?));
             println!("native reads: {readers} read-only sessions beside the owner");
         }
         Ok(Self { db, profile: Profile { storage, headers }, owner, identity })
     }
 
-    pub(crate) fn configured_headers(&self)->HeaderStoreConfig {self.profile.headers.clone()}
+    pub(crate) fn configured_headers(&self) -> HeaderStoreConfig {
+        self.profile.headers.clone()
+    }
 
-    pub(crate) fn header_config(&self)->Result<HeaderStoreConfig> {
+    pub(crate) fn header_config(&self) -> Result<HeaderStoreConfig> {
         self.owner.epoch().context("native owner epoch is unavailable")?.catalog().header_config(&self.profile.headers)
     }
 }
@@ -633,10 +714,17 @@ mod tests {
 
     #[test]
     fn native_failure_callsite_strips_private_prefixes_and_rejects_escape() {
-        assert_eq!(source_callsite("/Users/private-sentinel/project/src/pg/stage_reads.rs", 53), "src/pg/stage_reads.rs:53");
-        assert_eq!(source_callsite(r"C:\private-sentinel\project\src\pg\stage_queue.rs", 108), "src/pg/stage_queue.rs:108");
+        assert_eq!(
+            source_callsite("/Users/private-sentinel/project/src/pg/stage_reads.rs", 53),
+            "src/pg/stage_reads.rs:53"
+        );
+        assert_eq!(
+            source_callsite(r"C:\private-sentinel\project\src\pg\stage_queue.rs", 108),
+            "src/pg/stage_queue.rs:108"
+        );
         assert_eq!(source_callsite("src/pg/../spotnet/native_step_reads.rs", 7), "src/spotnet/native_step_reads.rs:7");
-        for path in ["/private-sentinel/no-source.rs", "src/../../private-sentinel", "src/private-sentinel:password.rs"] {
+        for path in ["/private-sentinel/no-source.rs", "src/../../private-sentinel", "src/private-sentinel:password.rs"]
+        {
             assert_eq!(source_callsite(path, 1), "unknown:1");
         }
         let expected_line = line!() + 1;
@@ -645,17 +733,18 @@ mod tests {
 
     #[test]
     fn cooperative_attempt_end_during_operator_stop_does_not_invent_storage_failure() {
-        let Some(schema)=super::super::testing::Schema::new() else {return};
-        let owner=Owner::new(postgres::Client::connect(&schema.url,postgres::NoTls).unwrap());
-        let result:Result<()>=owner.with(|_|{
-            owner.stop.store(true,Ordering::Release);
+        let Some(schema) = super::super::testing::Schema::new() else { return };
+        let owner = Owner::new(postgres::Client::connect(&schema.url, postgres::NoTls).unwrap());
+        let result: Result<()> = owner.with(|_| {
+            owner.stop.store(true, Ordering::Release);
             Err(AttemptEnded.into())
         });
         assert!(super::super::outage::is_attempt_ended(&result.unwrap_err()));
-        assert_eq!(owner.failure(),None);
+        assert_eq!(owner.failure(), None);
         owner.fail(Failure::Fatal);
-        let result:Result<()>=owner.with(|_|panic!("canceled owner callback executed"));
-        assert!(result.is_err());assert_eq!(owner.failure(),Some(Failure::Fatal));
+        let result: Result<()> = owner.with(|_| panic!("canceled owner callback executed"));
+        assert!(result.is_err());
+        assert_eq!(owner.failure(), Some(Failure::Fatal));
         owner.close();
     }
 
@@ -723,11 +812,11 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path="owner_admission_tests.rs"]
+#[path = "owner_admission_tests.rs"]
 mod owner_admission_tests;
 
 #[cfg(test)]
-#[path="owner_epoch_protocol_tests.rs"]
+#[path = "owner_epoch_protocol_tests.rs"]
 mod owner_epoch_protocol_tests;
 
 /// The error PostgreSQL gives a statement sent in a transaction an earlier error aborted (25P02).

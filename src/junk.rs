@@ -118,10 +118,8 @@ mod tests {
     }
 
     fn counts(client: &mut postgres::Client) -> (i64, i64, i64) {
-        let row = client
-            .query_one(
-                "select (select count(*) from releases), (select count(*) from files)", &[])
-            .unwrap();
+        let row =
+            client.query_one("select (select count(*) from releases), (select count(*) from files)", &[]).unwrap();
         (row.get(0), row.get(1), crate::pg::testing::articles(client))
     }
 

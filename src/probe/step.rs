@@ -164,13 +164,17 @@ fn stale_saved(info: &str) -> bool {
     // These are missing producer fields, not a config-version guess. Only a
     // currently visited target with this saved payload asks for missing facts;
     // the preserved cache row is not deleted or relabelled as a genuine miss.
-    let media=&p["media"];
-    let matroska=media["container"].as_str().is_some_and(|c|matches!(c,"matroska"|"webm"));
-    let old_media_coverage=matroska && (
-        media.get("header_complete").is_none()
-        || (media["attachments"].as_array().is_some_and(|files|!files.is_empty()) && media.get("attachments_complete").is_none())
-        || media["subtitles"].as_array().is_some_and(|tracks|tracks.iter().any(|track|track.get("header_key").is_none()))
-        || (media["chapters"].as_array().is_some_and(|chapters|!chapters.is_empty()) && media.get("chapters_complete").is_none()));
+    let media = &p["media"];
+    let matroska = media["container"].as_str().is_some_and(|c| matches!(c, "matroska" | "webm"));
+    let old_media_coverage = matroska
+        && (media.get("header_complete").is_none()
+            || (media["attachments"].as_array().is_some_and(|files| !files.is_empty())
+                && media.get("attachments_complete").is_none())
+            || media["subtitles"]
+                .as_array()
+                .is_some_and(|tracks| tracks.iter().any(|track| track.get("header_key").is_none()))
+            || (media["chapters"].as_array().is_some_and(|chapters| !chapters.is_empty())
+                && media.get("chapters_complete").is_none()));
     // and before `stream_key` was kept, the rows `DV_WITHOUT_AUDIO_KEY` picks
     let dv_before_audio_key = !p["media"]["video"][0]["dv_profile"].is_null()
         && p["media"]["audio"][0]["codec"].as_str().is_some_and(|c| KEYED_AUDIO.contains(&c))
@@ -203,9 +207,9 @@ pub(crate) struct CheckedSavedProbe {
     digest: [u8; 32],
 }
 impl CheckedSavedProbe {
-    pub(crate) fn matches(&self,json:&str)->bool {
+    pub(crate) fn matches(&self, json: &str) -> bool {
         use sha2::Digest;
-        self.length==json.len()&&self.digest==<[u8;32]>::from(sha2::Sha256::digest(json.as_bytes()))
+        self.length == json.len() && self.digest == <[u8; 32]>::from(sha2::Sha256::digest(json.as_bytes()))
     }
     fn into_probe(self) -> ProbeInfo {
         self.probe
@@ -452,7 +456,9 @@ impl Step for ProbeStep {
         let mut passwords = release_info::PasswordCandidateBudget::default();
         let mut info = ProbeInfo::default();
         let mut writes = Vec::new();
-        let mut found_nfo_password = if known_pw.is_some() { known_pw } else {
+        let mut found_nfo_password = if known_pw.is_some() {
+            known_pw
+        } else {
             let rel = ctx.release();
             let texts = std::iter::once(rel.name.as_str())
                 .chain(rel.display_name.as_deref())
@@ -506,7 +512,12 @@ impl Step for ProbeStep {
                 info.sfv = parse_sfv(&text);
             } else {
                 if found_nfo_password.is_none()
-                    && let Some(password) = release_info::find_verified_password_with_budget([text.as_str()], &[], check.as_ref(), &mut passwords)?
+                    && let Some(password) = release_info::find_verified_password_with_budget(
+                        [text.as_str()],
+                        &[],
+                        check.as_ref(),
+                        &mut passwords,
+                    )?
                 {
                     crate::raw_store::put_nfo_password_checked(&rel_name, &rel_group, &content_id, &password)
                         .map_err(StepError::from_cache)?;
@@ -544,8 +555,12 @@ impl Step for ProbeStep {
                 let body = yenc_decode(&article.lines).unwrap_or_else(|| article.lines.join(&b'\n'));
                 if archive::identify(&body) == archive::Format::Nzb
                     && let Some(meta_pw) = archive::nzb::meta_password(&body)
-                    && let Some(password) =
-                        release_info::find_verified_password_with_budget(std::iter::empty(), &[meta_pw], check.as_ref(), &mut passwords)?
+                    && let Some(password) = release_info::find_verified_password_with_budget(
+                        std::iter::empty(),
+                        &[meta_pw],
+                        check.as_ref(),
+                        &mut passwords,
+                    )?
                 {
                     crate::raw_store::put_nfo_password_checked(&rel_name, &rel_group, &content_id, &password)
                         .map_err(StepError::from_cache)?;
@@ -597,8 +612,12 @@ impl Step for ProbeStep {
                         if found_nfo_password.is_none()
                             && check.is_some()
                             && let Some(ref nfo_s) = info.nfo
-                            && let Some(password) =
-                                release_info::find_verified_password_with_budget([nfo_s.as_str()], &[], check.as_ref(), &mut passwords)?
+                            && let Some(password) = release_info::find_verified_password_with_budget(
+                                [nfo_s.as_str()],
+                                &[],
+                                check.as_ref(),
+                                &mut passwords,
+                            )?
                         {
                             crate::raw_store::put_nfo_password_checked(&rel_name, &rel_group, &content_id, &password)
                                 .map_err(StepError::from_cache)?;
@@ -825,7 +844,7 @@ pub(crate) fn title_writes(release_id: i64, media: Option<&media::MediaInfo>) ->
     }
     if let Some((movie, tmdb)) = ids.tmdb {
         let kind = if movie { crate::media::title::Kind::Movie } else { crate::media::title::Kind::Tv };
-        out.push(StepWrite::for_mutation(release_id, StepMutation::PinTagTmdb { tmdb_id: tmdb,kind }));
+        out.push(StepWrite::for_mutation(release_id, StepMutation::PinTagTmdb { tmdb_id: tmdb, kind }));
     }
     if let Some(tvdb) = ids.tvdb {
         out.push(StepWrite::for_mutation(release_id, StepMutation::PinTagTvdb { tvdb_id: tvdb }));
@@ -1365,22 +1384,28 @@ mod tests {
 
     #[test]
     fn old_missing_probe_coverage_is_not_current_known_absence_or_a_partial_current_read() {
-        let old=r#"{"media":{"container":"matroska","subtitles":[{"codec":"S_TEXT/ASS"}]}}"#;
-        assert!(stale_saved(old),"the current target needs missing producer facts, not a global stamp sweep");
-        let mut current=media::MediaInfo {container:"matroska".into(),..Default::default()};
-        current.subtitles.push(media::SubtitleTrack {codec:"S_TEXT/ASS".into(),..Default::default()});
-        let partial=serde_json::to_string(&ProbeInfo {media:Some(current.clone()),..Default::default()}).unwrap();
-        assert!(!stale_saved(&partial),"explicit partial read retains known facts without inventing whole-header proof");
-        current.header_complete=true;
-        let negative=serde_json::to_string(&ProbeInfo {media:Some(current),..Default::default()}).unwrap();
-        assert!(!stale_saved(&negative),"a completed header with no supported subtitle key is a genuine known absence");
-        let mut old:serde_json::Value=serde_json::from_str(&negative).unwrap();
+        let old = r#"{"media":{"container":"matroska","subtitles":[{"codec":"S_TEXT/ASS"}]}}"#;
+        assert!(stale_saved(old), "the current target needs missing producer facts, not a global stamp sweep");
+        let mut current = media::MediaInfo { container: "matroska".into(), ..Default::default() };
+        current.subtitles.push(media::SubtitleTrack { codec: "S_TEXT/ASS".into(), ..Default::default() });
+        let partial = serde_json::to_string(&ProbeInfo { media: Some(current.clone()), ..Default::default() }).unwrap();
+        assert!(
+            !stale_saved(&partial),
+            "explicit partial read retains known facts without inventing whole-header proof"
+        );
+        current.header_complete = true;
+        let negative = serde_json::to_string(&ProbeInfo { media: Some(current), ..Default::default() }).unwrap();
+        assert!(
+            !stale_saved(&negative),
+            "a completed header with no supported subtitle key is a genuine known absence"
+        );
+        let mut old: serde_json::Value = serde_json::from_str(&negative).unwrap();
         old["media"]["subtitles"][0].as_object_mut().unwrap().remove("header_key");
         assert!(stale_saved(&old.to_string()));
-        let mut old:serde_json::Value=serde_json::from_str(&negative).unwrap();
-        old["media"]["chapters"]=serde_json::json!([{"start_secs":0},{"start_secs":92},{"start_secs":1301}]);
+        let mut old: serde_json::Value = serde_json::from_str(&negative).unwrap();
+        old["media"]["chapters"] = serde_json::json!([{"start_secs":0},{"start_secs":92},{"start_secs":1301}]);
         old["media"].as_object_mut().unwrap().remove("chapters_complete");
-        assert!(stale_saved(&old.to_string()),"old chapter list is not complete-element evidence");
+        assert!(stale_saved(&old.to_string()), "old chapter list is not complete-element evidence");
     }
 
     #[test]
@@ -1424,9 +1449,19 @@ mod tests {
             assert!(!later_volume(first), "{first}");
         }
         assert!(stale_saved(r#"{"file":"x.7z.002","media":null}"#), "a later volume with no media");
-        let current=ProbeInfo {file:Some("x.7z.002".into()),media:Some(media::MediaInfo {container:"matroska".into(),..Default::default()}),..Default::default()};
-        assert!(!stale_saved(&serde_json::to_string(&current).unwrap()),"already read current media is not stale merely because it is a later volume");
-        assert!(stale_saved(r#"{"file":"x.7z.002","media":{"container":"matroska"}}"#),"older missing coverage is a separate reason to refresh this target");
+        let current = ProbeInfo {
+            file: Some("x.7z.002".into()),
+            media: Some(media::MediaInfo { container: "matroska".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        assert!(
+            !stale_saved(&serde_json::to_string(&current).unwrap()),
+            "already read current media is not stale merely because it is a later volume"
+        );
+        assert!(
+            stale_saved(r#"{"file":"x.7z.002","media":{"container":"matroska"}}"#),
+            "older missing coverage is a separate reason to refresh this target"
+        );
     }
 
     #[test]

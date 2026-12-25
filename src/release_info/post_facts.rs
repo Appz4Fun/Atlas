@@ -1,9 +1,9 @@
 //! Pure posting/file decisions shared by legacy reads and bounded native PG
 //! snapshots. No backend, database handle, error dialect or write authority.
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap,BTreeSet,HashMap,HashSet};
+use super::{LINKED_ROWS, SplitPost, post_stem};
 use crate::store;
-use super::{SplitPost,post_stem,LINKED_ROWS};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// How far apart a split post's groups can have got their articles, in days. Each row keeps its newest article's date,
 /// and real ones are minutes apart.
@@ -23,7 +23,12 @@ pub(crate) struct Named {
 }
 
 /// Existing pure exact-name/poster/XPOST decision, shared by bounded native PG reads.
-pub(crate) fn exact_named<E>(anchor:i64,same:&[Named],named:&[Named],load:&mut impl FnMut(&[i64])->std::result::Result<UnionFiles,E>)->std::result::Result<Option<SplitPost>,E> {
+pub(crate) fn exact_named<E>(
+    anchor: i64,
+    same: &[Named],
+    named: &[Named],
+    load: &mut impl FnMut(&[i64]) -> std::result::Result<UnionFiles, E>,
+) -> std::result::Result<Option<SplitPost>, E> {
     let same: Vec<&Named> = same.iter().collect();
     let (across, shared, claimed) = across_posters(load, anchor, named)?;
     // a row in a post sharing parts gets that post: its poster's own rows could otherwise make one beside it
@@ -46,7 +51,10 @@ pub(crate) fn exact_named<E>(anchor:i64,same:&[Named],named:&[Named],load:&mut i
     }
 }
 
-fn same_poster_post<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionFiles,E>, rows: &[&Named]) -> std::result::Result<Option<SplitPost>,E> {
+fn same_poster_post<E>(
+    load: &mut impl FnMut(&[i64]) -> std::result::Result<UnionFiles, E>,
+    rows: &[&Named],
+) -> std::result::Result<Option<SplitPost>, E> {
     let dates: Vec<Option<f64>> = rows.iter().map(|n| n.date).collect();
     if !(2..=SPLIT_POST_GROUPS).contains(&rows.len()) || !close_together(&dates) {
         return Ok(None);
@@ -57,7 +65,7 @@ fn same_poster_post<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionF
     ids.sort_unstable();
     groups.sort_unstable();
     groups.dedup();
-    let files = load( &ids)?;
+    let files = load(&ids)?;
     // rows sharing parts join only as `across_posters` grows a post, row by row, each adding what the rest lack
     if !files.one_upload() || files.overlap {
         return Ok(None);
@@ -85,7 +93,11 @@ type AcrossPosters = (Option<(SplitPost, Vec<i64>)>, bool, HashSet<i64>);
 /// soo rows join only where they fill each other's gaps, file by file, under the same subject, and a row that is a
 /// crosspost of another (the same parts of the same files) is left out of the post, its group kept. Rows are taken
 /// lowest id first whichever row asks, soo every row of the post gets the same answer.
-fn across_posters<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionFiles,E>, anchor: i64, named: &[Named]) -> std::result::Result<AcrossPosters,E> {
+fn across_posters<E>(
+    load: &mut impl FnMut(&[i64]) -> std::result::Result<UnionFiles, E>,
+    anchor: i64,
+    named: &[Named],
+) -> std::result::Result<AcrossPosters, E> {
     // every row of the name, whichever asks: a dated one, lowest ids first
     let mut rows: Vec<&Named> = named.iter().filter(|n| n.date.is_some()).collect();
     if rows.len() < 2 || !rows.iter().any(|n| n.id == anchor) {
@@ -100,7 +112,7 @@ fn across_posters<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionFil
             return Ok((None, false, HashSet::new()));
         }
         let ids: Vec<i64> = rows.iter().map(|n| n.id).collect();
-        if !load( &ids)?.overlap {
+        if !load(&ids)?.overlap {
             return Ok((None, false, HashSet::new()));
         }
     }
@@ -117,7 +129,7 @@ fn across_posters<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionFil
     let mut kept: Vec<(&Named, UnionFiles)> = Vec::new();
     let mut copies: Vec<(&Named, i64)> = Vec::new();
     for n in rows {
-        let files = load( &[n.id])?;
+        let files = load(&[n.id])?;
         if files.files.is_empty() {
             continue;
         }
@@ -221,14 +233,14 @@ fn across_posters<E>(load: &mut impl FnMut(&[i64])->std::result::Result<UnionFil
 /// The rows not `taken` that join `kept[seed]`, looked at again whenever one joins (a row can share a file only with
 /// one that comes later): each fills the others' gaps, and they stay within `SPLIT_POST_DAYS` of each other.
 fn grow_post<E>(
-    load: &mut impl FnMut(&[i64])->std::result::Result<UnionFiles,E>,
+    load: &mut impl FnMut(&[i64]) -> std::result::Result<UnionFiles, E>,
     kept: &[(&Named, UnionFiles)],
     seed: usize,
     taken: &HashSet<i64>,
     shared_parts: bool,
-) -> std::result::Result<(Vec<i64>, UnionFiles),E> {
+) -> std::result::Result<(Vec<i64>, UnionFiles), E> {
     let mut chosen = vec![kept[seed].0.id];
-    let mut union = load( &chosen)?;
+    let mut union = load(&chosen)?;
     let mut span = kept[seed].0.date.map_or((0.0, 0.0), |d| (d, d));
     // a row whole on its own is an upload of its own: no row sharing parts with the post joins one that has it
     let mut whole = kept[seed].1.complete();
@@ -250,7 +262,7 @@ fn grow_post<E>(
                 continue;
             }
             chosen.push(n.id);
-            let grown = load( &chosen)?;
+            let grown = load(&chosen)?;
             // a row that would make the rest no one upload (a counter-less post of other files) stays out
             if !grown.one_upload() {
                 chosen.pop();
@@ -311,7 +323,11 @@ pub(crate) struct StemCandidate {
     pub(crate) date: Option<f64>,
 }
 
-pub(crate) fn try_stem_subset<E>(load:&mut impl FnMut(&[i64])->std::result::Result<UnionFiles,E>, stem: &str, subset: &[StemCandidate]) -> std::result::Result<Option<SplitPost>,E> {
+pub(crate) fn try_stem_subset<E>(
+    load: &mut impl FnMut(&[i64]) -> std::result::Result<UnionFiles, E>,
+    stem: &str,
+    subset: &[StemCandidate],
+) -> std::result::Result<Option<SplitPost>, E> {
     if !(2..=LINKED_ROWS).contains(&subset.len()) {
         return Ok(None);
     }
@@ -395,33 +411,53 @@ pub(crate) struct UnionFiles {
 }
 
 impl UnionFiles {
-    pub(crate) fn add_file(&mut self, filenames:&mut BTreeSet<String>, filename:String, expected:Option<i64>, seen:Vec<u8>, total:Option<i64>, subject:Option<String>) {
-            self.file_totals.insert(total);
-            self.parts_held += store::seen_count(&seen);
-            self.zero_indexed |= subject.as_deref().is_some_and(crate::parser::has_zero_file_index);
-            filenames.insert(filename.clone());
-            let subject = subject.as_deref().map(|subject| subject_of_file(subject, expected));
-            match self.files.entry(filename) {
-                Entry::Vacant(file) => {
-                    file.insert(UnionFile { expected, seen, subject });
-                }
-                Entry::Occupied(mut file) => {
-                    let file = file.get_mut();
-                    let disagree =
-                        expected.is_none() || file.expected != expected || subject.is_none() || file.subject != subject;
-                    self.conflict |= disagree;
-                    // the same part of one file in two rows is the same article only where the subject names the
-                    // file by its size as well: without it, two files of a name can't be told apart
-                    let sized = !disagree && subject.as_deref().is_some_and(subject_has_size);
-                    if store::merge_parts(&mut file.seen, &seen) {
-                        self.overlap |= sized;
-                        self.conflict |= !sized;
-                    }
+    pub(crate) fn add_file(
+        &mut self,
+        filenames: &mut BTreeSet<String>,
+        filename: String,
+        expected: Option<i64>,
+        seen: Vec<u8>,
+        total: Option<i64>,
+        subject: Option<String>,
+    ) {
+        self.file_totals.insert(total);
+        self.parts_held += store::seen_count(&seen);
+        self.zero_indexed |= subject.as_deref().is_some_and(crate::parser::has_zero_file_index);
+        filenames.insert(filename.clone());
+        let subject = subject.as_deref().map(|subject| subject_of_file(subject, expected));
+        match self.files.entry(filename) {
+            Entry::Vacant(file) => {
+                file.insert(UnionFile { expected, seen, subject });
+            }
+            Entry::Occupied(mut file) => {
+                let file = file.get_mut();
+                let disagree =
+                    expected.is_none() || file.expected != expected || subject.is_none() || file.subject != subject;
+                self.conflict |= disagree;
+                // the same part of one file in two rows is the same article only where the subject names the
+                // file by its size as well: without it, two files of a name can't be told apart
+                let sized = !disagree && subject.as_deref().is_some_and(subject_has_size);
+                if store::merge_parts(&mut file.seen, &seen) {
+                    self.overlap |= sized;
+                    self.conflict |= !sized;
                 }
             }
+        }
     }
-    pub(crate) fn end_row(&mut self,name:Option<String>,filenames:BTreeSet<String>) {self.names.extend(name);self.rows.push(filenames);}
-    pub(crate) fn permille(&self)->i64 {let (mut have,mut want)=(0i64,0i64);for f in self.files.values(){if let Some(n)=f.expected.filter(|n|*n>0){have+=store::seen_count(&f.seen).min(n);want+=n;}}if want==0{0}else{have*1000/want}}
+    pub(crate) fn end_row(&mut self, name: Option<String>, filenames: BTreeSet<String>) {
+        self.names.extend(name);
+        self.rows.push(filenames);
+    }
+    pub(crate) fn permille(&self) -> i64 {
+        let (mut have, mut want) = (0i64, 0i64);
+        for f in self.files.values() {
+            if let Some(n) = f.expected.filter(|n| *n > 0) {
+                have += store::seen_count(&f.seen).min(n);
+                want += n;
+            }
+        }
+        if want == 0 { 0 } else { have * 1000 / want }
+    }
 
     /// Whether the releases can be parts of one upload. They say the same of every file they share, each shares one
     /// with the rest, and no part is in two of them unless its subject names the file by its size (`overlap`: the poster
@@ -512,9 +548,7 @@ impl UnionFiles {
 
     /// Whether `other` has a part of a file this has too.
     fn shares_parts(&self, other: &UnionFiles) -> bool {
-        self.files
-            .iter()
-            .any(|(name, f)| other.files.get(name).is_some_and(|o| store::parts_overlap(&f.seen, &o.seen)))
+        self.files.iter().any(|(name, f)| other.files.get(name).is_some_and(|o| store::parts_overlap(&f.seen, &o.seen)))
     }
 
     /// The parts there are, each once however many rows hold it.
@@ -586,26 +620,59 @@ fn subject_of_file(subject: &str, expected: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn resolve(parts:&[Vec<i64>],sized:bool,anchor:i64)->Option<SplitPost> {
-        let rows=parts.iter().enumerate().map(|(i,parts)|Named {id:i as i64+1,group:format!("owned.group.{i}"),bytes:parts.len() as i64*250,date:Some(1.0),poster:Some(format!("actual-poster-{i}"))}).collect::<Vec<_>>();
-        let same=rows.iter().filter(|row|row.id==anchor).cloned().collect::<Vec<_>>();
-        exact_named(anchor,&same,&rows,&mut |ids|->Result<UnionFiles,std::convert::Infallible> {
-            let subject=if sized{"data.bin yEnc (/4) 1000"}else{"data.bin yEnc (/4)"};
-            let mut union=UnionFiles::default();for id in ids {let mut seen=Vec::new();for part in &parts[*id as usize-1]{store::insert_part(&mut seen,*part);}
-                let mut names=BTreeSet::new();union.add_file(&mut names,"data.bin".into(),Some(4),seen,Some(1),Some(subject.into()));union.end_row(Some("Owned.Post".into()),names);
-            }Ok(union)
-        }).unwrap()
+    fn resolve(parts: &[Vec<i64>], sized: bool, anchor: i64) -> Option<SplitPost> {
+        let rows = parts
+            .iter()
+            .enumerate()
+            .map(|(i, parts)| Named {
+                id: i as i64 + 1,
+                group: format!("owned.group.{i}"),
+                bytes: parts.len() as i64 * 250,
+                date: Some(1.0),
+                poster: Some(format!("actual-poster-{i}")),
+            })
+            .collect::<Vec<_>>();
+        let same = rows.iter().filter(|row| row.id == anchor).cloned().collect::<Vec<_>>();
+        exact_named(anchor, &same, &rows, &mut |ids| -> Result<UnionFiles, std::convert::Infallible> {
+            let subject = if sized { "data.bin yEnc (/4) 1000" } else { "data.bin yEnc (/4)" };
+            let mut union = UnionFiles::default();
+            for id in ids {
+                let mut seen = Vec::new();
+                for part in &parts[*id as usize - 1] {
+                    store::insert_part(&mut seen, *part);
+                }
+                let mut names = BTreeSet::new();
+                union.add_file(&mut names, "data.bin".into(), Some(4), seen, Some(1), Some(subject.into()));
+                union.end_row(Some("Owned.Post".into()), names);
+            }
+            Ok(union)
+        })
+        .unwrap()
     }
     #[test]
     fn complementary_slices_and_crossposts_agree_while_full_twins_stay_separate() {
-        let slices=[vec![1,2],vec![3,4],vec![1,2]];
-        for anchor in 1..=3 {let post=resolve(&slices,true,anchor).expect("real complementary group slices form one post");assert_eq!(post.ids,[1,2]);assert_eq!(post.groups.len(),3);assert!(post.complete);assert_eq!(post.size,1000);}
-        for anchor in 1..=2 {assert!(resolve(&[vec![1,2,3,4],vec![1,2,3,4]],true,anchor).is_none(),"two complete reposts never become a complementary upload");}
+        let slices = [vec![1, 2], vec![3, 4], vec![1, 2]];
+        for anchor in 1..=3 {
+            let post = resolve(&slices, true, anchor).expect("real complementary group slices form one post");
+            assert_eq!(post.ids, [1, 2]);
+            assert_eq!(post.groups.len(), 3);
+            assert!(post.complete);
+            assert_eq!(post.size, 1000);
+        }
+        for anchor in 1..=2 {
+            assert!(
+                resolve(&[vec![1, 2, 3, 4], vec![1, 2, 3, 4]], true, anchor).is_none(),
+                "two complete reposts never become a complementary upload"
+            );
+        }
     }
     #[test]
     fn overlapping_slices_require_real_size_subject_and_additions() {
-        let slices=[vec![1,2,3],vec![2,3,4]];
-        assert!(resolve(&slices,false,1).is_none(),"a same filename/part count alone cannot establish one upload");
-        let post=resolve(&slices,true,1).unwrap();assert_eq!(post.ids,[1,2]);assert!(post.complete);assert_eq!(post.size,1000,"overlapping bytes count once from the real subject size");
+        let slices = [vec![1, 2, 3], vec![2, 3, 4]];
+        assert!(resolve(&slices, false, 1).is_none(), "a same filename/part count alone cannot establish one upload");
+        let post = resolve(&slices, true, 1).unwrap();
+        assert_eq!(post.ids, [1, 2]);
+        assert!(post.complete);
+        assert_eq!(post.size, 1000, "overlapping bytes count once from the real subject size");
     }
 }

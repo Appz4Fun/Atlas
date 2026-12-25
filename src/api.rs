@@ -815,9 +815,7 @@ mod tests {
         assert!(r.body.contains("Invalid API Key"));
 
         assert_eq!(selected_handle("/nope", "t=caps", "http://x", "key").status, 404);
-        assert!(
-            caps_body("http://192.0.2.172:9091", &Default::default()).contains(r#"url="http://192.0.2.172:9091""#)
-        );
+        assert!(caps_body("http://192.0.2.172:9091", &Default::default()).contains(r#"url="http://192.0.2.172:9091""#));
         let unknown = selected_handle("/api", "t=wat&apikey=key", "http://x", "key");
         assert_eq!(unknown.status, 200);
         assert!(unknown.body.contains(r#"<error code="203""#));
