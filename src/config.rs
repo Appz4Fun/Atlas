@@ -212,6 +212,7 @@ pub struct Config {
     pub overview_archive: OverviewArchiveConfig,
     pub freeze: FreezeConfig,
     pub shared_catalog: SharedCatalogConfig,
+    pub retention: RetentionConfig,
     /// Explicit asset selection; physical verification, not configuration, grants reuse.
     pub native_assets: Option<NativeAssetsConfig>,
 }
@@ -788,11 +789,35 @@ impl HeaderStoreConfig {
 /// The `article_store` object of config.toml (`crate::article_local`): the local file that holds each release's
 /// articles (message ids, parts, sizes) so PostgreSQL keeps only releases and files. Off unless enabled. The
 /// catalogue's counts are of the articles in it: once on, it stays on, and losing the file means a new catalogue.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArticleStoreConfig {
     pub enabled: bool,
     /// where it lives, `article-store` next to the databases unless set (a relative path is taken from there too)
     pub dir: String,
+    /// enable SQLite `auto_vacuum = INCREMENTAL` on newly created shards (default true)
+    pub auto_vacuum: bool,
+    /// opt-in one-time startup `VACUUM` to convert pre-existing `auto_vacuum = 0` shards to incremental (default false)
+    pub convert_legacy_vacuum: bool,
+    /// how often the checkpointer inspects shard `freelist_count`, in seconds; 0 disables periodic vacuum checks
+    pub vacuum_interval_secs: u64,
+    /// max freelist pages reclaimed per incremental vacuum pass (clamped 64..=65536, default 4096)
+    pub vacuum_pages_per_pass: i64,
+    /// minimum freelist pages before scheduling incremental vacuum (clamped 1..=1048576, default 4096)
+    pub vacuum_min_free_pages: i64,
+}
+
+impl Default for ArticleStoreConfig {
+    fn default() -> Self {
+        ArticleStoreConfig {
+            enabled: false,
+            dir: String::new(),
+            auto_vacuum: true,
+            convert_legacy_vacuum: false,
+            vacuum_interval_secs: 300,
+            vacuum_pages_per_pass: 4096,
+            vacuum_min_free_pages: 4096,
+        }
+    }
 }
 
 impl ArticleStoreConfig {
@@ -804,6 +829,21 @@ impl ArticleStoreConfig {
         }
         if let Some(d) = v.get("dir").and_then(Value::as_str) {
             c.dir = d.trim().to_string();
+        }
+        if let Some(b) = v.get("auto_vacuum").and_then(as_bool) {
+            c.auto_vacuum = b;
+        }
+        if let Some(b) = v.get("convert_legacy_vacuum").and_then(as_bool) {
+            c.convert_legacy_vacuum = b;
+        }
+        if let Some(n) = v.get("vacuum_interval_secs").and_then(as_int) {
+            c.vacuum_interval_secs = u64::try_from(n.max(0)).unwrap_or(0);
+        }
+        if let Some(n) = v.get("vacuum_pages_per_pass").and_then(as_int) {
+            c.vacuum_pages_per_pass = n.clamp(64, 65_536);
+        }
+        if let Some(n) = v.get("vacuum_min_free_pages").and_then(as_int) {
+            c.vacuum_min_free_pages = n.clamp(1, 1_048_576);
         }
         c
     }
@@ -823,6 +863,83 @@ impl ArticleStoreConfig {
 /// The file's `article_store` object: no keyring.
 pub fn article_store_config() -> ArticleStoreConfig {
     read_file().map_or_else(ArticleStoreConfig::default, |v| ArticleStoreConfig::from_value(v.get("article_store")))
+}
+
+fn parse_positive_hours(v: Option<&Value>) -> Option<f64> {
+    let n = match v {
+        Some(Value::Number(n)) => n.as_f64()?,
+        Some(Value::String(s)) => s.trim().parse().ok()?,
+        _ => return None,
+    };
+    (n.is_finite() && n > 0.0).then_some(n)
+}
+
+/// Background catalog retention (`[retention]` in config.toml): all age windows default to `None` (disabled).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetentionConfig {
+    pub dead_incomplete_hours: Option<f64>,
+    pub unnamed_after_hours: Option<f64>,
+    pub processed_complete_hours: Option<f64>,
+    pub interval_secs: u64,
+    pub batch_size: usize,
+}
+
+impl Eq for RetentionConfig {}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        RetentionConfig {
+            dead_incomplete_hours: None,
+            unnamed_after_hours: None,
+            processed_complete_hours: None,
+            interval_secs: 60,
+            batch_size: 1000,
+        }
+    }
+}
+
+impl RetentionConfig {
+    fn from_value(v: Option<&Value>) -> RetentionConfig {
+        let mut c = RetentionConfig::default();
+        let Some(v) = v else { return c };
+        c.dead_incomplete_hours = parse_positive_hours(v.get("dead_incomplete_hours"));
+        c.unnamed_after_hours = parse_positive_hours(v.get("unnamed_after_hours"));
+        c.processed_complete_hours = parse_positive_hours(v.get("processed_complete_hours"));
+        if let Some(n) = v.get("interval_secs").and_then(as_int) {
+            c.interval_secs = u64::try_from(n.clamp(10, 86_400)).unwrap_or(60);
+        }
+        if let Some(n) = v.get("batch_size").and_then(as_int) {
+            c.batch_size = usize::try_from(n.clamp(10, 10_000)).unwrap_or(1000);
+        }
+        c
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.dead_incomplete_hours.is_some()
+            || self.unnamed_after_hours.is_some()
+            || self.processed_complete_hours.is_some()
+    }
+
+    fn to_value(&self) -> Value {
+        let mut m = Map::new();
+        if let Some(h) = self.dead_incomplete_hours {
+            m.insert("dead_incomplete_hours".into(), json!(h));
+        }
+        if let Some(h) = self.unnamed_after_hours {
+            m.insert("unnamed_after_hours".into(), json!(h));
+        }
+        if let Some(h) = self.processed_complete_hours {
+            m.insert("processed_complete_hours".into(), json!(h));
+        }
+        m.insert("interval_secs".into(), json!(self.interval_secs));
+        m.insert("batch_size".into(), json!(self.batch_size));
+        Value::Object(m)
+    }
+}
+
+/// The file's `[retention]` object: no keyring.
+pub fn retention_config() -> RetentionConfig {
+    read_file().map_or_else(RetentionConfig::default, |v| RetentionConfig::from_value(v.get("retention")))
 }
 
 /// How long the header store keeps a day file after its last write (`header_store.retention_hours`, default 24; 0 or
@@ -1310,6 +1427,7 @@ impl Default for Config {
             sealed_log: SealedLogConfig::default(),
             overview_archive: OverviewArchiveConfig::default(),
             shared_catalog: SharedCatalogConfig::default(),
+            retention: RetentionConfig::default(),
             native_assets: None,
             predb: PredbConfig::default(),
             spots: SpotsConfig::default(),
@@ -1512,6 +1630,7 @@ impl Config {
             sealed_log: SealedLogConfig::from_value(v.get("sealed_log")),
             overview_archive: OverviewArchiveConfig::from_value(v.get("overview_archive")),
             shared_catalog: SharedCatalogConfig::from_value(v.get("shared_catalog")),
+            retention: RetentionConfig::from_value(v.get("retention")),
             native_assets: v.get("native_assets").map(NativeAssetsConfig::from_value),
             predb: PredbConfig::from_value(v.get("predb")),
             spots: SpotsConfig::from_value(v.get("spots")),
@@ -1878,6 +1997,13 @@ fn config_value(
     }
     if cfg.api_host != DEFAULT_API_HOST || out.contains_key("api_host") {
         out.insert("api_host".into(), json!(cfg.api_host));
+    }
+    if cfg.retention != RetentionConfig::default() || out.contains_key("retention") {
+        if cfg.retention == RetentionConfig::default() {
+            out.remove("retention");
+        } else {
+            out.insert("retention".into(), cfg.retention.to_value());
+        }
     }
     merge_media_keys(&mut out, &cfg.media);
 
@@ -2769,5 +2895,56 @@ mod tests {
         );
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": 0}))), None);
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": -3}))), None);
+    }
+
+    #[test]
+    fn article_store_vacuum_and_retention_defaults_and_round_trip() {
+        let as_def = ArticleStoreConfig::default();
+        assert!(!as_def.enabled);
+        assert!(as_def.auto_vacuum);
+        assert!(!as_def.convert_legacy_vacuum);
+        assert_eq!(
+            (as_def.vacuum_interval_secs, as_def.vacuum_pages_per_pass, as_def.vacuum_min_free_pages),
+            (300, 4096, 4096)
+        );
+
+        let as_parsed = ArticleStoreConfig::from_value(Some(&json!({
+            "enabled": true,
+            "dir": "articles",
+            "auto_vacuum": false,
+            "convert_legacy_vacuum": true,
+            "vacuum_interval_secs": 0,
+            "vacuum_pages_per_pass": 999_999,
+            "vacuum_min_free_pages": 0
+        })));
+        assert!(as_parsed.enabled && !as_parsed.auto_vacuum && as_parsed.convert_legacy_vacuum);
+        assert_eq!(
+            (as_parsed.vacuum_interval_secs, as_parsed.vacuum_pages_per_pass, as_parsed.vacuum_min_free_pages),
+            (0, 65_536, 1)
+        );
+
+        let r_def = RetentionConfig::default();
+        assert!(!r_def.enabled());
+        assert_eq!((r_def.interval_secs, r_def.batch_size), (60, 1000));
+
+        let r_parsed = RetentionConfig::from_value(Some(&json!({
+            "dead_incomplete_hours": 6,
+            "unnamed_after_hours": "2.5",
+            "processed_complete_hours": -1,
+            "interval_secs": 5,
+            "batch_size": 50_000
+        })));
+        assert!(r_parsed.enabled());
+        assert_eq!(r_parsed.dead_incomplete_hours, Some(6.0));
+        assert_eq!(r_parsed.unnamed_after_hours, Some(2.5));
+        assert_eq!(r_parsed.processed_complete_hours, None);
+        assert_eq!((r_parsed.interval_secs, r_parsed.batch_size), (10, 10_000));
+
+        let cfg = Config { retention: r_parsed.clone(), ..Config::default() };
+        let (val, _) = config_value(&cfg, None, false, &no_store);
+        let back = Config::from_value(&val);
+        assert_eq!(back.retention, r_parsed);
+        let (def_val, _) = config_value(&Config::default(), None, false, &no_store);
+        assert!(def_val.get("retention").is_none());
     }
 }

@@ -1319,6 +1319,74 @@ async fn native_media_counts(
     }
 }
 
+async fn native_release_reaper(
+    sched: Arc<Scheduler>,
+    owner: Arc<crate::pg::indexer_runtime::Owner>,
+    schema: String,
+    settle_secs: i64,
+) {
+    let mut cursor = 0i64;
+    while !sched.stopping() {
+        let retention = crate::config::retention_config();
+        let interval = retention.interval_secs.max(10);
+        if retention.enabled() {
+            let sweep_owner = owner.clone();
+            let sweep_schema = schema.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let mut c = cursor;
+                let out = sweep_owner.with(|client| {
+                    let now = chrono::Utc::now().timestamp();
+                    crate::pg::reaper::sweep_once(client, &retention, settle_secs, now, &mut c, &sweep_owner.stop)
+                });
+                let out = out.map(|mut stats| {
+                    if !sweep_owner.stop.load(Ordering::Acquire)
+                        && let Some(store) = crate::article_local::of_schema(&sweep_schema)
+                    {
+                        match store.vacuum_if_wanted() {
+                            Ok(pages) => stats.vacuum_pages += pages,
+                            Err(error) => eprintln!("[REAPER] article_local incremental vacuum failed: {error}"),
+                        }
+                    }
+                    stats
+                });
+                (out, c)
+            })
+            .await;
+            match res {
+                Ok((Ok(stats), next_cursor)) => {
+                    cursor = next_cursor;
+                    if stats.deleted() > 0 || stats.vacuum_pages > 0 {
+                        println!(
+                            "[REAPER] pruned dead_incomplete={} unnamed={} processed_complete={} vacuum_pages={}",
+                            stats.dead_incomplete, stats.unnamed, stats.processed_complete, stats.vacuum_pages,
+                        );
+                    }
+                }
+                Ok((Err(error), _))
+                    if crate::pg::outage::is_attempt_ended(&error)
+                        && (sched.stopping() || owner.stop.load(Ordering::Acquire)) =>
+                {
+                    return;
+                }
+                Ok((Err(error), _)) => {
+                    eprintln!(
+                        "native release reaper sweep failed; prior_failure={:?}; cause={}",
+                        owner.failure(),
+                        crate::pg::linker_runtime::failure_diagnostic(&error),
+                    );
+                    if owner.failure().is_some() {
+                        return;
+                    }
+                }
+                Err(_) => {
+                    eprintln!("native release reaper task join failed");
+                }
+            }
+        }
+        nap(Duration::from_secs(interval), || sched.stopping()).await;
+    }
+}
+
 /// on, database threads, net threads, and whether PreDB's service and the media fan-out run
 type StageShape = (bool, usize, usize, bool, bool);
 
@@ -1520,6 +1588,15 @@ async fn run_servers(
     tasks.spawn(named!(
         "native daily media counts".into(),
         native_media_counts(sched.clone(), db.clone(), runtime.owner.clone(), runtime.configured_headers())
+    ));
+    tasks.spawn(named!(
+        "native release reaper".into(),
+        native_release_reaper(
+            sched.clone(),
+            runtime.owner.clone(),
+            runtime.schema().to_owned(),
+            config.postprocess.settle_secs,
+        )
     ));
     tasks.spawn(named!("native media group priority".into(), follow_media(sched.clone(), db.clone())));
     for &(server, count) in &plan {

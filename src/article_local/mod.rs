@@ -92,6 +92,40 @@ pub(crate) enum Ended {
     Running,
 }
 
+/// Configuration for periodic SQLite incremental auto-vacuum on local article-store shards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VacuumOptions {
+    pub auto_vacuum: bool,
+    pub convert_legacy_vacuum: bool,
+    pub vacuum_interval_secs: u64,
+    pub vacuum_pages_per_pass: i64,
+    pub vacuum_min_free_pages: i64,
+}
+
+impl Default for VacuumOptions {
+    fn default() -> Self {
+        Self {
+            auto_vacuum: true,
+            convert_legacy_vacuum: false,
+            vacuum_interval_secs: 300,
+            vacuum_pages_per_pass: 4096,
+            vacuum_min_free_pages: 4096,
+        }
+    }
+}
+
+impl From<&crate::config::ArticleStoreConfig> for VacuumOptions {
+    fn from(cfg: &crate::config::ArticleStoreConfig) -> Self {
+        Self {
+            auto_vacuum: cfg.auto_vacuum,
+            convert_legacy_vacuum: cfg.convert_legacy_vacuum,
+            vacuum_interval_secs: cfg.vacuum_interval_secs,
+            vacuum_pages_per_pass: cfg.vacuum_pages_per_pass,
+            vacuum_min_free_pages: cfg.vacuum_min_free_pages,
+        }
+    }
+}
+
 /// One SQLite file of the store, with its own write connection, readers, checkpoints, unsettled saves and `seen` fill.
 pub(crate) struct Shard {
     /// A writer's background checkpoints (`Checkpointer`); stopped first when the store drops.
@@ -110,6 +144,9 @@ pub(crate) struct Shard {
     confirmed: Mutex<HashSet<String>>,
     /// set by the checkpointer when the WAL should start over; the next `add` does it under the write lock
     restart_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// set by the checkpointer when freelist pages exceed `vacuum_min_free_pages`
+    vacuum_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    vacuum: VacuumOptions,
     /// releases above this have every article in `seen`; below and at it `has` reads `segments` (`fill_seen`)
     seen_above: std::sync::atomic::AtomicI64,
     /// when `fill_seen` last ran
@@ -297,12 +334,18 @@ const CHECKPOINT_RESTART_AT: i64 = 32_768;
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Checkpointer {
-    fn start(path: &Path, restart_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+    fn start(
+        path: &Path,
+        restart_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        vacuum_wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        vacuum: VacuumOptions,
+    ) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {} for checkpoints", path.display()))?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = std::thread::Builder::new().name("article-store-checkpoint".into()).spawn(move || {
             let mut failing = false;
+            let mut last_vacuum_check = std::time::Instant::now();
             while !stopping.load(Ordering::Acquire) {
                 std::thread::sleep(CHECKPOINT_EVERY);
                 if stopping.load(Ordering::Acquire) {
@@ -323,10 +366,55 @@ impl Checkpointer {
                     }
                     Err(_) => {}
                 }
+                if vacuum.auto_vacuum
+                    && vacuum.vacuum_interval_secs > 0
+                    && last_vacuum_check.elapsed() >= std::time::Duration::from_secs(vacuum.vacuum_interval_secs)
+                {
+                    last_vacuum_check = std::time::Instant::now();
+                    if let Ok(2) = conn.query_row("pragma auto_vacuum", [], |row| row.get::<_, i64>(0))
+                        && let Ok(free) = conn.query_row("pragma freelist_count", [], |row| row.get::<_, i64>(0))
+                        && free >= vacuum.vacuum_min_free_pages
+                    {
+                        vacuum_wanted.store(true, Ordering::Release);
+                    }
+                }
             }
         })?;
         Ok(Checkpointer { stop, thread: Some(thread) })
     }
+}
+
+/// Run one bounded incremental vacuum pass on `conn` and return reclaimed pages.
+fn incremental_vacuum(conn: &Connection, pages: i64) -> i64 {
+    let Ok(2) = conn.query_row("pragma auto_vacuum", [], |row| row.get::<_, i64>(0)) else {
+        return 0;
+    };
+    let Ok(before) = conn.query_row("pragma freelist_count", [], |row| row.get::<_, i64>(0)) else {
+        return 0;
+    };
+    if before <= 0 {
+        return 0;
+    }
+    if let Err(error) = conn.execute_batch(&format!("pragma incremental_vacuum({});", pages.max(1))) {
+        eprintln!("local article store incremental vacuum failed: {error}");
+        return 0;
+    }
+    let after: i64 = conn.query_row("pragma freelist_count", [], |row| row.get::<_, i64>(0)).unwrap_or(before);
+    let reclaimed = before.saturating_sub(after).max(0);
+    if reclaimed > 0 {
+        // Flush truncated database size back to the main file when readers allow it.
+        if let Ok((0, log, done)) = conn.busy_timeout(std::time::Duration::from_millis(200)).and_then(|()| {
+            conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            })
+        }) {
+            let _ = (log, done);
+        } else {
+            let _ = conn.query_row("pragma wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        }
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(30));
+    }
+    reclaimed
 }
 
 impl Drop for Checkpointer {
@@ -425,13 +513,24 @@ const SCHEMA: &str = "
 ";
 
 impl Shard {
+    #[cfg(test)]
+    pub(super) fn open_writer(path: &Path, catalogue: &str, cache_kib: i64) -> Result<Self> {
+        Self::open_writer_with_vacuum(path, catalogue, cache_kib, VacuumOptions::default())
+    }
+
     /// Open one file of the store the indexer writes, made when missing. `catalogue` names the PostgreSQL
     /// catalogue whose ids the rows carry; a file filled for another one is refused.
     /// `cache_kib`: the write connection's page cache (`HOME_CACHE_KIB` for `articles.db`, `SHARD_CACHE_KIB` for a shard).
-    fn open_writer(path: &Path, catalogue: &str, cache_kib: i64) -> Result<Self> {
+    fn open_writer_with_vacuum(path: &Path, catalogue: &str, cache_kib: i64, vacuum: VacuumOptions) -> Result<Self> {
         let path = path.to_path_buf();
         let conn = Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        if vacuum.auto_vacuum {
+            let pages: i64 = conn.query_row("pragma page_count", [], |row| row.get(0))?;
+            if pages == 0 {
+                conn.execute_batch("pragma auto_vacuum = incremental;")?;
+            }
+        }
         conn.execute_batch(&format!(
             "pragma journal_mode = wal;
              pragma synchronous = normal;
@@ -469,8 +568,35 @@ impl Shard {
                 above
             }
         };
+        if vacuum.auto_vacuum && vacuum.convert_legacy_vacuum {
+            let mode: i64 = conn.query_row("pragma auto_vacuum", [], |row| row.get(0))?;
+            if mode == 0 {
+                let before_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let started = std::time::Instant::now();
+                match conn.execute_batch("pragma auto_vacuum = incremental; vacuum;") {
+                    Ok(()) => {
+                        let _ = conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+                        let after_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        eprintln!(
+                            "local article store: converted {} to incremental auto_vacuum ({:.1} MiB -> {:.1} MiB in {:.1}s)",
+                            path.file_name().and_then(|n| n.to_str()).unwrap_or("shard"),
+                            before_bytes as f64 / 1_048_576.0,
+                            after_bytes as f64 / 1_048_576.0,
+                            started.elapsed().as_secs_f64(),
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "local article store: could not convert {} to incremental auto_vacuum: {error}",
+                            path.display(),
+                        );
+                    }
+                }
+            }
+        }
         let restart_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let checkpointer = Some(Checkpointer::start(&path, restart_wanted.clone())?);
+        let vacuum_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let checkpointer = Some(Checkpointer::start(&path, restart_wanted.clone(), vacuum_wanted.clone(), vacuum)?);
 
         Ok(Self {
             checkpointer,
@@ -480,6 +606,8 @@ impl Shard {
             confirmed: Mutex::new(HashSet::new()),
             readers: Mutex::new(Vec::new()),
             restart_wanted,
+            vacuum_wanted,
+            vacuum,
             seen_above: std::sync::atomic::AtomicI64::new(seen_above),
             seen_filled_at: Mutex::new(None),
             warming: std::sync::atomic::AtomicBool::new(false),
@@ -510,6 +638,8 @@ impl Shard {
             confirmed: Mutex::new(HashSet::new()),
             readers: Mutex::new(Vec::new()),
             restart_wanted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            vacuum_wanted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            vacuum: VacuumOptions::default(),
             seen_above: std::sync::atomic::AtomicI64::new(i64::MAX),
             seen_filled_at: Mutex::new(None),
             warming: std::sync::atomic::AtomicBool::new(false),
@@ -779,6 +909,12 @@ impl Shard {
             if self.restart_wanted.swap(false, Ordering::AcqRel) {
                 restart_wal(&conn);
             }
+            if self.vacuum.auto_vacuum
+                && self.waiting.load(Ordering::Acquire) <= 1
+                && self.vacuum_wanted.swap(false, Ordering::AcqRel)
+            {
+                let _ = incremental_vacuum(&conn, self.vacuum.vacuum_pages_per_pass);
+            }
             // the fill is best effort: a save never fails for it, and it goes on from `meta` next time. Only when no
             // save but this one waits: it only speeds up `has`, which reads off the lock, and on prod its reads of cold
             // pages under the lock held every save back
@@ -941,7 +1077,45 @@ impl Shard {
         let mut conn = self.lock()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         Self::committed(&tx, xid)?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        if self.vacuum.auto_vacuum && self.vacuum_wanted.swap(false, Ordering::AcqRel) {
+            let _ = incremental_vacuum(&conn, self.vacuum.vacuum_pages_per_pass);
+        }
+        Ok(())
+    }
+
+    /// Reclaim freelist pages on this shard in bounded passes when `vacuum_wanted` is set or `freelist_count`
+    /// reaches `vacuum_min_free_pages`, skipping while saves are queued for the write lock.
+    pub(super) fn vacuum_if_wanted(&self) -> Result<u64> {
+        if !self.writer || !self.vacuum.auto_vacuum || self.waiting.load(Ordering::Acquire) > 0 {
+            return Ok(0);
+        }
+        let conn = self.lock()?;
+        let Ok(2) = conn.query_row("pragma auto_vacuum", [], |row| row.get::<_, i64>(0)) else {
+            return Ok(0);
+        };
+        let free: i64 = conn.query_row("pragma freelist_count", [], |row| row.get(0))?;
+        let wanted = self.vacuum_wanted.swap(false, Ordering::AcqRel);
+        if free <= 0 || (!wanted && free < self.vacuum.vacuum_min_free_pages) {
+            return Ok(0);
+        }
+        let mut total = 0u64;
+        // Reclaim multiple bounded chunks while idle so large bulk purges shrink promptly without stalling saves.
+        for _ in 0..8 {
+            if self.waiting.load(Ordering::Acquire) > 0 {
+                break;
+            }
+            let reclaimed = incremental_vacuum(&conn, self.vacuum.vacuum_pages_per_pass);
+            if reclaimed <= 0 {
+                break;
+            }
+            total += reclaimed as u64;
+            let remaining: i64 = conn.query_row("pragma freelist_count", [], |row| row.get(0)).unwrap_or(0);
+            if remaining < self.vacuum.vacuum_min_free_pages {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     /// `xid` committed: its rows stop waiting and the releases it deleted lose their articles.
@@ -1312,11 +1486,26 @@ pub(crate) fn of_named(client: &mut impl postgres::GenericClient, schema: &str) 
 }
 
 /// The transaction `tx` deleted these releases from the catalogue: when the
+/// schema keeps its articles locally, returns `(store, xid)` so the caller can
+/// call `store.confirm(&xid)` immediately after committing `tx`.
+pub(crate) fn retract_in_returning(
+    tx: &mut postgres::Transaction<'_>,
+    releases: &[i64],
+) -> Result<Option<(Arc<Store>, String)>> {
+    if releases.is_empty() {
+        return Ok(None);
+    }
+    let Some(store) = of(tx)? else { return Ok(None) };
+    let xid: String = tx.query_one("select pg_current_xact_id()::text", &[])?.try_get(0)?;
+    store.retract(&xid, releases)?;
+    Ok(Some((store, xid)))
+}
+
+/// The transaction `tx` deleted these releases from the catalogue: when the
 /// schema keeps its articles locally, theirs are dropped once it commits.
 pub(crate) fn retract_in(tx: &mut postgres::Transaction<'_>, releases: &[i64]) -> Result<()> {
-    let Some(store) = of(tx)? else { return Ok(()) };
-    let xid: String = tx.query_one("select pg_current_xact_id()::text", &[])?.try_get(0)?;
-    store.retract(&xid, releases)
+    let _ = retract_in_returning(tx, releases)?;
+    Ok(())
 }
 
 /// Ask PostgreSQL how the transaction `xid` ended. One too old for PostgreSQL

@@ -880,3 +880,96 @@ fn a_leader_that_panics_mid_commit_leaves_later_saves_to_complete() {
     assert!(!shard.queue.lock().unwrap().leading && shard.queue.lock().unwrap().pending.is_empty());
     assert_eq!(shard.waiting.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn auto_vacuum_and_incremental_vacuum_shrink_shard_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = VacuumOptions {
+        auto_vacuum: true,
+        convert_legacy_vacuum: false,
+        vacuum_interval_secs: 0,
+        vacuum_pages_per_pass: 4096,
+        vacuum_min_free_pages: 1,
+    };
+    let store = Store::open_writer_with_vacuum(dir.path(), "test", opts).unwrap();
+    for shard in store.shards() {
+        let mode: i64 = shard.lock().unwrap().query_row("pragma auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, 2, "fresh shards must use incremental auto_vacuum");
+    }
+
+    // Populate enough payload in release 9 (shard s0) to allocate multi-megabyte space, then retract and vacuum.
+    let big_subj = vec![b'x'; 512];
+    let mut rows = Vec::new();
+    let ids: Vec<Vec<u8>> = (0..1200).map(|i| format!("<vac-{i}@example.invalid>").into_bytes()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        rows.push(NewRow {
+            release_id: 9,
+            file_id: 90,
+            message_id: id,
+            part: Some(i as i64 + 1),
+            bytes: 1024,
+            envelope: Some(Envelope {
+                subject: big_subj.clone(),
+                poster: big_subj.clone(),
+                posted_date: b"2026-01-01".to_vec(),
+                nzb_timestamp: 10,
+                ..Default::default()
+            }),
+        });
+    }
+    store.add("v1", &rows, 2000).unwrap();
+    store.confirm("v1").unwrap();
+    let shard = store.on(9);
+    {
+        let conn = shard.lock().unwrap();
+        let _ = conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    let before_bytes = std::fs::metadata(shard.path()).unwrap().len();
+
+    store.retract("v2", &[9]).unwrap();
+    store.confirm("v2").unwrap();
+    let reclaimed = store.vacuum_if_wanted().unwrap();
+    let after_bytes = std::fs::metadata(shard.path()).unwrap().len();
+    assert!(reclaimed > 0, "expected incremental_vacuum to reclaim pages, reclaimed={reclaimed}");
+    assert!(after_bytes < before_bytes, "expected file shrink: {before_bytes} -> {after_bytes}");
+    assert_eq!(store.has(&[(9, b"<vac-0@example.invalid>")]).unwrap(), vec![false]);
+}
+
+#[test]
+fn convert_legacy_vacuum_converts_mode_zero_shard_to_incremental() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy_opts = VacuumOptions { auto_vacuum: false, ..VacuumOptions::default() };
+    {
+        let store = Store::open_writer_with_vacuum(dir.path(), "test", legacy_opts).unwrap();
+        let big_subj = vec![b'y'; 512];
+        let ids: Vec<Vec<u8>> = (0..1200).map(|i| format!("<leg-{i}@example.invalid>").into_bytes()).collect();
+        let rows: Vec<NewRow<'_>> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| NewRow {
+                release_id: 9,
+                file_id: 90,
+                message_id: id,
+                part: Some(i as i64 + 1),
+                bytes: 1024,
+                envelope: Some(Envelope { subject: big_subj.clone(), ..Default::default() }),
+            })
+            .collect();
+        store.add("l1", &rows, 2000).unwrap();
+        store.confirm("l1").unwrap();
+        let mode: i64 = store.on(9).lock().unwrap().query_row("pragma auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, 0);
+        store.retract("l2", &[9]).unwrap();
+        store.confirm("l2").unwrap();
+    }
+
+    let convert_opts = VacuumOptions { auto_vacuum: true, convert_legacy_vacuum: true, ..VacuumOptions::default() };
+    let store = Store::open_writer_with_vacuum(dir.path(), "test", convert_opts).unwrap();
+    for shard in store.shards() {
+        let conn = shard.lock().unwrap();
+        let mode: i64 = conn.query_row("pragma auto_vacuum", [], |r| r.get(0)).unwrap();
+        let journal: String = conn.query_row("pragma journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, 2, "legacy shard should convert to incremental");
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+    }
+}

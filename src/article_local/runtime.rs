@@ -53,7 +53,8 @@ pub(crate) fn ensure_writer(
                 );
                 return Ok(None);
             };
-            let store = Store::open_writer(&root, &binding(owner, schema)?)?;
+            let cfg = crate::config::article_store_config();
+            let store = Store::open_writer_with_vacuum(&root, &binding(owner, schema)?, (&cfg).into())?;
             super::register(schema, store)?
         }
     };
