@@ -1,6 +1,5 @@
 //! Native visit data consumed by the original-owner queue transaction.
 
-
 use super::step::{NameChange, StepMask, StepWrite};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -52,11 +51,17 @@ pub(crate) struct Applied {
 impl Applied {
     /// Fresh native releases stay in PostgreSQL. The legacy setting still
     /// governs SQLite shards, but never requests their frozen-file routing here.
-    pub(crate) fn native_database(release_id:i64,claimed_gen:i64,claimed_due:i64,db_mask:StepMask,net_steps:StepMask)->Self {
-        Self {release_id,claimed_gen,claimed_due:Some(claimed_due),db_mask,net_steps,..Default::default()}
+    pub(crate) fn native_database(
+        release_id: i64,
+        claimed_gen: i64,
+        claimed_due: i64,
+        db_mask: StepMask,
+        net_steps: StepMask,
+    ) -> Self {
+        Self { release_id, claimed_gen, claimed_due: Some(claimed_due), db_mask, net_steps, ..Default::default() }
     }
-    pub(crate) fn native_network(release_id:i64,claimed_gen:i64,db_mask:StepMask,net_steps:StepMask)->Self {
-        Self {release_id,claimed_gen,lane:Lane::Net,db_mask,net_steps,..Default::default()}
+    pub(crate) fn native_network(release_id: i64, claimed_gen: i64, db_mask: StepMask, net_steps: StepMask) -> Self {
+        Self { release_id, claimed_gen, lane: Lane::Net, db_mask, net_steps, ..Default::default() }
     }
 }
 

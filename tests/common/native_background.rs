@@ -228,11 +228,11 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            if let Some(home) = self.home.take() {
-                let retained = home.keep();
-                eprintln!("private native background fixture retained at {}", retained.display());
-            }
+        if std::thread::panicking()
+            && let Some(home) = self.home.take()
+        {
+            let retained = home.keep();
+            eprintln!("private native background fixture retained at {}", retained.display());
         }
     }
 }

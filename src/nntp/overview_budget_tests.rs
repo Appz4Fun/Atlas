@@ -63,130 +63,216 @@ fn aggregate_overview_exact_boundary_is_accepted_and_one_byte_over_is_refused() 
         let line_len = ((8 << 20) / 4 - row_overhead) / 4 - 2;
         let extent = 4 * (line_len + 2);
         let mut body = Vec::new();
-        for _ in 0..4 {body.extend(std::iter::repeat_n(b'x', line_len));body.extend_from_slice(b"\r\n");}
+        for _ in 0..4 {
+            body.extend(std::iter::repeat_n(b'x', line_len));
+            body.extend_from_slice(b"\r\n");
+        }
         let exact = body.clone();
         body.extend_from_slice(b".\r\n");
         let (result, _) = reply(body, false, 4).await;
-        assert_eq!(result.unwrap().iter().map(|l|l.len()+2).sum::<usize>(), extent);
-        let mut over = exact;over.insert(0,b'x');over.extend_from_slice(b".\r\n");
+        assert_eq!(result.unwrap().iter().map(|l| l.len() + 2).sum::<usize>(), extent);
+        let mut over = exact;
+        over.insert(0, b'x');
+        over.extend_from_slice(b".\r\n");
         let (result, poisoned) = reply(over, false, 4).await;
-        assert!(result.is_err());assert!(poisoned);
+        assert!(result.is_err());
+        assert!(poisoned);
     });
 }
 
 #[test]
 fn compressed_valid_rows_and_xzver_expansion_share_the_same_admission() {
     runtime().block_on(async {
-        let rows=b"1\tx\r\n2\ty\r\n.\r\n";
-        let mut encoder=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());
+        let rows = b"1\tx\r\n2\ty\r\n.\r\n";
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(rows).unwrap();
-        let (result,poisoned)=reply(encoder.finish().unwrap(),true,2).await;
-        assert_eq!(result.unwrap(),[b"1\tx".to_vec(),b"2\ty".to_vec()]);assert!(!poisoned);
-        let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
-        encoder.write_all(&vec![b'x';OVERVIEW_TEXT+4]).unwrap();
+        let (result, poisoned) = reply(encoder.finish().unwrap(), true, 2).await;
+        assert_eq!(result.unwrap(), [b"1\tx".to_vec(), b"2\ty".to_vec()]);
+        assert!(!poisoned);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'x'; OVERVIEW_TEXT + 4]).unwrap();
         // Literal headerless yEnc, using the existing scalar wire convention.
-        let encoded=encoder.finish().unwrap().into_iter().flat_map(|b| {
-            let b=b.wrapping_add(42);if [0,10,13,61].contains(&b){vec![b'=',b.wrapping_add(64)]}else{vec![b]}
-        }).collect::<Vec<_>>();
-        assert!(decode_xzver_bounded(&[encoded],1,1).unwrap_err().is_overview_budget());
+        let encoded = encoder
+            .finish()
+            .unwrap()
+            .into_iter()
+            .flat_map(|b| {
+                let b = b.wrapping_add(42);
+                if [0, 10, 13, 61].contains(&b) { vec![b'=', b.wrapping_add(64)] } else { vec![b] }
+            })
+            .collect::<Vec<_>>();
+        assert!(decode_xzver_bounded(&[encoded], 1, 1).unwrap_err().is_overview_budget());
     });
 }
 
 #[test]
 fn capped_line_never_accepts_a_newline_beyond_the_callers_article_bound() {
     runtime().block_on(async {
-        let (client,mut server)=tokio::io::duplex(4096);
-        let writer=tokio::spawn(async move {let _=server.write_all(&[b'x';4096]).await;});
-        let mut conn=Conn::over(Box::new(client),Duration::from_secs(1));
-        assert!(conn.read_line_capped(17).await.unwrap().is_none());assert!(conn.poisoned);
-        drop(conn);writer.await.unwrap();
+        let (client, mut server) = tokio::io::duplex(4096);
+        let writer = tokio::spawn(async move {
+            let _ = server.write_all(&[b'x'; 4096]).await;
+        });
+        let mut conn = Conn::over(Box::new(client), Duration::from_secs(1));
+        assert!(conn.read_line_capped(17).await.unwrap().is_none());
+        assert!(conn.poisoned);
+        drop(conn);
+        writer.await.unwrap();
     });
 }
 
 #[test]
 fn oversized_overview_frame_is_retried_as_owned_leaves_with_exact_coverage() {
     runtime().block_on(async {
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut cfg=UsenetServer::new("127.0.0.1","","",listener.local_addr().unwrap().port());
-        cfg.ssl=Some(false);cfg.compress=Some(false);cfg.connections=Some(1);
-        let asked=Arc::new(Mutex::new(Vec::new()));let log=asked.clone();
-        let peer=tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = UsenetServer::new("127.0.0.1", "", "", listener.local_addr().unwrap().port());
+        cfg.ssl = Some(false);
+        cfg.compress = Some(false);
+        cfg.connections = Some(1);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let peer = tokio::spawn(async move {
             loop {
-                let (socket,_)=listener.accept().await.unwrap();let mut socket=BufReader::new(socket);
-                if socket.get_mut().write_all(b"200 owned\r\n").await.is_err(){continue}
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                if socket.get_mut().write_all(b"200 owned\r\n").await.is_err() {
+                    continue;
+                }
                 loop {
-                    let mut command=String::new();if socket.read_line(&mut command).await.unwrap_or(0)==0 {break}
-                    if command=="GROUP g\r\n" {if socket.get_mut().write_all(b"211 4 1 4 g\r\n").await.is_err(){break}continue}
-                    let range=command.strip_prefix("XOVER ").expect("fixed owned XOVER fixture").trim();
-                    let (a,b)=range.split_once('-').unwrap();let (a,b)=(a.parse::<u64>().unwrap(),b.parse::<u64>().unwrap());
-                    {let mut log=log.lock().unwrap();assert!(log.len()<8);log.push((a,b));}
-                    if socket.get_mut().write_all(b"224 follows\r\n").await.is_err(){break}
-                    let mut failed=false;
-                    for n in a..=b {
-                        let line=format!("{n}\t{}\tp\t\t<m{n}@owned.test>\t\t1\t1\r\n","s".repeat(600_000));
-                        if socket.get_mut().write_all(line.as_bytes()).await.is_err(){failed=true;break}
+                    let mut command = String::new();
+                    if socket.read_line(&mut command).await.unwrap_or(0) == 0 {
+                        break;
                     }
-                    if failed||socket.get_mut().write_all(b".\r\n").await.is_err(){break}
+                    if command == "GROUP g\r\n" {
+                        if socket.get_mut().write_all(b"211 4 1 4 g\r\n").await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let range = command.strip_prefix("XOVER ").expect("fixed owned XOVER fixture").trim();
+                    let (a, b) = range.split_once('-').unwrap();
+                    let (a, b) = (a.parse::<u64>().unwrap(), b.parse::<u64>().unwrap());
+                    {
+                        let mut log = log.lock().unwrap();
+                        assert!(log.len() < 8);
+                        log.push((a, b));
+                    }
+                    if socket.get_mut().write_all(b"224 follows\r\n").await.is_err() {
+                        break;
+                    }
+                    let mut failed = false;
+                    for n in a..=b {
+                        let line = format!("{n}\t{}\tp\t\t<m{n}@owned.test>\t\t1\t1\r\n", "s".repeat(600_000));
+                        if socket.get_mut().write_all(line.as_bytes()).await.is_err() {
+                            failed = true;
+                            break;
+                        }
+                    }
+                    if failed || socket.get_mut().write_all(b".\r\n").await.is_err() {
+                        break;
+                    }
                 }
             }
         });
-        let pool=Arc::new(Pool::new(&[cfg]).with_max_unsaved(4));
-        let mut replies=pool.stream_headers("g",0,vec![(1,4)],1,false,Arc::new(AtomicBool::new(false)));
-        let mut ranges=Vec::new();let mut numbers=Vec::new();
-        while let Some(slice)=tokio::time::timeout(Duration::from_secs(5),replies.recv()).await.unwrap() {
-            ranges.push((slice.start,slice.end));numbers.extend(slice.result.unwrap().into_iter().map(|r|r.number));
+        let pool = Arc::new(Pool::new(&[cfg]).with_max_unsaved(4));
+        let mut replies = pool.stream_headers("g", 0, vec![(1, 4)], 1, false, Arc::new(AtomicBool::new(false)));
+        let mut ranges = Vec::new();
+        let mut numbers = Vec::new();
+        while let Some(slice) = tokio::time::timeout(Duration::from_secs(5), replies.recv()).await.unwrap() {
+            ranges.push((slice.start, slice.end));
+            numbers.extend(slice.result.unwrap().into_iter().map(|r| r.number));
             // The original slice's room must already have been released before
             // either smaller leaf can be admitted under max_unsaved4/width1.
             drop(slice.unsaved);
         }
-        peer.abort();let _=peer.await;
-        assert_eq!(ranges,[(1,2),(3,4)]);assert_eq!(numbers,[1,2,3,4]);
-        assert_eq!(*asked.lock().unwrap(),[(1,4),(1,2),(3,4)]);
+        peer.abort();
+        let _ = peer.await;
+        assert_eq!(ranges, [(1, 2), (3, 4)]);
+        assert_eq!(numbers, [1, 2, 3, 4]);
+        assert_eq!(*asked.lock().unwrap(), [(1, 4), (1, 2), (3, 4)]);
     });
 }
 
 #[test]
 fn paged_xzver_continuations_keep_one_fetch_budget_and_retry_exact_leaves() {
     runtime().block_on(async {
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut cfg=UsenetServer::new("127.0.0.1","","",listener.local_addr().unwrap().port());
-        cfg.ssl=Some(false);cfg.compress=Some(true);cfg.connections=Some(1);
-        let asked=Arc::new(Mutex::new(Vec::new()));let log=asked.clone();
-        let peer=tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = UsenetServer::new("127.0.0.1", "", "", listener.local_addr().unwrap().port());
+        cfg.ssl = Some(false);
+        cfg.compress = Some(true);
+        cfg.connections = Some(1);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let peer = tokio::spawn(async move {
             loop {
-                let (socket,_)=listener.accept().await.unwrap();let mut socket=BufReader::new(socket);
-                if socket.get_mut().write_all(b"200 owned\r\n").await.is_err(){continue}
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                if socket.get_mut().write_all(b"200 owned\r\n").await.is_err() {
+                    continue;
+                }
                 loop {
-                    let mut command=String::new();if socket.read_line(&mut command).await.unwrap_or(0)==0 {break}
-                    let response=if command=="GROUP g\r\n" {b"211 4 1 4 g\r\n".to_vec()}
-                    else if command.starts_with("XFEATURE "){b"500 unavailable\r\n".to_vec()}
-                    else if let Some(range)=command.strip_prefix("XZVER ") {
-                        let (a,b)=range.trim().split_once('-').unwrap();let (a,b)=(a.parse::<u64>().unwrap(),b.parse::<u64>().unwrap());
-                        {let mut log=log.lock().unwrap();assert!(log.len()<16);log.push((a,b));}
+                    let mut command = String::new();
+                    if socket.read_line(&mut command).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let response = if command == "GROUP g\r\n" {
+                        b"211 4 1 4 g\r\n".to_vec()
+                    } else if command.starts_with("XFEATURE ") {
+                        b"500 unavailable\r\n".to_vec()
+                    } else if let Some(range) = command.strip_prefix("XZVER ") {
+                        let (a, b) = range.trim().split_once('-').unwrap();
+                        let (a, b) = (a.parse::<u64>().unwrap(), b.parse::<u64>().unwrap());
+                        {
+                            let mut log = log.lock().unwrap();
+                            assert!(log.len() < 16);
+                            log.push((a, b));
+                        }
                         // A genuine provider-style truncated compressed page:
                         // every separately bounded answer returns just one row.
-                        let mut compressor=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
-                        compressor.write_all(format!("{a}\t{}\tp\tdate\t<m{a}@owned.test>\t\t1\t1\r\n","s".repeat(600_000)).as_bytes()).unwrap();
-                        let mut out=b"224 follows\r\n".to_vec();
-                        for b in compressor.finish().unwrap(){let b=b.wrapping_add(42);if [0,10,13,61].contains(&b){out.extend_from_slice(&[b'=',b.wrapping_add(64)])}else{out.push(b)}}
-                        out.extend_from_slice(b"\r\n.\r\n");out
-                    } else {panic!("unexpected paged XZVER command: {command}")};
-                    if socket.get_mut().write_all(&response).await.is_err(){break}
+                        let mut compressor =
+                            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                        compressor
+                            .write_all(
+                                format!("{a}\t{}\tp\tdate\t<m{a}@owned.test>\t\t1\t1\r\n", "s".repeat(600_000))
+                                    .as_bytes(),
+                            )
+                            .unwrap();
+                        let mut out = b"224 follows\r\n".to_vec();
+                        for b in compressor.finish().unwrap() {
+                            let b = b.wrapping_add(42);
+                            if [0, 10, 13, 61].contains(&b) {
+                                out.extend_from_slice(&[b'=', b.wrapping_add(64)])
+                            } else {
+                                out.push(b)
+                            }
+                        }
+                        out.extend_from_slice(b"\r\n.\r\n");
+                        out
+                    } else {
+                        panic!("unexpected paged XZVER command: {command}")
+                    };
+                    if socket.get_mut().write_all(&response).await.is_err() {
+                        break;
+                    }
                 }
             }
         });
-        let pool=Arc::new(Pool::new(&[cfg]).with_max_unsaved(4));
-        let error=pool.xover_on(0,"g",1,4).await.unwrap_err();
-        assert!(error.is_overview_budget(),"individually admitted pages cannot accumulate beyond one fetch");
+        let pool = Arc::new(Pool::new(&[cfg]).with_max_unsaved(4));
+        let error = pool.xover_on(0, "g", 1, 4).await.unwrap_err();
+        assert!(error.is_overview_budget(), "individually admitted pages cannot accumulate beyond one fetch");
         asked.lock().unwrap().clear();
-        let mut replies=pool.stream_headers("g",0,vec![(1,4)],1,false,Arc::new(AtomicBool::new(false)));
-        let mut ranges=Vec::new();let mut numbers=Vec::new();
-        while let Some(slice)=tokio::time::timeout(Duration::from_secs(5),replies.recv()).await.unwrap() {
-            ranges.push((slice.start,slice.end));numbers.extend(slice.result.unwrap().into_iter().map(|r|r.number));drop(slice.unsaved);
+        let mut replies = pool.stream_headers("g", 0, vec![(1, 4)], 1, false, Arc::new(AtomicBool::new(false)));
+        let mut ranges = Vec::new();
+        let mut numbers = Vec::new();
+        while let Some(slice) = tokio::time::timeout(Duration::from_secs(5), replies.recv()).await.unwrap() {
+            ranges.push((slice.start, slice.end));
+            numbers.extend(slice.result.unwrap().into_iter().map(|r| r.number));
+            drop(slice.unsaved);
         }
-        peer.abort();let _=peer.await;
-        assert_eq!(ranges,[(1,2),(3,4)]);assert_eq!(numbers,[1,2,3,4]);
-        assert_eq!(*asked.lock().unwrap(),[(1,4),(2,4),(3,4),(4,4),(1,2),(2,2),(3,4),(4,4)]);
+        peer.abort();
+        let _ = peer.await;
+        assert_eq!(ranges, [(1, 2), (3, 4)]);
+        assert_eq!(numbers, [1, 2, 3, 4]);
+        assert_eq!(*asked.lock().unwrap(), [(1, 4), (2, 4), (3, 4), (4, 4), (1, 2), (2, 2), (3, 4), (4, 4)]);
     });
 }
 
@@ -301,8 +387,8 @@ impl DateProbePeer {
         if let Err(error) = task.await {
             assert!(error.is_cancelled(), "date fixture failed: {error}");
         }
-        let asked = self.asked.lock().unwrap().clone();
-        asked
+
+        self.asked.lock().unwrap().clone()
     }
 }
 
@@ -552,19 +638,27 @@ impl DateProbePeer {
                 for connection in 0..132 {
                     let (socket, _) = listener.accept().await.unwrap();
                     let mut socket = BufReader::new(socket);
-                    if socket.get_mut().write_all(b"200 bounded date probe\r\n").await.is_err() { continue; }
+                    if socket.get_mut().write_all(b"200 bounded date probe\r\n").await.is_err() {
+                        continue;
+                    }
                     let mut compressed = false;
                     loop {
                         let mut command = String::new();
-                        if socket.read_line(&mut command).await.unwrap_or(0) == 0 { break; }
+                        if socket.read_line(&mut command).await.unwrap_or(0) == 0 {
+                            break;
+                        }
                         if command == "XFEATURE COMPRESS GZIP\r\n" {
                             assert!(matches!(script, DateProbeScript::RefusalTree { gzip: true, .. }));
                             compressed = true;
-                            if socket.get_mut().write_all(b"290 enabled\r\n").await.is_err() { break; }
+                            if socket.get_mut().write_all(b"290 enabled\r\n").await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         if command == "GROUP g\r\n" {
-                            if socket.get_mut().write_all(b"211 6400 1 1099511627776 g\r\n").await.is_err() { break; }
+                            if socket.get_mut().write_all(b"211 6400 1 1099511627776 g\r\n").await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         let range = command.strip_prefix("XOVER ").expect("scripted date XOVER").trim();
@@ -585,11 +679,21 @@ impl DateProbePeer {
                         }
                         match script {
                             DateProbeScript::RefusalTree { corrupt_first: true, .. } if attempt == 1 => {
-                                if socket.get_mut().write_all(b"224 [COMPRESS=GZIP]\r\nnot a deflate stream at all\r\n.\r\n").await.is_err() { break; }
+                                if socket
+                                    .get_mut()
+                                    .write_all(b"224 [COMPRESS=GZIP]\r\nnot a deflate stream at all\r\n.\r\n")
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
                             }
                             DateProbeScript::RefusalTree { .. } if a == b => {
-                                let reply: &[u8] = if a % 2 == 0 { b"420 empty singleton\r\n" } else { b"423 empty singleton\r\n" };
-                                if socket.get_mut().write_all(reply).await.is_err() { break; }
+                                let reply: &[u8] =
+                                    if a % 2 == 0 { b"420 empty singleton\r\n" } else { b"423 empty singleton\r\n" };
+                                if socket.get_mut().write_all(reply).await.is_err() {
+                                    break;
+                                }
                             }
                             DateProbeScript::RefusalTree { .. } => {
                                 let (status, body): (&[u8], &[u8]) = if compressed {
@@ -597,17 +701,27 @@ impl DateProbePeer {
                                 } else {
                                     (b"224 follows\r\n", &oversized)
                                 };
-                                if socket.get_mut().write_all(status).await.is_err() || socket.get_mut().write_all(body).await.is_err() { break; }
+                                if socket.get_mut().write_all(status).await.is_err()
+                                    || socket.get_mut().write_all(body).await.is_err()
+                                {
+                                    break;
+                                }
                             }
                             DateProbeScript::SlowLeaves => {
-                                // Each reply delay is below the configured 150ms
+                                // Each reply delay is below the configured 1500ms
                                 // read timeout; two such replies exceed it in total.
-                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                tokio::time::sleep(Duration::from_millis(1000)).await;
                                 assert!(1 <= a && b <= 6400);
                                 let mut body = Vec::new();
-                                for n in a..=b { body.extend_from_slice(&date_probe_row(n, n, 256)); }
+                                for n in a..=b {
+                                    body.extend_from_slice(&date_probe_row(n, n, 256));
+                                }
                                 body.extend_from_slice(b".\r\n");
-                                if socket.get_mut().write_all(b"224 follows\r\n").await.is_err() || socket.get_mut().write_all(&body).await.is_err() { break; }
+                                if socket.get_mut().write_all(b"224 follows\r\n").await.is_err()
+                                    || socket.get_mut().write_all(&body).await.is_err()
+                                {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -627,12 +741,19 @@ async fn refusal_tree_date_probe(gzip: bool, corrupt_first: bool) {
     let downgraded = pool.servers[0].no_compress.load(Ordering::Relaxed);
     drop(pool);
     let asked = peer.stop().await;
-    let error = result.expect("production retry bound must precede the watchdog").expect_err("an inconsistent refusal tree must not certify empty coverage");
-    assert!(error.is_overview_budget(), "must retain the typed refusal rather than reach the fixture sentinel: {error}");
+    let error = result
+        .expect("production retry bound must precede the watchdog")
+        .expect_err("an inconsistent refusal tree must not certify empty coverage");
+    assert!(
+        error.is_overview_budget(),
+        "must retain the typed refusal rather than reach the fixture sentinel: {error}"
+    );
     assert_eq!(asked.len(), 128, "the complete operation, including plain fallback, has one literal attempt allowance");
     assert!(asked.iter().any(|&(_, a, b, _)| a == b), "empty singleton leaves must not reset the attempt allowance");
     for pair in asked.windows(2) {
-        if pair[0].1 < pair[0].2 { assert_ne!(pair[0].0, pair[1].0, "each refused connection must be discarded"); }
+        if pair[0].1 < pair[0].2 {
+            assert_ne!(pair[0].0, pair[1].0, "each refused connection must be discarded");
+        }
     }
     assert_eq!(downgraded, corrupt_first, "budget refusal alone must preserve compression policy");
     if corrupt_first {
@@ -662,12 +783,14 @@ fn date_probe_decompression_fallback_spends_the_same_attempt_allowance() {
 fn date_probe_deadline_covers_all_leaves_and_discards_the_busy_connection() {
     runtime().block_on(async {
         let peer = DateProbePeer::scripted(DateProbeScript::SlowLeaves).await;
-        let pool = peer.pool(false).with_timeout(Duration::from_millis(150));
-        let result = tokio::time::timeout(Duration::from_secs(3), pool.ends(0, "g", 1, 6400)).await;
+        let pool = peer.pool(false).with_timeout(Duration::from_millis(1500));
+        let result = tokio::time::timeout(Duration::from_secs(10), pool.ends(0, "g", 1, 6400)).await;
         let idle = pool.servers[0].idle.lock().unwrap().len();
         drop(pool);
         let asked = peer.stop().await;
-        let error = result.expect("whole-operation deadline must precede the watchdog").expect_err("individually timely leaves must still share one deadline");
+        let error = result
+            .expect("whole-operation deadline must precede the watchdog")
+            .expect_err("individually timely leaves must still share one deadline");
         assert!(error.is_timeout(), "the operation deadline must produce the typed timeout: {error}");
         assert_eq!(idle, 0, "a cancelled busy date lease must not be reused");
         assert_eq!(asked.iter().map(|&(_, a, b, _)| (a, b)).collect::<Vec<_>>(), [(1, 6400), (1, 3200)]);

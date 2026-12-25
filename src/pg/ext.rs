@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::natural_cache::par2_quota;
+pub use super::natural_cache::par2_quota::{Phase as Par2QuotaPhase, Retention as Par2Retention, Usage as Par2Usage};
 use anyhow::{Context, Result, bail, ensure};
 use postgres::Client;
 use sha2::{Digest, Sha256};
-use super::natural_cache::par2_quota;
-pub use super::natural_cache::par2_quota::{Phase as Par2QuotaPhase,Retention as Par2Retention,Usage as Par2Usage};
 
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -64,7 +64,6 @@ fn tables_of(tx: &mut postgres::Transaction<'_>) -> Result<Vec<String>> {
         .map(|r| r.get(0))
         .collect())
 }
-
 
 /// Every identity column of the ext tables set past the highest value in it, after rows came in with their own
 /// (a move, a restore), so the next row Postgres numbers doesn't take one of theirs.
@@ -115,14 +114,14 @@ pub struct Manifest {
     pub baseline: bool,
     /// Same-snapshot accounting of live optional PAR2 retention, not readiness.
     #[serde(default)]
-    pub par2_usage:Option<Par2Usage>,
+    pub par2_usage: Option<Par2Usage>,
     /// Backup SOURCE scope provenance, never authority to adopt that scope on restore.
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    pub source_par2_scope:Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_par2_scope: Option<String>,
     /// Restore returns the verified source manifest and explicit final policy
     /// result; source COPY row counts/checksums are never relabelled retained.
     #[serde(skip)]
-    pub restore_retention:Option<Par2Retention>,
+    pub restore_retention: Option<Par2Retention>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -199,9 +198,12 @@ pub fn dump(c: &mut Client, dir: &Path, keep: usize, allow_shrink: bool) -> Resu
             c.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
         let schema: String = tx.query_one("select current_schema()::text", &[])?.get(0);
         let version: i32 = tx.query_one("select coalesce(max(version), 0) from schema_migrations", &[])?.get(0);
-        let par2_usage=if par2_quota::installed(&mut tx)? {Some(par2_quota::usage(&mut tx)?)} else {None};
-        ensure!(par2_usage.is_none_or(|u|u.phase==par2_quota::Phase::Ready),"PAR2 retention is incomplete: finish maintenance before a qualified backup");
-        let source_par2_scope=super::par2_scope::source_scope(&mut tx)?;
+        let par2_usage = if par2_quota::installed(&mut tx)? { Some(par2_quota::usage(&mut tx)?) } else { None };
+        ensure!(
+            par2_usage.is_none_or(|u| u.phase == par2_quota::Phase::Ready),
+            "PAR2 retention is incomplete: finish maintenance before a qualified backup"
+        );
+        let source_par2_scope = super::par2_scope::source_scope(&mut tx)?;
         let names: Vec<String> = tables_of(&mut tx)?;
         if names.is_empty() {
             bail!("schema {schema} has no ext_* tables: nothing to dump (wrong schema, or not migrated)");
@@ -213,8 +215,7 @@ pub fn dump(c: &mut Client, dir: &Path, keep: usize, allow_shrink: bool) -> Resu
             let rows: i64 = tx.query_one(&format!("select count(*) from {}", quoted(&t)), &[])?.get(0);
             let pinned = match PINNED.iter().find(|(p, _)| *p == t) {
                 Some((_, kept)) => Some(
-                    tx.query_one(&format!("select count(*) from {} where {kept}", quoted(&t)), &[])?
-                        .get::<_, i64>(0),
+                    tx.query_one(&format!("select count(*) from {} where {kept}", quoted(&t)), &[])?.get::<_, i64>(0),
                 ),
                 None => None,
             };
@@ -223,8 +224,7 @@ pub fn dump(c: &mut Client, dir: &Path, keep: usize, allow_shrink: bool) -> Resu
             let out = std::fs::File::create(&path)?;
             let enc = zstd::Encoder::new(BufWriter::new(out), 6)?;
             let mut hashed = Hashed { inner: enc, sha: Sha256::new() };
-            let mut reader =
-                tx.copy_out(&format!("copy {} ({list}) to stdout (format binary)", quoted(&t)))?;
+            let mut reader = tx.copy_out(&format!("copy {} ({list}) to stdout (format binary)", quoted(&t)))?;
             std::io::copy(&mut reader, &mut hashed)?;
             drop(reader);
             let sha = format!("{:x}", hashed.sha.finalize());
@@ -238,8 +238,15 @@ pub fn dump(c: &mut Client, dir: &Path, keep: usize, allow_shrink: bool) -> Resu
             tables.push(Dumped { table: t, columns, rows, file, bytes, sha256: Some(sha), pinned });
         }
         tx.commit()?;
-        let m = Manifest { taken_at: stamp.clone(), schema_version: version, tables, baseline: allow_shrink,
-            par2_usage,source_par2_scope,restore_retention:None };
+        let m = Manifest {
+            taken_at: stamp.clone(),
+            schema_version: version,
+            tables,
+            baseline: allow_shrink,
+            par2_usage,
+            source_par2_scope,
+            restore_retention: None,
+        };
         if let Some(why) = shrank(&kept_manifests(dir), &m).filter(|_| !allow_shrink) {
             return Err(Shrank(why).into());
         }
@@ -321,29 +328,42 @@ const CHURNS: &[&str] = &["ext_http_cache"];
 /// only ever added to, so either is a sign of a wipe, a bad restore or a wrong schema, and such a dump mustn't push
 /// the good ones out of the rotation. Measured against the most any kept dump had, so a loss night after night is
 /// caught too.
-fn par2_table(table:&str)->bool {matches!(table,"ext_raw_par2"|"ext_raw_par2_files"|"ext_preserved_cache_rows")}
-fn par2_rows(manifest:&Manifest)->Option<u64> {
-    let mut rows=0u64;
+fn par2_table(table: &str) -> bool {
+    matches!(table, "ext_raw_par2" | "ext_raw_par2_files" | "ext_preserved_cache_rows")
+}
+fn par2_rows(manifest: &Manifest) -> Option<u64> {
+    let mut rows = 0u64;
     for table in &manifest.tables {
-        if !par2_table(&table.table) {continue;}
-        let n=if table.table=="ext_preserved_cache_rows" {table.rows.checked_sub(table.pinned?)?} else {table.rows};
-        rows=rows.checked_add(u64::try_from(n).ok()?)?;
+        if !par2_table(&table.table) {
+            continue;
+        }
+        let n =
+            if table.table == "ext_preserved_cache_rows" { table.rows.checked_sub(table.pinned?)? } else { table.rows };
+        rows = rows.checked_add(u64::try_from(n).ok()?)?;
     }
     Some(rows)
 }
-fn quota_shrink(kept:&[Manifest],now:&Manifest)->bool {
-    let Some(usage)=now.par2_usage else{return false};let Some(retained)=par2_rows(now) else{return false};
-    if retained!=usage.retained_rows {return false;}
+fn quota_shrink(kept: &[Manifest], now: &Manifest) -> bool {
+    let Some(usage) = now.par2_usage else { return false };
+    let Some(retained) = par2_rows(now) else { return false };
+    if retained != usage.retained_rows {
+        return false;
+    }
     kept.iter().all(|prior| {
-        let Some(old)=par2_rows(prior) else{return false};if retained>=old {return true;}
-        let previous=prior.par2_usage.map_or(0,|u|u.evicted_rows);
-        usage.evicted_rows.checked_sub(previous).is_some_and(|evicted|evicted>=old-retained)
+        let Some(old) = par2_rows(prior) else { return false };
+        if retained >= old {
+            return true;
+        }
+        let previous = prior.par2_usage.map_or(0, |u| u.evicted_rows);
+        usage.evicted_rows.checked_sub(previous).is_some_and(|evicted| evicted >= old - retained)
     })
 }
 
 fn shrank(kept: &[Manifest], now: &Manifest) -> Option<String> {
-    if kept.iter().any(|old|old.source_par2_scope!=now.source_par2_scope) {
-        return Some("PAR2 live cache scope changed: review archival receipt and select an explicit new dump baseline".into());
+    if kept.iter().any(|old| old.source_par2_scope != now.source_par2_scope) {
+        return Some(
+            "PAR2 live cache scope changed: review archival receipt and select an explicit new dump baseline".into(),
+        );
     }
     let mut most: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
     let mut most_pinned: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
@@ -364,14 +384,16 @@ fn shrank(kept: &[Manifest], now: &Manifest) -> Option<String> {
             return Some(format!("{table} has {now_pinned} rows kept forever, an earlier dump had {pinned}"));
         }
     }
-    let quota_shrink=quota_shrink(kept,now);
+    let quota_shrink = quota_shrink(kept, now);
     for (table, &rows) in &most {
         match now.tables.iter().find(|t| t.table == *table) {
             // gone is refused for a churning table too: only its row count may go down
             None => return Some(format!("{table} was in an earlier dump and is gone")),
             Some(_) if CHURNS.contains(table) => {}
-            Some(t) if par2_table(table) && t.rows<rows => {
-                if !quota_shrink {return Some(format!("{table} shrank without matching whole-inventory PAR2 retention"));}
+            Some(t) if par2_table(table) && t.rows < rows => {
+                if !quota_shrink {
+                    return Some(format!("{table} shrank without matching whole-inventory PAR2 retention"));
+                }
             }
             Some(t) if rows > 0 && (t.rows == 0 || t.rows * 10 < rows * 9) => {
                 return Some(format!("{table} has {} rows, an earlier dump had {rows}", t.rows));
@@ -430,8 +452,10 @@ pub fn restore(c: &mut Client, from: &Path, replace: bool) -> Result<Manifest> {
     }
     // Schema fence first, then accounting, then TRUNCATE table locks. Taking
     // quota while waiting for a live exclusive owner would reverse its order.
-    tx.query_one("select pg_advisory_xact_lock_shared(hashtext('atlas.indexer'),hashtext(current_schema()))",&[])?;
-    if par2_quota::installed(&mut tx)? {par2_quota::lock(&mut tx)?;}
+    tx.query_one("select pg_advisory_xact_lock_shared(hashtext('atlas.indexer'),hashtext(current_schema()))", &[])?;
+    if par2_quota::installed(&mut tx)? {
+        par2_quota::lock(&mut tx)?;
+    }
     // all or nothing: a dump missing a table would leave that table as it is beside restored ones
     let missing: Vec<String> =
         tables_of(&mut tx)?.into_iter().filter(|t| !m.tables.iter().any(|d| &d.table == t)).collect();
@@ -457,23 +481,32 @@ pub fn restore(c: &mut Client, from: &Path, replace: bool) -> Result<Manifest> {
         }
         let q = quoted(&t.table);
         let any: bool = tx.query_one(&format!("select exists (select 1 from {q})"), &[])?.get(0);
-        if any {
-            if !replace {
-                bail!("{} has rows: refused (--replace to empty it first)", t.table);
-            }
+        if any && !replace {
+            bail!("{} has rows: refused (--replace to empty it first)", t.table);
         }
         truncate.push(t.table.clone());
     }
     if truncate.iter().any(|table| table == "ext_predb_titles") {
         // Only these derived matcher/scan relations depend on replaced title
         // identities. Unrelated foreign keys must still refuse the restore.
-        for table in ["ext_predb_title_keys", "ext_predb_key_meta", "ext_predb_key_build", "predb_late_scan", "predb_late_matches"] {
+        for table in [
+            "ext_predb_title_keys",
+            "ext_predb_key_meta",
+            "ext_predb_key_build",
+            "predb_late_scan",
+            "predb_late_matches",
+        ] {
             let exists: bool = tx.query_one("select exists(select 1 from information_schema.tables where table_schema=current_schema() and table_name=$1 and table_type='BASE TABLE')", &[&table])?.get(0);
-            if exists && !truncate.iter().any(|name| name == table) { truncate.push(table.into()); }
+            if exists && !truncate.iter().any(|name| name == table) {
+                truncate.push(table.into());
+            }
         }
     }
     if !truncate.is_empty() {
-        tx.batch_execute(&format!("truncate {}", truncate.iter().map(|name| quoted(name)).collect::<Vec<_>>().join(", ")))?;
+        tx.batch_execute(&format!(
+            "truncate {}",
+            truncate.iter().map(|name| quoted(name)).collect::<Vec<_>>().join(", ")
+        ))?;
     }
     // Source/key writes invalidate completion metadata. Restore the snapshot
     // in dependency order so later triggers cannot erase verified earlier rows.
@@ -516,10 +549,15 @@ pub fn restore(c: &mut Client, from: &Path, replace: bool) -> Result<Manifest> {
         }
     }
     advance_counters(&mut tx)?;
-    m.restore_retention=par2_quota::finish_import_if_installed(&mut tx)?;
-    if let Some(ref retention)=m.restore_retention {
-        println!("  PAR2 restore retention: {} accounted rows before policy, {} retained rows, {} whole-inventory rows evicted; phase {:?}",
-            retention.before.retained_rows,retention.retained.retained_rows,retention.evicted_rows()?,retention.retained.phase);
+    m.restore_retention = par2_quota::finish_import_if_installed(&mut tx)?;
+    if let Some(ref retention) = m.restore_retention {
+        println!(
+            "  PAR2 restore retention: {} accounted rows before policy, {} retained rows, {} whole-inventory rows evicted; phase {:?}",
+            retention.before.retained_rows,
+            retention.retained.retained_rows,
+            retention.evicted_rows()?,
+            retention.retained.phase
+        );
     }
     tx.commit()?;
     Ok(m)
@@ -628,7 +666,11 @@ mod tests {
     fn pg_cache_fixture(c: &mut Client) {
         let mut tx = c.transaction().unwrap();
         durable(&mut tx).unwrap();
-        tx.execute("insert into ext_predb_titles(title,source,added_at) values('Some.Movie.2020.1080p.BluRay-GRP',3,10)", &[]).unwrap();
+        tx.execute(
+            "insert into ext_predb_titles(title,source,added_at) values('Some.Movie.2020.1080p.BluRay-GRP',3,10)",
+            &[],
+        )
+        .unwrap();
         tx.execute("insert into ext_http_cache(cache_key,source,url,status,body_zst,fetched_at) values('k','nzedb_archive','https://example.invalid/a',200,$1,5)", &[&vec![0_u8,255]]).unwrap();
         tx.commit().unwrap();
     }
@@ -654,7 +696,15 @@ mod tests {
             sha256: None,
             pinned: None,
         };
-        let m = |tables| Manifest { taken_at: String::new(), schema_version: 2, tables, baseline: false,par2_usage:None,source_par2_scope:None,restore_retention:None };
+        let m = |tables| Manifest {
+            taken_at: String::new(),
+            schema_version: 2,
+            tables,
+            baseline: false,
+            par2_usage: None,
+            source_par2_scope: None,
+            restore_retention: None,
+        };
         let kept = [
             m(vec![t("ext_a", 5000), t("ext_b", 3), t("ext_http_cache", 900)]),
             m(vec![t("ext_a", 4600), t("ext_b", 3), t("ext_http_cache", 10)]),
@@ -691,27 +741,72 @@ mod tests {
 
     #[test]
     fn backup_scope_change_requires_explicit_baseline_and_never_relabels_old_parity() {
-        let make=|scope|Manifest {taken_at:String::new(),schema_version:12,tables:vec![],baseline:false,par2_usage:None,source_par2_scope:scope,restore_retention:None};
-        let old=make(None);let new=make(Some("01".repeat(32)));
-        assert!(shrank(&[old],&new).unwrap().contains("scope changed"));
-        let old=make(Some("01".repeat(32)));assert!(shrank(&[old],&new).is_none());
+        let make = |scope| Manifest {
+            taken_at: String::new(),
+            schema_version: 12,
+            tables: vec![],
+            baseline: false,
+            par2_usage: None,
+            source_par2_scope: scope,
+            restore_retention: None,
+        };
+        let old = make(None);
+        let new = make(Some("01".repeat(32)));
+        assert!(shrank(&[old], &new).unwrap().contains("scope changed"));
+        let old = make(Some("01".repeat(32)));
+        assert!(shrank(&[old], &new).is_none());
     }
 
     #[test]
     fn backup_shrink_accepts_only_accounted_par2_eviction_and_pins_other_preserved_families() {
-        let table=|name:&str,rows,pinned|Dumped {table:name.into(),columns:vec![],rows,file:format!("{name}.copy.zst"),bytes:0,sha256:None,pinned};
-        let manifest=|files,preserved,pinned,evicted|Manifest {taken_at:String::new(),schema_version:11,
-          tables:vec![table("ext_raw_par2",0,None),table("ext_raw_par2_files",files,None),table("ext_preserved_cache_rows",preserved,Some(pinned)),table("ext_predb_titles",3,None)],
-          baseline:false,par2_usage:Some(par2_quota::Usage {phase:par2_quota::Phase::Ready,retained_rows:(files+preserved-pinned) as u64,
-            evicted_rows:evicted,..Default::default()}),source_par2_scope:None,restore_retention:None};
-        let old=manifest(10,10,5,0);let kept=[old];
-        assert!(shrank(&kept,&manifest(2,7,5,11)).is_none(),"11 actual optional rows evicted, all essential variants remain");
-        assert!(shrank(&kept,&manifest(2,7,5,10)).is_some(),"counter does not explain the drop");
-        assert!(shrank(&kept,&manifest(2,7,4,100)).is_some(),"even a large PAR2 counter cannot hide one non-PAR2 preserved loss");
-        let mut no_proof=manifest(2,7,5,11);no_proof.par2_usage=None;assert!(shrank(&kept,&no_proof).is_some());
-        let mut bad_count=manifest(2,7,5,11);bad_count.par2_usage.as_mut().unwrap().retained_rows=1;assert!(shrank(&kept,&bad_count).is_some());
-        let mut essential_loss=manifest(2,7,5,11);essential_loss.tables.iter_mut().find(|t|t.table=="ext_predb_titles").unwrap().rows=0;
-        assert!(shrank(&kept,&essential_loss).is_some(),"PreDB is never a churning family");
+        let table = |name: &str, rows, pinned| Dumped {
+            table: name.into(),
+            columns: vec![],
+            rows,
+            file: format!("{name}.copy.zst"),
+            bytes: 0,
+            sha256: None,
+            pinned,
+        };
+        let manifest = |files, preserved, pinned, evicted| Manifest {
+            taken_at: String::new(),
+            schema_version: 11,
+            tables: vec![
+                table("ext_raw_par2", 0, None),
+                table("ext_raw_par2_files", files, None),
+                table("ext_preserved_cache_rows", preserved, Some(pinned)),
+                table("ext_predb_titles", 3, None),
+            ],
+            baseline: false,
+            par2_usage: Some(par2_quota::Usage {
+                phase: par2_quota::Phase::Ready,
+                retained_rows: (files + preserved - pinned) as u64,
+                evicted_rows: evicted,
+                ..Default::default()
+            }),
+            source_par2_scope: None,
+            restore_retention: None,
+        };
+        let old = manifest(10, 10, 5, 0);
+        let kept = [old];
+        assert!(
+            shrank(&kept, &manifest(2, 7, 5, 11)).is_none(),
+            "11 actual optional rows evicted, all essential variants remain"
+        );
+        assert!(shrank(&kept, &manifest(2, 7, 5, 10)).is_some(), "counter does not explain the drop");
+        assert!(
+            shrank(&kept, &manifest(2, 7, 4, 100)).is_some(),
+            "even a large PAR2 counter cannot hide one non-PAR2 preserved loss"
+        );
+        let mut no_proof = manifest(2, 7, 5, 11);
+        no_proof.par2_usage = None;
+        assert!(shrank(&kept, &no_proof).is_some());
+        let mut bad_count = manifest(2, 7, 5, 11);
+        bad_count.par2_usage.as_mut().unwrap().retained_rows = 1;
+        assert!(shrank(&kept, &bad_count).is_some());
+        let mut essential_loss = manifest(2, 7, 5, 11);
+        essential_loss.tables.iter_mut().find(|t| t.table == "ext_predb_titles").unwrap().rows = 0;
+        assert!(shrank(&kept, &essential_loss).is_some(), "PreDB is never a churning family");
     }
 
     #[test]
@@ -768,25 +863,42 @@ mod tests {
         let mut c = target.pool.get().unwrap();
         pg_cache_fixture(&mut c);
         let mut tx = c.transaction().unwrap();
-        assert!(matches!(super::super::predb_cache::advance_in(&mut tx, 16).unwrap(), super::super::predb_cache::BuildStatus::Ready(_)));
+        assert!(matches!(
+            super::super::predb_cache::advance_in(&mut tx, 16).unwrap(),
+            super::super::predb_cache::BuildStatus::Ready(_)
+        ));
         tx.commit().unwrap();
-        let original: (i64,i64) = { let row = c.query_one("select revision,key_rows from ext_predb_key_meta", &[]).unwrap(); (row.get(0),row.get(1)) };
+        let original: (i64, i64) = {
+            let row = c.query_one("select revision,key_rows from ext_predb_key_meta", &[]).unwrap();
+            (row.get(0), row.get(1))
+        };
         assert!(original.1 > 0);
         let dump = dump(&mut c, &dir.path().join("dumps"), 3, false).unwrap();
         c.batch_execute("insert into predb_late_scan(singleton,title_id,title_revision,names_revision) values(true,1,1,1);
             create table unrelated_reference(title_id bigint references ext_predb_titles(id)); insert into unrelated_reference values(1)").unwrap();
         assert!(restore(&mut c, &dump, true).is_err(), "unrelated FK remains a blocker, never CASCADE");
-        assert_eq!(c.query_one("select count(*) from predb_late_scan", &[]).unwrap().get::<_,i64>(0), 1, "failed restore rolls back derived-state reset");
-        assert_eq!(c.query_one("select count(*) from unrelated_reference", &[]).unwrap().get::<_,i64>(0), 1);
+        assert_eq!(
+            c.query_one("select count(*) from predb_late_scan", &[]).unwrap().get::<_, i64>(0),
+            1,
+            "failed restore rolls back derived-state reset"
+        );
+        assert_eq!(c.query_one("select count(*) from unrelated_reference", &[]).unwrap().get::<_, i64>(0), 1);
         c.batch_execute("drop table unrelated_reference").unwrap();
         assert!(restore(&mut c, &dump, false).is_err(), "replacement still requires explicit admission");
         c.execute("update ext_predb_titles set title='Changed-GRP' where id=1", &[]).unwrap();
         restore(&mut c, &dump, true).unwrap();
-        assert_eq!(c.query_one("select title from ext_predb_titles where id=1", &[]).unwrap().get::<_,String>(0), "Some.Movie.2020.1080p.BluRay-GRP");
-        assert_eq!(c.query_one("select count(*) from predb_late_scan", &[]).unwrap().get::<_,i64>(0), 0);
+        assert_eq!(
+            c.query_one("select title from ext_predb_titles where id=1", &[]).unwrap().get::<_, String>(0),
+            "Some.Movie.2020.1080p.BluRay-GRP"
+        );
+        assert_eq!(c.query_one("select count(*) from predb_late_scan", &[]).unwrap().get::<_, i64>(0), 0);
         let row = c.query_one("select revision,key_rows from ext_predb_key_meta", &[]).unwrap();
-        assert_eq!((row.get::<_,i64>(0),row.get::<_,i64>(1)), original, "restore invalidation triggers cannot erase the restored completion record");
-        assert_eq!(c.query_one("select count(*) from ext_predb_title_keys", &[]).unwrap().get::<_,i64>(0), original.1);
+        assert_eq!(
+            (row.get::<_, i64>(0), row.get::<_, i64>(1)),
+            original,
+            "restore invalidation triggers cannot erase the restored completion record"
+        );
+        assert_eq!(c.query_one("select count(*) from ext_predb_title_keys", &[]).unwrap().get::<_, i64>(0), original.1);
     }
 
     #[test]
@@ -808,8 +920,13 @@ mod tests {
             let mut c = target.pool.get().unwrap();
             // Exercise both a fresh uncalled sequence and genuine higher
             // sequence history, never a hand-inserted completion record.
-            let prior = c.query("select nextval('ext_predb_key_revision') from generate_series(1::bigint,$1::bigint)", &[&prior_calls]).unwrap();
-            let prior_revision = prior.last().map(|row| row.get::<_,i64>(0)).unwrap_or(0);
+            let prior = c
+                .query(
+                    "select nextval('ext_predb_key_revision') from generate_series(1::bigint,$1::bigint)",
+                    &[&prior_calls],
+                )
+                .unwrap();
+            let prior_revision = prior.last().map(|row| row.get::<_, i64>(0)).unwrap_or(0);
             restore(&mut c, &dump, false).unwrap();
             let mut tx = c.transaction().unwrap();
             super::super::predb_cache::verify_read_in(&mut tx, restored_revision).unwrap();
@@ -821,10 +938,16 @@ mod tests {
                 _ => panic!("tiny changed index must reach actual EOF"),
             };
             tx.commit().unwrap();
-            assert!(changed_revision > restored_revision && changed_revision > prior_revision, "completed change cannot reuse restored or prior revision");
+            assert!(
+                changed_revision > restored_revision && changed_revision > prior_revision,
+                "completed change cannot reuse restored or prior revision"
+            );
             let mut tx = c.transaction().unwrap();
             let stale = super::super::predb_cache::verify_read_in(&mut tx, restored_revision).unwrap_err();
-            assert!(stale.downcast_ref::<super::super::predb_cache::StaleRead>().is_some(), "stale lookup is rejected with the typed settlement refusal");
+            assert!(
+                stale.downcast_ref::<super::super::predb_cache::StaleRead>().is_some(),
+                "stale lookup is rejected with the typed settlement refusal"
+            );
             tx.rollback().unwrap();
         }
     }

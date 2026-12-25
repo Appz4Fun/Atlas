@@ -436,8 +436,8 @@ mod tests {
 
     #[test]
     fn native_metadata_promotion_keeps_newer_tried_counts_and_resets_on_growth() {
-        let Some(schema)=crate::pg::testing::Schema::new() else {return};
-        let runtime=crate::pg::stage_queue_tests::runtime(&schema);
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
         runtime.owner.with(|client| {
             let epoch:i64=client.query_one("insert into linker_epochs(logical_now,phase) values(1,'ack') returning id",&[])?.get(0);
             client.batch_execute("insert into linker_uploads values('xref-upload-fixture','example.group',0,1,1,7,9,1)")?;
@@ -452,7 +452,8 @@ mod tests {
             assert!(!ack_step(client,epoch,1)?);
             let row=client.query_one("select generation,probed from linker_uploads",&[])?;
             assert_eq!((row.get::<_,i64>(0),row.get::<_,i64>(1)),(8,0));Ok(())
-        }).unwrap();runtime.owner.close();
+        }).unwrap();
+        runtime.owner.close();
     }
 
     #[test]

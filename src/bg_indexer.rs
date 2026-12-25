@@ -195,9 +195,9 @@ impl Stats {
         (max(&a_speeds), max(&b_speeds), avg(&a_speeds), avg(&b_speeds))
     }
 
-    pub(crate) fn retain_final_services(&mut self,services:crate::postprocess::native::FinalCounters,pool:u64) {
-        crate::metrics::report_service_counters(services.stage.as_ref(),services.predb.as_ref(),pool);
-        self.final_services=Some(services);
+    pub(crate) fn retain_final_services(&mut self, services: crate::postprocess::native::FinalCounters, pool: u64) {
+        crate::metrics::report_service_counters(services.stage.as_ref(), services.predb.as_ref(), pool);
+        self.final_services = Some(services);
     }
 
     pub(crate) fn write(&self, group: &str, mode: &str, running: bool, idle: bool) {
@@ -237,13 +237,22 @@ impl Stats {
         let mut data = data;
         if let Some(map) = data.as_object_mut() {
             map.extend(self.extra.clone());
-            let stage=self.final_services.as_ref().map(|services|services.stage.as_ref().cloned().unwrap_or(serde_json::Value::Null))
-                .unwrap_or_else(||crate::postprocess::native::stats_snapshot().unwrap_or(serde_json::Value::Null));
-            map.insert("postprocess".into(),stage);
-            map.insert("predb".into(),self.final_services.as_ref().and_then(|services|services.predb.as_ref().cloned()).unwrap_or(serde_json::Value::Null));
+            let stage = self
+                .final_services
+                .as_ref()
+                .map(|services| services.stage.as_ref().cloned().unwrap_or(serde_json::Value::Null))
+                .unwrap_or_else(|| crate::postprocess::native::stats_snapshot().unwrap_or(serde_json::Value::Null));
+            map.insert("postprocess".into(), stage);
+            map.insert(
+                "predb".into(),
+                self.final_services
+                    .as_ref()
+                    .and_then(|services| services.predb.as_ref().cloned())
+                    .unwrap_or(serde_json::Value::Null),
+            );
         }
 
-        if let Ok(bytes)=crate::postprocess::native::stats_json(&data) {
+        if let Ok(bytes) = crate::postprocess::native::stats_json(&data) {
             let _ = write_atomic(&paths::stats_file(), bytes);
         }
     }
@@ -300,10 +309,10 @@ fn say_blocked(blocked: &[String]) {
 }
 
 /// Per-server round-robin position and the one-worker priority obligation.
-#[derive(Clone,Copy,Default)]
+#[derive(Clone, Copy, Default)]
 struct GroupTurn {
-    next:usize,
-    ordinary_due:bool,
+    next: usize,
+    ordinary_due: bool,
 }
 
 /// State shared by the scheduler's workers for one set of servers.
@@ -520,9 +529,9 @@ impl Scheduler {
     /// server's connections stay busy.
     /// Half the workers may take media priority. A lone worker alternates
     /// priority with round robin instead of reserving its only slot forever.
-    fn media_share(&self, server: usize, turn:&GroupTurn) -> usize {
-        let workers=self.workers_of(server);
-        if workers==1&&turn.ordinary_due {0}else{(workers/2).max(1)}
+    fn media_share(&self, server: usize, turn: &GroupTurn) -> usize {
+        let workers = self.workers_of(server);
+        if workers == 1 && turn.ordinary_due { 0 } else { (workers / 2).max(1) }
     }
 
     /// workers of `server` that run day chunks ahead of its due groups at once (`next_work`): one per
@@ -626,10 +635,10 @@ impl Scheduler {
         // server's workers on them, so the round robin always moves
         let media = self.media.read().unwrap();
         let on_media = media.iter().filter(|g| busy.contains_key(*g) && on(g) == Some(server)).count();
-        if on_media < self.media_share(server,turn)
+        if on_media < self.media_share(server, turn)
             && let Some(g) = media.iter().find(|g| groups.contains(g) && free(g))
         {
-            turn.ordinary_due=self.workers_of(server)==1;
+            turn.ordinary_due = self.workers_of(server) == 1;
             busy.insert(g.clone(), server);
             return Some(g.clone());
         }
@@ -642,7 +651,8 @@ impl Scheduler {
                 continue;
             }
 
-            turn.next = idx + 1;turn.ordinary_due=false;
+            turn.next = idx + 1;
+            turn.ordinary_due = false;
             busy.insert(g.clone(), server);
             return Some(g.clone());
         }
@@ -703,13 +713,13 @@ impl Scheduler {
         // a group big releases come from goes as soon as it's due, like `take_group` says
         let media = self.media.read().unwrap();
         let on_media = media.iter().filter(|g| busy.contains_key(*g) && on(g, &view) == Some(server)).count();
-        if on_media < self.media_share(server,turn)
+        if on_media < self.media_share(server, turn)
             && let Some(g) = media.iter().find(|g| cache.idx.contains_key(*g) && free(g, &view))
         {
             if !failed.contains_key(g) {
                 view.keep(cache.order(g), g, server);
             }
-            turn.ordinary_due=self.workers_of(server)==1;
+            turn.ordinary_due = self.workers_of(server) == 1;
             busy.insert(g.clone(), server);
             return Some(g.clone());
         }
@@ -735,7 +745,8 @@ impl Scheduler {
             if !free(g, &view) {
                 continue;
             }
-            turn.next = i as usize + 1;turn.ordinary_due=false;
+            turn.next = i as usize + 1;
+            turn.ordinary_due = false;
             if !failed.contains_key(g) {
                 view.keep(cache.order_at(i as usize), g, server);
             }
@@ -780,7 +791,8 @@ impl Scheduler {
             if !order[..at].iter().all(|&s| s == now_on || full(s)) {
                 continue;
             }
-            turn.next = i as usize + 1;turn.ordinary_due=false;
+            turn.next = i as usize + 1;
+            turn.ordinary_due = false;
             view.assign(g, server);
             busy.insert(g.clone(), server);
             return Some(g.clone());
@@ -1266,7 +1278,8 @@ async fn native_media_counts(
         std::thread::scope(|scope| {
             scope
                 .spawn(move || -> anyhow::Result<()> {
-                    let mut service = crate::pg::media_counts::Service::new(&owner, db.clone(), &headers).context("native startup media counts")?;
+                    let mut service = crate::pg::media_counts::Service::new(&owner, db.clone(), &headers)
+                        .context("native startup media counts")?;
                     while !cancelled.load(Ordering::Acquire) && !sched.stopping() {
                         match service.tick().context("native media counts tick")? {
                             crate::pg::media_counts::Tick::Stored => {
@@ -1292,13 +1305,17 @@ async fn native_media_counts(
                 && observed_owner.stop.load(Ordering::Acquire)
                 && observed_owner.failure().is_none() => {}
         Ok(Ok(Err(error))) => {
-            eprintln!("native daily media counts failed; prior_failure={:?}; cause={}",observed_owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+            eprintln!(
+                "native daily media counts failed; prior_failure={:?}; cause={}",
+                observed_owner.failure(),
+                crate::pg::linker_runtime::failure_diagnostic(&error)
+            );
             observed_owner.fail(crate::pg::outage::classify(&error));
-        },
+        }
         Ok(Err(_)) | Err(_) => {
-            eprintln!("native daily media counts join failed; prior_failure={:?}",observed_owner.failure());
+            eprintln!("native daily media counts join failed; prior_failure={:?}", observed_owner.failure());
             observed_owner.fail(crate::pg::outage::Failure::Fatal);
-        },
+        }
     }
 }
 
@@ -1423,8 +1440,8 @@ async fn run_servers(
     native: &NativeRuntime,
 ) -> anyhow::Result<()> {
     let runtime = native;
-    stats.lock().unwrap().final_services=None;
-    let service_drain=Arc::new(crate::postprocess::native::Drain::new(&runtime.owner)?);
+    stats.lock().unwrap().final_services = None;
+    let service_drain = Arc::new(crate::postprocess::native::Drain::new(&runtime.owner)?);
     let stop = runtime.owner.stop.clone();
     let servers = usable_servers(config);
     let groups = config.tracked_groups();
@@ -1543,7 +1560,11 @@ async fn run_servers(
                 .await
                 {
                     if !s.ctx.stop.load(Ordering::Acquire) {
-                        eprintln!("native storage health failed; prior_failure={:?}; cause={}",owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+                        eprintln!(
+                            "native storage health failed; prior_failure={:?}; cause={}",
+                            owner.failure(),
+                            crate::pg::linker_runtime::failure_diagnostic(&error)
+                        );
                         owner.fail(crate::pg::outage::classify(&error));
                     }
                     return;
@@ -1574,10 +1595,12 @@ async fn run_servers(
     // Every task is joined. This reads retained in-memory event sources only;
     // the stopped/failed owner is never used for a final queue/PreDB query.
     {
-        let final_services=service_drain.take_after_join(&runtime.owner)?;
-        let mut stats=sched.stats.lock().unwrap();
-        if let Some(services)=final_services {stats.retain_final_services(services,sched.ctx.pool.id());}
-        stats.write("",&config.index_mode,false,true);
+        let final_services = service_drain.take_after_join(&runtime.owner)?;
+        let mut stats = sched.stats.lock().unwrap();
+        if let Some(services) = final_services {
+            stats.retain_final_services(services, sched.ctx.pool.id());
+        }
+        stats.write("", &config.index_mode, false, true);
     }
 
     // Native admission and service tasks have drained before the final Db clone goes away.
@@ -1594,7 +1617,7 @@ async fn run_servers(
 }
 
 #[cfg(test)]
-#[path="bg_indexer_counter_drain_tests.rs"]
+#[path = "bg_indexer_counter_drain_tests.rs"]
 mod counter_drain_tests;
 
 fn native_preflight_exit(
@@ -1864,7 +1887,11 @@ fn run_native(config: Config, storage: crate::pg::StorageConfig, stop: Arc<Atomi
             Ok(keeper) => {
                 let result = index(current.clone(), stop.clone(), native);
                 if let Err(error) = keeper.finish() {
-                    eprintln!("native word keeper lifecycle failed; prior_failure={:?}; cause={}",owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+                    eprintln!(
+                        "native word keeper lifecycle failed; prior_failure={:?}; cause={}",
+                        owner.failure(),
+                        crate::pg::linker_runtime::failure_diagnostic(&error)
+                    );
                     owner.fail(classify(&error));
                 }
                 result
@@ -1878,7 +1905,11 @@ fn run_native(config: Config, storage: crate::pg::StorageConfig, stop: Arc<Atomi
                 0
             }
             Err(error) => {
-                eprintln!("native word keeper lifecycle failed; prior_failure={:?}; cause={}",owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+                eprintln!(
+                    "native word keeper lifecycle failed; prior_failure={:?}; cause={}",
+                    owner.failure(),
+                    crate::pg::linker_runtime::failure_diagnostic(&error)
+                );
                 owner.fail(classify(&error));
                 drop(native);
                 1
@@ -1975,7 +2006,11 @@ fn index(config: Config, stop: Arc<AtomicBool>, native: NativeRuntime) -> i32 {
         ) {
             Ok(observer) => Some(observer),
             Err(error) => {
-                eprintln!("native catalog observer lifecycle failed; prior_failure={:?}; cause={}",native.owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+                eprintln!(
+                    "native catalog observer lifecycle failed; prior_failure={:?}; cause={}",
+                    native.owner.failure(),
+                    crate::pg::linker_runtime::failure_diagnostic(&error)
+                );
                 native.owner.fail(crate::pg::outage::classify(&error));
                 ui::error("native catalog observer could not start");
                 return 1;
@@ -1988,7 +2023,11 @@ fn index(config: Config, stop: Arc<AtomicBool>, native: NativeRuntime) -> i32 {
     if let Some(observer) = observer
         && let Err(error) = observer.finish()
     {
-        eprintln!("native catalog observer lifecycle failed; prior_failure={:?}; cause={}",native.owner.failure(),crate::pg::linker_runtime::failure_diagnostic(&error));
+        eprintln!(
+            "native catalog observer lifecycle failed; prior_failure={:?}; cause={}",
+            native.owner.failure(),
+            crate::pg::linker_runtime::failure_diagnostic(&error)
+        );
         native.owner.fail(crate::pg::outage::classify(&error));
         code = 1;
     }
@@ -2615,7 +2654,7 @@ mod tests {
             let wait = sched.wait_until.lock().unwrap();
             let failed = sched.failed.lock().unwrap();
             let turn = sched.next.lock().unwrap().get(&server).copied().unwrap_or_default();
-            let next=turn.next;
+            let next = turn.next;
             let view = pool.rank_view();
             let now = Instant::now();
             let resting = |g: &String| wait.get(g).is_some_and(|u| *u > now);
@@ -2628,7 +2667,7 @@ mod tests {
             let free = |g: &String| !busy.contains_key(g) && !resting(g) && on(g) == Some(server);
             let media = sched.media.read().unwrap();
             let on_media = media.iter().filter(|g| busy.contains_key(*g) && on(g) == Some(server)).count();
-            if on_media < sched.media_share(server,&turn)
+            if on_media < sched.media_share(server, &turn)
                 && let Some(g) = media.iter().find(|g| groups.contains(g) && free(g))
             {
                 return Some(g.clone());
@@ -2735,66 +2774,105 @@ mod tests {
         assert_eq!(take(), None, "a group no longer indexed is never taken");
     }
 
-    fn media_fair_scheduler(ranked:bool,workers:usize)->Scheduler {
-        let pool=Pool::new(&[UsenetServer::new("owned-scheduler.test","fixture","fixture",119)])
-            .with_ranking(&crate::config::IndexingConfig {ranked,..Default::default()},None);
-        let groups=["a","m0","b","m1","c"].into_iter().map(str::to_owned).collect();
-        let mut sched=scheduler(pool,groups);sched.plan=vec![(0,workers)];
-        *sched.media.write().unwrap()=vec!["m0".into(),"m1".into()];
-        for group in ["a","m0","b","m1","c"] {assert!(!sched.ctx.states.is_idle(group),"fixture groups remain due");}
+    fn media_fair_scheduler(ranked: bool, workers: usize) -> Scheduler {
+        let pool = Pool::new(&[UsenetServer::new("owned-scheduler.test", "fixture", "fixture", 119)])
+            .with_ranking(&crate::config::IndexingConfig { ranked, ..Default::default() }, None);
+        let groups = ["a", "m0", "b", "m1", "c"].into_iter().map(str::to_owned).collect();
+        let mut sched = scheduler(pool, groups);
+        sched.plan = vec![(0, workers)];
+        *sched.media.write().unwrap() = vec!["m0".into(), "m1".into()];
+        for group in ["a", "m0", "b", "m1", "c"] {
+            assert!(!sched.ctx.states.is_idle(group), "fixture groups remain due");
+        }
         sched
     }
 
-    fn lone_media_rotation(ranked:bool) {
-        let sched=media_fair_scheduler(ranked,1);let mut picked=Vec::new();
+    fn lone_media_rotation(ranked: bool) {
+        let sched = media_fair_scheduler(ranked, 1);
+        let mut picked = Vec::new();
         for _ in 0..30 {
-            let group=sched.take_group(0).expect("every fixture group remains due");
-            sched.finish(&group,0,false,Ok(Progress {articles:1,..Default::default()}));picked.push(group);
+            let group = sched.take_group(0).expect("every fixture group remains due");
+            sched.finish(&group, 0, false, Ok(Progress { articles: 1, ..Default::default() }));
+            picked.push(group);
         }
-        assert_eq!(picked[0],"m0","a lone worker still gives priority media the first turn");
-        for window in picked.chunks_exact(10) {
-            let ordinary=window.iter().filter(|g|matches!(g.as_str(),"a"|"b"|"c")).map(String::as_str).collect::<Vec<_>>();
-            assert_eq!(ordinary,["a","b","c"],"always-due priority work cannot starve or reorder ordinary round robin");
-            assert!(window.iter().any(|g|g=="m1"),"lower-priority media also receives a round-robin pass");
-            assert!(window.iter().filter(|g|g.as_str()=="m0").count()>1,"priority remains active");
+        assert_eq!(picked[0], "m0", "a lone worker still gives priority media the first turn");
+        for window in picked.as_chunks::<10>().0 {
+            let ordinary =
+                window.iter().filter(|g| matches!(g.as_str(), "a" | "b" | "c")).map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(
+                ordinary,
+                ["a", "b", "c"],
+                "always-due priority work cannot starve or reorder ordinary round robin"
+            );
+            assert!(window.iter().any(|g| g == "m1"), "lower-priority media also receives a round-robin pass");
+            assert!(window.iter().filter(|g| g.as_str() == "m0").count() > 1, "priority remains active");
         }
     }
     #[test]
-    fn unranked_lone_worker_rotates_ordinary_groups_under_continuous_media_backfill() {lone_media_rotation(false);}
+    fn unranked_lone_worker_rotates_ordinary_groups_under_continuous_media_backfill() {
+        lone_media_rotation(false);
+    }
     #[test]
-    fn ranked_lone_worker_rotates_ordinary_groups_under_continuous_media_backfill() {lone_media_rotation(true);}
+    fn ranked_lone_worker_rotates_ordinary_groups_under_continuous_media_backfill() {
+        lone_media_rotation(true);
+    }
 
-    fn concurrent_media_rotation(ranked:bool) {
-        for workers in [2,3,4] {
-            let sched=media_fair_scheduler(ranked,workers);
-            let mut held=(0..workers).map(|_|sched.take_group(0).expect("configured worker has due work")).collect::<Vec<_>>();
-            assert_eq!(held[0],"m0");assert!(held.iter().any(|g|matches!(g.as_str(),"a"|"b"|"c")));
-            let mut ordinary=HashSet::new();let mut media=HashSet::new();
-            for _ in 0..20 {for slot in &mut held {
-                if matches!(slot.as_str(),"m0"|"m1"){media.insert(slot.clone());}else{ordinary.insert(slot.clone());}
-                sched.finish(slot,0,false,Ok(Progress {articles:1,..Default::default()}));
-                *slot=sched.take_group(0).expect("completed slots keep serving real due groups");
-            }}
-            assert_eq!(ordinary,HashSet::from(["a".to_owned(),"b".to_owned(),"c".to_owned()]));
-            assert_eq!(media,HashSet::from(["m0".to_owned(),"m1".to_owned()]));
+    fn concurrent_media_rotation(ranked: bool) {
+        for workers in [2, 3, 4] {
+            let sched = media_fair_scheduler(ranked, workers);
+            let mut held =
+                (0..workers).map(|_| sched.take_group(0).expect("configured worker has due work")).collect::<Vec<_>>();
+            assert_eq!(held[0], "m0");
+            assert!(held.iter().any(|g| matches!(g.as_str(), "a" | "b" | "c")));
+            let mut ordinary = HashSet::new();
+            let mut media = HashSet::new();
+            for _ in 0..20 {
+                for slot in &mut held {
+                    if matches!(slot.as_str(), "m0" | "m1") {
+                        media.insert(slot.clone());
+                    } else {
+                        ordinary.insert(slot.clone());
+                    }
+                    sched.finish(slot, 0, false, Ok(Progress { articles: 1, ..Default::default() }));
+                    *slot = sched.take_group(0).expect("completed slots keep serving real due groups");
+                }
+            }
+            assert_eq!(ordinary, HashSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()]));
+            assert_eq!(media, HashSet::from(["m0".to_owned(), "m1".to_owned()]));
         }
     }
     #[test]
-    fn unranked_multiple_workers_keep_media_priority_and_ordinary_rotation() {concurrent_media_rotation(false);}
+    fn unranked_multiple_workers_keep_media_priority_and_ordinary_rotation() {
+        concurrent_media_rotation(false);
+    }
     #[test]
-    fn ranked_multiple_workers_keep_media_priority_and_ordinary_rotation() {concurrent_media_rotation(true);}
+    fn ranked_multiple_workers_keep_media_priority_and_ordinary_rotation() {
+        concurrent_media_rotation(true);
+    }
 
     #[test]
     fn blocked_scheduler_look_does_not_spend_a_lone_workers_round_robin_turn() {
-        for ranked in [false,true] {
-            let sched=media_fair_scheduler(ranked,1);let priority=sched.take_group(0).unwrap();assert_eq!(priority,"m0");
+        for ranked in [false, true] {
+            let sched = media_fair_scheduler(ranked, 1);
+            let priority = sched.take_group(0).unwrap();
+            assert_eq!(priority, "m0");
             // An ineligible look starts nothing. Simulate other in-flight groups
             // with actual scheduler busy markers, without clocks or SQL facts.
-            {let groups=sched.groups.read().unwrap();let mut busy=sched.busy.lock().unwrap();for g in groups.iter(){busy.insert(g.clone(),0);}}
-            assert_eq!(sched.take_group(0),None);
-            sched.busy.lock().unwrap().retain(|g,_|g=="m0");
-            sched.finish(&priority,0,false,Ok(Progress {articles:1,..Default::default()}));
-            assert_eq!(sched.take_group(0).as_deref(),Some("a"),"the owed ordinary turn survives an unsuccessful look");
+            {
+                let groups = sched.groups.read().unwrap();
+                let mut busy = sched.busy.lock().unwrap();
+                for g in groups.iter() {
+                    busy.insert(g.clone(), 0);
+                }
+            }
+            assert_eq!(sched.take_group(0), None);
+            sched.busy.lock().unwrap().retain(|g, _| g == "m0");
+            sched.finish(&priority, 0, false, Ok(Progress { articles: 1, ..Default::default() }));
+            assert_eq!(
+                sched.take_group(0).as_deref(),
+                Some("a"),
+                "the owed ordinary turn survives an unsuccessful look"
+            );
         }
     }
 

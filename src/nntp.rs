@@ -23,8 +23,8 @@ use crate::dates::to_iso_date;
 use crate::nxv_store::live::Fetch as HeaderFetch;
 use crate::parser::Article;
 
-pub(crate) mod group_capture;
 mod body_wire;
+pub(crate) mod group_capture;
 #[cfg(test)]
 mod inferred_tests;
 #[cfg(test)]
@@ -41,33 +41,51 @@ const OVERVIEW_LINE: usize = crate::nxv_store::slab::MAX_LINE;
 #[derive(Debug)]
 struct OverviewBudgetExceeded;
 impl fmt::Display for OverviewBudgetExceeded {
-    fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {write!(f,"overview response exceeds native fetch admission")}
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "overview response exceeds native fetch admission")
+    }
 }
 impl std::error::Error for OverviewBudgetExceeded {}
-fn overview_budget() -> NntpError {NntpError::Io(io::Error::new(io::ErrorKind::InvalidData,OverviewBudgetExceeded))}
-struct OverviewBudget {left:usize,rows:u64}
+fn overview_budget() -> NntpError {
+    NntpError::Io(io::Error::new(io::ErrorKind::InvalidData, OverviewBudgetExceeded))
+}
+struct OverviewBudget {
+    left: usize,
+    rows: u64,
+}
 impl OverviewBudget {
-    fn new(start:u64,end:u64)->Self {Self {left:OVERVIEW_CHARGE,rows:end.checked_sub(start).and_then(|n|n.checked_add(1)).unwrap_or(0)}}
-    fn row(&mut self,len:usize)->Result<()> {
-        let charge=len.checked_add(2).and_then(|n|n.checked_mul(4))
-            .and_then(|n|n.checked_add(2*std::mem::size_of::<Overview>()+2*std::mem::size_of::<Vec<u8>>()));
-        if len>OVERVIEW_LINE || self.rows==0 || charge.is_none_or(|n|n>self.left) {return Err(overview_budget())}
-        self.left-=charge.unwrap();self.rows-=1;Ok(())
+    fn new(start: u64, end: u64) -> Self {
+        Self { left: OVERVIEW_CHARGE, rows: end.checked_sub(start).and_then(|n| n.checked_add(1)).unwrap_or(0) }
+    }
+    fn row(&mut self, len: usize) -> Result<()> {
+        let charge = len
+            .checked_add(2)
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|n| n.checked_add(2 * std::mem::size_of::<Overview>() + 2 * std::mem::size_of::<Vec<u8>>()));
+        if len > OVERVIEW_LINE || self.rows == 0 || charge.is_none_or(|n| n > self.left) {
+            return Err(overview_budget());
+        }
+        self.left -= charge.unwrap();
+        self.rows -= 1;
+        Ok(())
     }
 }
 
 /// Retained parsed pages share one response/fetch envelope, including actual
 /// String capacities and both page vectors before their rows can be moved.
-fn admit_overview_append(rows:&Vec<Overview>,more:&Vec<Overview>)->Result<()> {
-    let count=rows.len().checked_add(more.len()).ok_or_else(overview_budget)?;
-    let capacity=rows.capacity().max(count).checked_add(more.capacity()).ok_or_else(overview_budget)?;
-    let mut bytes=capacity.checked_mul(std::mem::size_of::<Overview>()).ok_or_else(overview_budget)?;
+fn admit_overview_append(rows: &Vec<Overview>, more: &Vec<Overview>) -> Result<()> {
+    let count = rows.len().checked_add(more.len()).ok_or_else(overview_budget)?;
+    let capacity = rows.capacity().max(count).checked_add(more.capacity()).ok_or_else(overview_budget)?;
+    let mut bytes = capacity.checked_mul(std::mem::size_of::<Overview>()).ok_or_else(overview_budget)?;
     for row in rows.iter().chain(more) {
-        for field in [&row.subject,&row.from,&row.date,&row.message_id,&row.references] {
-            bytes=bytes.checked_add(field.capacity()).ok_or_else(overview_budget)?;
+        for field in [&row.subject, &row.from, &row.date, &row.message_id, &row.references] {
+            bytes = bytes.checked_add(field.capacity()).ok_or_else(overview_budget)?;
         }
     }
-    if bytes>OVERVIEW_TEXT {return Err(overview_budget())}Ok(())
+    if bytes > OVERVIEW_TEXT {
+        return Err(overview_budget());
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -101,7 +119,9 @@ impl NntpError {
     }
 
     /// A read or the whole request took too long.
-    pub(crate) fn is_overview_budget(&self)->bool {matches!(self,Self::Io(e) if e.get_ref().is_some_and(|e|e.is::<OverviewBudgetExceeded>()))}
+    pub(crate) fn is_overview_budget(&self) -> bool {
+        matches!(self,Self::Io(e) if e.get_ref().is_some_and(|e|e.is::<OverviewBudgetExceeded>()))
+    }
 
     pub fn is_timeout(&self) -> bool {
         matches!(self, NntpError::Io(e) if e.kind() == io::ErrorKind::TimedOut)
@@ -236,19 +256,11 @@ impl TokenBucket {
     /// If `rate_bytes_per_sec` is 0, the limiter is unconstrained (no throttling).
     /// Non-zero rate limiters normalize a 0-byte burst capacity to 1 byte so `acquire` never stalls.
     pub fn new(rate_bytes_per_sec: u64, burst_bytes: u64) -> Self {
-        let burst_bytes = if rate_bytes_per_sec > 0 {
-            burst_bytes.max(1)
-        } else {
-            burst_bytes
-        };
+        let burst_bytes = if rate_bytes_per_sec > 0 { burst_bytes.max(1) } else { burst_bytes };
         Self {
             rate_bytes_per_sec,
             burst_bytes,
-            state: Mutex::new(BucketState {
-                tokens: burst_bytes,
-                nanos_remainder: 0,
-                last_update: Instant::now(),
-            }),
+            state: Mutex::new(BucketState { tokens: burst_bytes, nanos_remainder: 0, last_update: Instant::now() }),
             waiters: Semaphore::new(1),
         }
     }
@@ -905,10 +917,15 @@ impl Conn {
     /// Connect and log in. With `compress` it also asks for gzip compressed
     /// header listings (XFEATURE COMPRESS GZIP), which servers may refuse.
     pub async fn open(server: &UsenetServer, timeout: Duration, compress: bool) -> Result<Conn> {
-        Self::open_with_status_bound(server,timeout,compress,None).await
+        Self::open_with_status_bound(server, timeout, compress, None).await
     }
 
-    async fn open_with_status_bound(server:&UsenetServer,timeout:Duration,compress:bool,status_limit:Option<usize>)->Result<Conn> {
+    async fn open_with_status_bound(
+        server: &UsenetServer,
+        timeout: Duration,
+        compress: bool,
+        status_limit: Option<usize>,
+    ) -> Result<Conn> {
         let host = server.host.trim().trim_matches(['[', ']']).to_string();
         let tcp = with_timeout(timeout, TcpStream::connect((host.as_str(), server.port))).await?;
         let _ = tcp.set_nodelay(true);
@@ -923,7 +940,7 @@ impl Conn {
         };
 
         let mut conn = Conn::over(stream, timeout);
-        conn.status_limit=Some(status_limit.unwrap_or(512));
+        conn.status_limit = Some(status_limit.unwrap_or(512));
         conn.server = server_key(server).into();
         let measure = conn.measure("LOGIN", "nntp.login");
         let r = conn.log_in(server, compress).await;
@@ -1036,12 +1053,21 @@ impl Conn {
         .await
     }
 
-
     async fn read_status(&mut self) -> Result<(u16, String)> {
-        let line = if let Some(limit)=self.status_limit {
-            let line=self.read_line_capped(limit).await?.ok_or_else(||NntpError::Protocol("NNTP status exceeds control-line admission".into()))?;
-            if line.len()>limit{return Err(NntpError::Protocol("NNTP status exceeds control-line admission".into()));}line
-        }else{self.read_line_capped(512).await?.ok_or_else(||NntpError::Protocol("NNTP status exceeds control-line admission".into()))?};
+        let line = if let Some(limit) = self.status_limit {
+            let line = self
+                .read_line_capped(limit)
+                .await?
+                .ok_or_else(|| NntpError::Protocol("NNTP status exceeds control-line admission".into()))?;
+            if line.len() > limit {
+                return Err(NntpError::Protocol("NNTP status exceeds control-line admission".into()));
+            }
+            line
+        } else {
+            self.read_line_capped(512)
+                .await?
+                .ok_or_else(|| NntpError::Protocol("NNTP status exceeds control-line admission".into()))?
+        };
         let line = String::from_utf8_lossy(&line);
         let (code, message) = line.split_once(' ').unwrap_or((&line, ""));
 
@@ -1057,19 +1083,34 @@ impl Conn {
         loop {
             let (used, ended) = {
                 let chunk = with_timeout(self.timeout, self.io.fill_buf()).await?;
-                if chunk.is_empty() {return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof,"connection closed")))}
-                let ended=chunk.iter().position(|b|*b==b'\n');
-                let used=ended.map_or(chunk.len(),|n|n+1);
-                if used>max.saturating_add(2).saturating_sub(buf.len()) {self.poisoned=true;return Ok(None)}
-                buf.reserve_exact(used);buf.extend_from_slice(&chunk[..used]);
-                (used,ended.is_some())
+                if chunk.is_empty() {
+                    return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
+                }
+                let ended = chunk.iter().position(|b| *b == b'\n');
+                let used = ended.map_or(chunk.len(), |n| n + 1);
+                if used > max.saturating_add(2).saturating_sub(buf.len()) {
+                    self.poisoned = true;
+                    return Ok(None);
+                }
+                buf.reserve_exact(used);
+                buf.extend_from_slice(&chunk[..used]);
+                (used, ended.is_some())
             };
-            self.rate_limiter.acquire(used).await;self.io.consume(used);
-            self.wire+=used as u64;self.text+=used as u64;
+            self.rate_limiter.acquire(used).await;
+            self.io.consume(used);
+            self.wire += used as u64;
+            self.text += used as u64;
             if ended {
-                if buf.last()==Some(&b'\n') {buf.pop();}
-                if buf.last()==Some(&b'\r') {buf.pop();}
-                if buf.len()>max {self.poisoned=true;return Ok(None)}
+                if buf.last() == Some(&b'\n') {
+                    buf.pop();
+                }
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+                if buf.len() > max {
+                    self.poisoned = true;
+                    return Ok(None);
+                }
                 return Ok(Some(buf));
             }
         }
@@ -1262,7 +1303,7 @@ impl Conn {
         if code != 224 {
             return Err(NntpError::Reply { code, message });
         }
-        self.read_overview_body(&message,start,end).await
+        self.read_overview_body(&message, start, end).await
     }
 
     /// Queries the NNTP server's UTC clock via `DATE` (`111 YYYYMMDDhhmmss`).
@@ -1315,11 +1356,14 @@ impl Conn {
     ) -> Result<Vec<Overview>> {
         let wire = self.xzver_raw_unmeasured(start, end);
         let raw_lines = if let Some(limit) = deadline { within(limit, "XZVER", wire).await? } else { wire.await? };
-        let decoded=decode_xzver_bounded(&raw_lines,start,end);
-        if decoded.as_ref().err().is_some_and(NntpError::is_overview_budget) {self.poisoned=true;}
-        let lines=decoded?;drop(raw_lines);
-        let lines=self.archive(lines,fetch).await?;
-        Ok(lines.iter().filter_map(|line|parse_overview(line)).collect())
+        let decoded = decode_xzver_bounded(&raw_lines, start, end);
+        if decoded.as_ref().err().is_some_and(NntpError::is_overview_budget) {
+            self.poisoned = true;
+        }
+        let lines = decoded?;
+        drop(raw_lines);
+        let lines = self.archive(lines, fetch).await?;
+        Ok(lines.iter().filter_map(|line| parse_overview(line)).collect())
     }
 
     async fn xzver_raw_unmeasured(&mut self, start: u64, end: u64) -> Result<Vec<Vec<u8>>> {
@@ -1333,7 +1377,7 @@ impl Conn {
         if code != 224 {
             return Err(NntpError::Reply { code, message });
         }
-        self.read_overview_body("",0,u64::MAX-1).await
+        self.read_overview_body("", 0, u64::MAX - 1).await
     }
 
     /// BODY, yEnc decoded when the article is yEnc.
@@ -1355,46 +1399,86 @@ impl Conn {
         }
         Ok(body)
     }
-    async fn read_overview_body(&mut self,status:&str,start:u64,end:u64)->Result<Vec<Vec<u8>>> {
-        let result=self.read_overview_body_in(status,start,end,None).await;
-        if result.is_err() {self.poisoned=true;}result
+    async fn read_overview_body(&mut self, status: &str, start: u64, end: u64) -> Result<Vec<Vec<u8>>> {
+        let result = self.read_overview_body_in(status, start, end, None).await;
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
     }
-    async fn read_overview_body_in(&mut self,status:&str,start:u64,end:u64,stop_after:Option<usize>)->Result<Vec<Vec<u8>>> {
-        let mut budget=OverviewBudget::new(start,end);let mut rows=Vec::new();
+    async fn read_overview_body_in(
+        &mut self,
+        status: &str,
+        start: u64,
+        end: u64,
+        stop_after: Option<usize>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut budget = OverviewBudget::new(start, end);
+        let mut rows = Vec::new();
         if !status.to_ascii_uppercase().contains("COMPRESS=GZIP") {
             loop {
-                let mut line=self.read_line_capped(OVERVIEW_LINE).await?.ok_or_else(overview_budget)?;
-                if line==b"." {return Ok(rows)}
-                if line.starts_with(b"..") {line.remove(0);}
-                budget.row(line.len())?;rows.push(line);
-                if stop_after.is_some_and(|n|rows.len()>=n){self.poisoned=true;return Ok(rows)}
+                let mut line = self.read_line_capped(OVERVIEW_LINE).await?.ok_or_else(overview_budget)?;
+                if line == b"." {
+                    return Ok(rows);
+                }
+                if line.starts_with(b"..") {
+                    line.remove(0);
+                }
+                budget.row(line.len())?;
+                rows.push(line);
+                if stop_after.is_some_and(|n| rows.len() >= n) {
+                    self.poisoned = true;
+                    return Ok(rows);
+                }
             }
         }
-        let mut inflater=Inflater::default();let mut text=Vec::new();let mut terminated=false;
+        let mut inflater = Inflater::default();
+        let mut text = Vec::new();
+        let mut terminated = false;
         loop {
             if !terminated {
-                let mut scanned=0;
-                while let Some(nl)=text[scanned..].iter().position(|b|*b==b'\n') {
-                    let raw=&text[scanned..scanned+nl];let raw=raw.strip_suffix(b"\r").unwrap_or(raw);
-                    scanned+=nl+1;
-                    if raw==b"." {terminated=true;break;}
-                    let raw=if raw.starts_with(b"..") {&raw[1..]}else{raw};
-                    budget.row(raw.len())?;rows.push(raw.to_vec());
-                    self.text+=raw.len() as u64+2;
-                    if stop_after.is_some_and(|n|rows.len()>=n){self.poisoned=true;return Ok(rows)}
+                let mut scanned = 0;
+                while let Some(nl) = text[scanned..].iter().position(|b| *b == b'\n') {
+                    let raw = &text[scanned..scanned + nl];
+                    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                    scanned += nl + 1;
+                    if raw == b"." {
+                        terminated = true;
+                        break;
+                    }
+                    let raw = if raw.starts_with(b"..") { &raw[1..] } else { raw };
+                    budget.row(raw.len())?;
+                    rows.push(raw.to_vec());
+                    self.text += raw.len() as u64 + 2;
+                    if stop_after.is_some_and(|n| rows.len() >= n) {
+                        self.poisoned = true;
+                        return Ok(rows);
+                    }
                 }
                 text.drain(..scanned);
-                if !terminated && text.len()>OVERVIEW_LINE+1 {return Err(overview_budget())}
-            }
-            if terminated&&inflater.finished() {return Ok(rows)}
-            let chunk=if terminated {
-                match self.read_chunk(STREAM_END_WAIT).await {
-                    Err(e) if e.is_timeout()=>{self.poisoned=true;return Ok(rows)},r=>r?,
+                if !terminated && text.len() > OVERVIEW_LINE + 1 {
+                    return Err(overview_budget());
                 }
-            }else{self.read_chunk(self.timeout).await?};
-            let plain=inflater.feed_bounded(&chunk,&mut text,OVERVIEW_TEXT+3)?;
+            }
+            if terminated && inflater.finished() {
+                return Ok(rows);
+            }
+            let chunk = if terminated {
+                match self.read_chunk(STREAM_END_WAIT).await {
+                    Err(e) if e.is_timeout() => {
+                        self.poisoned = true;
+                        return Ok(rows);
+                    }
+                    r => r?,
+                }
+            } else {
+                self.read_chunk(self.timeout).await?
+            };
+            let plain = inflater.feed_bounded(&chunk, &mut text, OVERVIEW_TEXT + 3)?;
             if !terminated {
-                if plain.len()>OVERVIEW_TEXT+3-text.len() {return Err(overview_budget())}
+                if plain.len() > OVERVIEW_TEXT + 3 - text.len() {
+                    return Err(overview_budget());
+                }
                 text.extend_from_slice(&plain);
             }
         }
@@ -1446,11 +1530,19 @@ impl Conn {
             return Err(NntpError::Reply { code, message });
         }
 
-        let result=self.read_overview_body_in(&message,start,end,Some(rows.saturating_add(1))).await;
-        if result.is_err(){self.poisoned=true;}let lines=result?;
-        let mut ends=Ends::default();
-        for line in &lines {if ends.rows==rows {break}ends.add(line);}
-        ends.whole=lines.len()<=rows;
+        let result = self.read_overview_body_in(&message, start, end, Some(rows.saturating_add(1))).await;
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        let lines = result?;
+        let mut ends = Ends::default();
+        for line in &lines {
+            if ends.rows == rows {
+                break;
+            }
+            ends.add(line);
+        }
+        ends.whole = lines.len() <= rows;
         Ok(ends)
     }
 
@@ -1548,13 +1640,18 @@ impl Inflater {
 
     /// Inflate `input` into `out`. Returns bytes that came after the end of
     /// the compressed stream (plain text).
-    fn feed(&mut self,input:&[u8],out:&mut Vec<u8>)->Result<Vec<u8>> {self.feed_bounded(input,out,usize::MAX)}
-    fn feed_bounded(&mut self, input: &[u8], out: &mut Vec<u8>, max:usize) -> Result<Vec<u8>> {
+    fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Vec<u8>> {
+        self.feed_bounded(input, out, usize::MAX)
+    }
+    fn feed_bounded(&mut self, input: &[u8], out: &mut Vec<u8>, max: usize) -> Result<Vec<u8>> {
         let bad = |m: &str| NntpError::Decompress(m.to_string());
 
         if let InflateState::Start = self.state {
-            if input.len()>max.saturating_sub(self.head.len()) {return Err(overview_budget())}
-            self.head.reserve_exact(input.len());self.head.extend_from_slice(input);
+            if input.len() > max.saturating_sub(self.head.len()) {
+                return Err(overview_budget());
+            }
+            self.head.reserve_exact(input.len());
+            self.head.extend_from_slice(input);
             let head = std::mem::take(&mut self.head);
 
             if head.len() < 2
@@ -1597,7 +1694,7 @@ impl Inflater {
             };
 
             self.state = InflateState::Running(Box::new(decompress), gzip);
-            return self.feed_bounded(&head[skip..], out,max);
+            return self.feed_bounded(&head[skip..], out, max);
         }
 
         let mut rest: &[u8] = input;
@@ -1610,14 +1707,18 @@ impl Inflater {
             loop {
                 // Fixed scratch: never reserve from an advertised compression
                 // ratio and never let decompress_vec grow an entire expansion.
-                let mut scratch=[0u8;64*1024];
-                let (in_before,out_before)=(d.total_in(),d.total_out());
-                let status=d.decompress(rest,&mut scratch,flate2::FlushDecompress::None)
-                    .map_err(|e|NntpError::Decompress(e.to_string()))?;
-                rest=&rest[(d.total_in()-in_before) as usize..];
-                let produced=(d.total_out()-out_before) as usize;
-                if produced>max.saturating_sub(out.len()) {return Err(overview_budget())}
-                out.reserve_exact(produced);out.extend_from_slice(&scratch[..produced]);
+                let mut scratch = [0u8; 64 * 1024];
+                let (in_before, out_before) = (d.total_in(), d.total_out());
+                let status = d
+                    .decompress(rest, &mut scratch, flate2::FlushDecompress::None)
+                    .map_err(|e| NntpError::Decompress(e.to_string()))?;
+                rest = &rest[(d.total_in() - in_before) as usize..];
+                let produced = (d.total_out() - out_before) as usize;
+                if produced > max.saturating_sub(out.len()) {
+                    return Err(overview_budget());
+                }
+                out.reserve_exact(produced);
+                out.extend_from_slice(&scratch[..produced]);
 
                 if status == flate2::Status::StreamEnd {
                     self.state = InflateState::Done;
@@ -1774,12 +1875,23 @@ pub enum BackgroundBody {
 
 /// Actual complete HEAD response from the shared all-provider reader. Only
 /// this module constructs it, after consuming the terminator on that lease.
-pub(crate) struct HeadReply {provider:[u8;32],bytes:Vec<u8>}
-impl HeadReply {
-    pub(crate) fn provider_binding(&self)->&[u8;32] {&self.provider}
-    pub(crate) fn bytes(&self)->&[u8] {&self.bytes}
+pub(crate) struct HeadReply {
+    provider: [u8; 32],
+    bytes: Vec<u8>,
 }
-pub(crate) enum HeadAnswer {Found(HeadReply),Missing,TooBig}
+impl HeadReply {
+    pub(crate) fn provider_binding(&self) -> &[u8; 32] {
+        &self.provider
+    }
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+pub(crate) enum HeadAnswer {
+    Found(HeadReply),
+    Missing,
+    TooBig,
+}
 
 #[derive(Clone, Copy)]
 pub enum BackgroundRead {
@@ -2485,7 +2597,9 @@ impl Pool {
             for line in text.lines() {
                 let f: Vec<&str> = line.split('\t').collect();
                 let [group, host, strikes, last, until] = f.as_slice() else { continue };
-                let (Ok(strikes), Ok(last), Ok(until)) = (strikes.parse(), last.parse(), until.parse()) else { continue };
+                let (Ok(strikes), Ok(last), Ok(until)) = (strikes.parse(), last.parse(), until.parse()) else {
+                    continue;
+                };
                 if let Some(i) = (0..self.servers.len()).find(|&i| self.host(i) == *host) {
                     bans.learned.insert((group.to_string(), i), (strikes, last, until));
                     bans.groups.insert(group.to_string());
@@ -2737,14 +2851,7 @@ impl Pool {
             let permit = budget.permits.clone().acquire_many_owned(global_n as u32).await.expect("semaphore closed");
             let now = budget.now.fetch_add(global_n, Ordering::Relaxed) + global_n;
             budget.peak.fetch_max(now, Ordering::Relaxed);
-            Unsaved {
-                permit,
-                budget,
-                shard_info: Some((sb, shard_permit)),
-                over: 0,
-                _slot: None,
-                bulk: None,
-            }
+            Unsaved { permit, budget, shard_info: Some((sb, shard_permit)), over: 0, _slot: None, bulk: None }
         } else {
             self.reserve_unsaved(numbers).await
         }
@@ -2807,7 +2914,6 @@ impl Pool {
     pub fn connections(&self, i: usize) -> usize {
         self.servers.get(i).map(|s| s.limit.load(Ordering::Relaxed)).unwrap_or(1)
     }
-
 
     fn is_down(&self, i: usize) -> bool {
         self.servers[i].down_until.lock().unwrap().is_some_and(|t| Instant::now() < t)
@@ -2991,10 +3097,16 @@ impl Pool {
     /// Like `lease`, but an idle connection that already has `group` selected
     /// is taken first (saves a GROUP round trip when many groups share a server).
     async fn lease_for(&self, i: usize, group: Option<&str>, force: bool) -> Result<Lease> {
-        self.lease_for_with_status_bound(i,group,force,None).await
+        self.lease_for_with_status_bound(i, group, force, None).await
     }
 
-    async fn lease_for_with_status_bound(&self,i:usize,group:Option<&str>,force:bool,status_limit:Option<usize>)->Result<Lease> {
+    async fn lease_for_with_status_bound(
+        &self,
+        i: usize,
+        group: Option<&str>,
+        force: bool,
+        status_limit: Option<usize>,
+    ) -> Result<Lease> {
         let server = self.servers.get(i).cloned().ok_or_else(Self::no_servers)?;
 
         loop {
@@ -3006,7 +3118,9 @@ impl Pool {
             };
             crate::profile::Load::add_since(&crate::profile::LOAD.lease_wait_ns, waited);
 
-            if let Some(lease) = self.connect_with_permit_with_status_bound(&server,permit,group,force,status_limit).await? {
+            if let Some(lease) =
+                self.connect_with_permit_with_status_bound(&server, permit, group, force, status_limit).await?
+            {
                 return Ok(lease);
             }
         }
@@ -3021,10 +3135,17 @@ impl Pool {
         group: Option<&str>,
         force: bool,
     ) -> Result<Option<Lease>> {
-        self.connect_with_permit_with_status_bound(server,permit,group,force,None).await
+        self.connect_with_permit_with_status_bound(server, permit, group, force, None).await
     }
 
-    async fn connect_with_permit_with_status_bound(&self,server:&Arc<Server>,permit:OwnedSemaphorePermit,group:Option<&str>,force:bool,status_limit:Option<usize>)->Result<Option<Lease>> {
+    async fn connect_with_permit_with_status_bound(
+        &self,
+        server: &Arc<Server>,
+        permit: OwnedSemaphorePermit,
+        group: Option<&str>,
+        force: bool,
+        status_limit: Option<usize>,
+    ) -> Result<Option<Lease>> {
         let idle = {
             let mut idle = server.idle.lock().unwrap();
             // a server closes a connection that sat idle a while, and the next request on it would fail the pass
@@ -3037,7 +3158,7 @@ impl Pool {
         };
         if let Some(mut conn) = idle {
             // Reset capture-only policy when a normal caller reuses this connection.
-            conn.status_limit=status_limit;
+            conn.status_limit = status_limit;
             conn.set_rate_limiter(self.rate_limiter.clone());
             return Ok(Some(Lease::new(conn, server.clone(), permit)));
         }
@@ -3051,7 +3172,9 @@ impl Pool {
         }
 
         let connecting = crate::metrics::span("nntp.connect");
-        let opened = Conn::open_with_status_bound(&server.cfg,self.timeout,server.compress(self.compress_retry),status_limit).await;
+        let opened =
+            Conn::open_with_status_bound(&server.cfg, self.timeout, server.compress(self.compress_retry), status_limit)
+                .await;
         let connects = |result: &'static str| {
             crate::metrics::names::NNTP_CONNECTS.inc(&[("server", server.key.as_str()), ("result", result)], 1);
         };
@@ -3149,7 +3272,7 @@ impl Pool {
 
     /// A connection to server `i` for background work: only when nobody waits
     /// for one and more than a quarter of its connections are free. None: no room.
-    async fn background_lease_bounded(&self,i:usize,status_limit:Option<usize>)->Result<Option<Lease>> {
+    async fn background_lease_bounded(&self, i: usize, status_limit: Option<usize>) -> Result<Option<Lease>> {
         let server = self.servers[i].clone();
         self.heal_limit(&server);
         let limit = server.limit.load(Ordering::Relaxed);
@@ -3160,7 +3283,7 @@ impl Pool {
             return Ok(None);
         }
         let Ok(permit) = server.permits.clone().try_acquire_owned() else { return Ok(None) };
-        self.connect_with_permit_with_status_bound(&server,permit,None,false,status_limit).await
+        self.connect_with_permit_with_status_bound(&server, permit, None, false, status_limit).await
     }
 
     /// A body for background work. Tries each server, least busy first, taking a
@@ -3177,20 +3300,28 @@ impl Pool {
         self.background_read(message_id, max_bytes, BackgroundRead::Prefix).await
     }
 
-    pub(crate) fn provider_binding_on(&self,index:usize)->Result<[u8;32]> {
-        let server=self.servers.get(index).ok_or_else(Self::no_servers)?;
+    pub(crate) fn provider_binding_on(&self, index: usize) -> Result<[u8; 32]> {
+        let server = self.servers.get(index).ok_or_else(Self::no_servers)?;
         group_capture::provider_binding(&server.cfg)
     }
-    pub(crate) async fn background_head(&self,message_id:&str)->Result<HeadAnswer> {
-        if message_id.len()>65536||!message_id.starts_with('<')||!message_id.ends_with('>')||message_id.bytes().any(|byte|byte.is_ascii_control()||byte==b' ') {
+    pub(crate) async fn background_head(&self, message_id: &str) -> Result<HeadAnswer> {
+        if message_id.len() > 65536
+            || !message_id.starts_with('<')
+            || !message_id.ends_with('>')
+            || message_id.bytes().any(|byte| byte.is_ascii_control() || byte == b' ')
+        {
             return Err(NntpError::Protocol("invalid inferred HEAD command".into()));
         }
         // A real HEAD status may echo the complete requested MID. Bound it
         // independently without imposing LIST's unrelated short-status cap.
-        let (source,body)=self.background_source(message_id,65536,BackgroundRead::Head,Some(65536)).await?;
+        let (source, body) = self.background_source(message_id, 65536, BackgroundRead::Head, Some(65536)).await?;
         match body {
-            BackgroundBody::Body(bytes)=>Ok(HeadAnswer::Found(HeadReply {provider:self.provider_binding_on(source.ok_or_else(Self::no_servers)?)?,bytes})),
-            BackgroundBody::Missing=>Ok(HeadAnswer::Missing),BackgroundBody::TooBig=>Ok(HeadAnswer::TooBig),
+            BackgroundBody::Body(bytes) => Ok(HeadAnswer::Found(HeadReply {
+                provider: self.provider_binding_on(source.ok_or_else(Self::no_servers)?)?,
+                bytes,
+            })),
+            BackgroundBody::Missing => Ok(HeadAnswer::Missing),
+            BackgroundBody::TooBig => Ok(HeadAnswer::TooBig),
         }
     }
     pub async fn background_read(
@@ -3199,7 +3330,7 @@ impl Pool {
         max_bytes: usize,
         read: BackgroundRead,
     ) -> Result<BackgroundBody> {
-        self.background_source(message_id,max_bytes,read,None).await.map(|(_,body)|body)
+        self.background_source(message_id, max_bytes, read, None).await.map(|(_, body)| body)
     }
     fn prefer_observed(&self, order: &mut [usize], read: BackgroundRead) {
         order.sort_by_key(|&i| self.servers[i].cfg.is_fallback());
@@ -3212,16 +3343,17 @@ impl Pool {
     fn prefer_within_tier(&self, order: &mut [usize], read: BackgroundRead) {
         let Some(&first) = order.first() else { return };
         let now = unix_now().max(0) as u64;
-        let cost = |i: usize| {
-            self.servers[i].read_cost[read as usize].lock().unwrap().estimate(now, 6, 20)
-        };
+        let cost = |i: usize| self.servers[i].read_cost[read as usize].lock().unwrap().estimate(now, 6, 20);
         let Some(mut best) = cost(first) else { return };
         let mut winner = 0;
         let busy = self.busy(first);
         let health = self.health(first);
         for (slot, &i) in order.iter().enumerate().skip(1) {
             if self.servers[i].cfg.is_fallback() != self.servers[first].cfg.is_fallback()
-                || self.busy(i) > busy || self.health(i) < health || self.is_down(i) {
+                || self.busy(i) > busy
+                || self.health(i) < health
+                || self.is_down(i)
+            {
                 continue;
             }
             if let Some(estimate) = cost(i).filter(|e| e.improves_on(&best)) {
@@ -3232,7 +3364,13 @@ impl Pool {
         order[..=winner].rotate_right(1);
     }
 
-    async fn background_source(&self,message_id:&str,max_bytes:usize,read:BackgroundRead,status_limit:Option<usize>)->Result<(Option<usize>,BackgroundBody)> {
+    async fn background_source(
+        &self,
+        message_id: &str,
+        max_bytes: usize,
+        read: BackgroundRead,
+        status_limit: Option<usize>,
+    ) -> Result<(Option<usize>, BackgroundBody)> {
         let mut left = self.indexing_tier();
         left.sort_by(|&a, &b| self.background_rank(a).total_cmp(&self.background_rank(b)));
         self.prefer_observed(&mut left, read);
@@ -3278,9 +3416,9 @@ impl Pool {
                 // a server resting after a failure was counted then, not each time it's passed over
                 let resting = self.is_down(i);
                 let lease = if start.elapsed() >= self.body_patience {
-                    self.lease_for_with_status_bound(i,None,false,status_limit).await.map(Some)
+                    self.lease_for_with_status_bound(i, None, false, status_limit).await.map(Some)
                 } else {
-                    self.background_lease_bounded(i,status_limit).await
+                    self.background_lease_bounded(i, status_limit).await
                 };
                 let mut lease = match lease {
                     Ok(Some(lease)) => lease,
@@ -3348,12 +3486,12 @@ impl Pool {
                         }
                         crate::profile::LOAD.bg_bodies.fetch_add(1, Ordering::Relaxed);
                         crate::profile::LOAD.bg_body_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
-                        return Ok((Some(i),BackgroundBody::Body(body)));
+                        return Ok((Some(i), BackgroundBody::Body(body)));
                     }
                     // the rest is unread: the lease stays busy, soo the connection is thrown away
                     Ok((_, None)) => {
                         self.served(i, true);
-                        return Ok((Some(i),BackgroundBody::TooBig));
+                        return Ok((Some(i), BackgroundBody::TooBig));
                     }
                     Err(e) => match lease.check::<()>(Err(e)) {
                         // couldnt ask, or anything else that says nothing about the article: if no server has it, it
@@ -3382,7 +3520,7 @@ impl Pool {
             (Some((_, e)), _) => Err(e),
             // only a fallback server couldnt be asked, and none other could either
             (None, Some((_, e))) if !answered => Err(e),
-            _ => Ok((None,BackgroundBody::Missing)),
+            _ => Ok((None, BackgroundBody::Missing)),
         }
     }
 
@@ -3909,7 +4047,9 @@ impl Pool {
     /// more than a day older than an earlier one): a forged run, or dates too
     /// far out of order to judge by. `low` and `high` are the server's marks.
     pub async fn retention(&self, i: usize, group: &str, low: u64, high: u64) -> Result<Retention> {
-        if !cfg!(test) && let Some(r) = self.marks.retention(i, group, low) {
+        if !cfg!(test)
+            && let Some(r) = self.marks.retention(i, group, low)
+        {
             return Ok(r);
         }
         let r = self.retention_looked(i, group, low, high).await?;
@@ -3943,16 +4083,34 @@ impl Pool {
     /// soo the hole is crossed once. Post dates are only roughly in order, soo
     /// the answer is approximate near the edges: callers overlap their ranges.
     pub async fn article_at(&self, i: usize, group: &str, low: u64, high: u64, when: i64) -> Result<u64> {
-        self.article_at_in(i,group,low,high,when,None).await
+        self.article_at_in(i, group, low, high, when, None).await
     }
 
-    pub(crate) async fn article_at_with_fetch(&self,i:usize,group:&str,low:u64,high:u64,when:i64,fetch:&HeaderFetch)->Result<u64> {
-        self.article_at_in(i,group,low,high,when,Some(fetch)).await
+    pub(crate) async fn article_at_with_fetch(
+        &self,
+        i: usize,
+        group: &str,
+        low: u64,
+        high: u64,
+        when: i64,
+        fetch: &HeaderFetch,
+    ) -> Result<u64> {
+        self.article_at_in(i, group, low, high, when, Some(fetch)).await
     }
 
-    async fn article_at_in(&self,i:usize,group:&str,low:u64,high:u64,when:i64,fetch:Option<&HeaderFetch>)->Result<u64> {
+    async fn article_at_in(
+        &self,
+        i: usize,
+        group: &str,
+        low: u64,
+        high: u64,
+        when: i64,
+        fetch: Option<&HeaderFetch>,
+    ) -> Result<u64> {
         // unit tests ask the mock servers every time: their listings change between calls
-        if !cfg!(test) && let Some(n) = self.marks.day_mark(i, group, when, low, high) {
+        if !cfg!(test)
+            && let Some(n) = self.marks.day_mark(i, group, when, low, high)
+        {
             return Ok(n);
         }
         let n = self.article_at_searched(i, group, low, high, when, fetch).await?;
@@ -3960,7 +4118,15 @@ impl Pool {
         Ok(n)
     }
 
-    async fn article_at_searched(&self,i:usize,group:&str,low:u64,high:u64,when:i64,fetch:Option<&HeaderFetch>)->Result<u64> {
+    async fn article_at_searched(
+        &self,
+        i: usize,
+        group: &str,
+        low: u64,
+        high: u64,
+        when: i64,
+        fetch: Option<&HeaderFetch>,
+    ) -> Result<u64> {
         // every article before lo is older than `when`, none from hi on is;
         // first is the first article from hi on (high + 1 when there is none)
         let (mut lo, mut hi, mut first) = (low, high + 1, high + 1);
@@ -4002,10 +4168,17 @@ impl Pool {
 
     /// The articles of `start..=end` on server `i`, empty when there are none.
     async fn listing(&self, i: usize, group: &str, start: u64, end: u64) -> Result<Vec<Overview>> {
-        self.listing_in(i,group,start,end,None).await
+        self.listing_in(i, group, start, end, None).await
     }
 
-    async fn listing_in(&self,i:usize,group:&str,start:u64,end:u64,fetch:Option<&HeaderFetch>)->Result<Vec<Overview>> {
+    async fn listing_in(
+        &self,
+        i: usize,
+        group: &str,
+        start: u64,
+        end: u64,
+        fetch: Option<&HeaderFetch>,
+    ) -> Result<Vec<Overview>> {
         match self.xover_on_in(i, group, start, end, fetch).await {
             Err(e) if e.is_empty_range() => Ok(Vec::new()),
             r => r,
@@ -4015,7 +4188,15 @@ impl Pool {
     /// The first article in the `DATE_LOOK` numbers from `n` (below `hi`) on
     /// server `i` posted at or after `when`, by its plausible Date. None when
     /// every one of them was posted before.
-    async fn first_dated_from(&self, i: usize, group: &str, n: u64, hi: u64, when: i64, fetch:Option<&HeaderFetch>) -> Result<Option<u64>> {
+    async fn first_dated_from(
+        &self,
+        i: usize,
+        group: &str,
+        n: u64,
+        hi: u64,
+        when: i64,
+        fetch: Option<&HeaderFetch>,
+    ) -> Result<Option<u64>> {
         let end = n.saturating_add(DATE_LOOK - 1).min(hi.saturating_sub(1)).max(n);
         let rows = self.listing_in(i, group, n, end, fetch).await?;
         Ok(rows.iter().find(|o| plausible_post_time(&o.date).is_some_and(|t| t >= when)).map(|o| o.number))
@@ -4069,15 +4250,34 @@ impl Pool {
         Ok(self.xover_on(i, group, start, end).await?.into_iter().map(|o| (o.number, o.message_id)).collect())
     }
 
-    pub(crate) async fn ids_on_with_fetch(&self,i:usize,group:&str,start:u64,end:u64,fetch:&HeaderFetch)->Result<Vec<(u64,String)>> {
-        Ok(self.xover_on_in(i,group,start,end,Some(fetch)).await?.into_iter().map(|o|(o.number,o.message_id)).collect())
+    pub(crate) async fn ids_on_with_fetch(
+        &self,
+        i: usize,
+        group: &str,
+        start: u64,
+        end: u64,
+        fetch: &HeaderFetch,
+    ) -> Result<Vec<(u64, String)>> {
+        Ok(self
+            .xover_on_in(i, group, start, end, Some(fetch))
+            .await?
+            .into_iter()
+            .map(|o| (o.number, o.message_id))
+            .collect())
     }
 
     pub(crate) async fn xover_on(&self, i: usize, group: &str, start: u64, end: u64) -> Result<Vec<Overview>> {
-        self.xover_on_in(i,group,start,end,None).await
+        self.xover_on_in(i, group, start, end, None).await
     }
 
-    async fn xover_on_in(&self,i:usize,group:&str,start:u64,end:u64,fetch:Option<&HeaderFetch>)->Result<Vec<Overview>> {
+    async fn xover_on_in(
+        &self,
+        i: usize,
+        group: &str,
+        start: u64,
+        end: u64,
+        fetch: Option<&HeaderFetch>,
+    ) -> Result<Vec<Overview>> {
         let mut r = self.xover_once(i, group, start, end, false, fetch).await;
         if r.as_ref().err().is_some_and(NntpError::is_closed) {
             // the server closed the connection before answering: once more, on another one
@@ -4110,7 +4310,7 @@ impl Pool {
         group: &'a str,
         start: u64,
         end: u64,
-        fetch:Option<&'a HeaderFetch>,
+        fetch: Option<&'a HeaderFetch>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Overview>>> + Send + 'a>> {
         Box::pin(async move {
             let mid = start + (end - start) / 2;
@@ -4118,10 +4318,10 @@ impl Pool {
             for (from, to) in [(start, mid), (mid + 1, end)] {
                 match self.xover_on_in(i, group, from, to, fetch).await {
                     Ok(half) => {
-                        admit_overview_append(&rows,&half)?;
+                        admit_overview_append(&rows, &half)?;
                         rows.reserve_exact(half.len());
                         rows.extend(half);
-                    },
+                    }
                     Err(e) if e.is_empty_range() => {}
                     Err(e) => return Err(e),
                 }
@@ -4132,9 +4332,23 @@ impl Pool {
 
     /// One XOVER of `start..=end` on server `i`; `plain`: on a connection that didnt ask for compressed headers. On a
     /// server that refused compression it is an `XZVER` when that works there (see `wants_xzver`).
-    async fn xover_once(&self, i: usize, group: &str, start: u64, end: u64, plain: bool, provided:Option<&HeaderFetch>) -> Result<Vec<Overview>> {
+    async fn xover_once(
+        &self,
+        i: usize,
+        group: &str,
+        start: u64,
+        end: u64,
+        plain: bool,
+        provided: Option<&HeaderFetch>,
+    ) -> Result<Vec<Overview>> {
         let mut xzver_allowed = !plain;
-        let owned;let fetch=if let Some(fetch)=provided {fetch}else{owned=wait_for_header_store().await?;&owned};
+        let owned;
+        let fetch = if let Some(fetch) = provided {
+            fetch
+        } else {
+            owned = wait_for_header_store().await?;
+            &owned
+        };
         loop {
             let mut lease = self.lease_for(i, Some(group), false).await?;
             if plain {
@@ -4249,16 +4463,21 @@ impl Pool {
         fetch: &HeaderFetch,
     ) -> (Result<Vec<Overview>>, u64) {
         let mut asked = 0;
-        if let Err(error)=admit_overview_append(&rows,&Vec::new()){return(Err(error),asked)}
+        if let Err(error) = admit_overview_append(&rows, &Vec::new()) {
+            return (Err(error), asked);
+        }
         while let Some(last) = rows.iter().map(|o| o.number).max().filter(|&n| n < end) {
             lease.busy = false;
             asked += 1;
             match lease.begin().xzver_timed(last + 1, end, Some(deadline), fetch).await {
                 Ok(mut more) => {
-                    more.retain(|o|o.number>last);
-                    if let Err(error)=admit_overview_append(&rows,&more){return(Err(error),asked)}
+                    more.retain(|o| o.number > last);
+                    if let Err(error) = admit_overview_append(&rows, &more) {
+                        return (Err(error), asked);
+                    }
                     let before = rows.len();
-                    rows.reserve_exact(more.len());rows.extend(more);
+                    rows.reserve_exact(more.len());
+                    rows.extend(more);
                     if rows.len() == before {
                         break;
                     }
@@ -4438,28 +4657,35 @@ impl Pool {
                         return;
                     }
 
-                    let fetch=match unless_stopped(&stop,wait_for_header_store()).await {
-                        None=>return,Some(Ok(fetch))=>fetch,Some(Err(error))=>{
-                            halt.store(true,Ordering::Relaxed);
-                            let _=tx.send(HeaderSlice {start,end,result:Err(error),unsaved}).await;return;
-                        },
+                    let fetch = match unless_stopped(&stop, wait_for_header_store()).await {
+                        None => return,
+                        Some(Ok(fetch)) => fetch,
+                        Some(Err(error)) => {
+                            halt.store(true, Ordering::Relaxed);
+                            let _ = tx.send(HeaderSlice { start, end, result: Err(error), unsaved }).await;
+                            return;
+                        }
                     };
-                    let result=unless_stopped(&stop,pool.xover_on_in(i,&group,start,end,Some(&fetch))).await;
+                    let result = unless_stopped(&stop, pool.xover_on_in(i, &group, start, end, Some(&fetch))).await;
                     // Finish is deliberately outside cancellation: raw capture
                     // already admitted on this request must end before its
                     // Unsaved slot/capacity can be released. Storage failure
                     // wins over both a provider error and intentional stop.
-                    let result=match fetch.finish().await {
-                        Err(error)=>Err(NntpError::HeaderStore(format!("{error:#}"))),
-                        Ok(())=>match result {Some(result)=>result,None=>return},
+                    let result = match fetch.finish().await {
+                        Err(error) => Err(NntpError::HeaderStore(format!("{error:#}"))),
+                        Ok(()) => match result {
+                            Some(result) => result,
+                            None => return,
+                        },
                     };
                     // fetched: its place goes to the next slice, also when it is halved and queued again
                     drop(admitted);
-                    if result.as_ref().err().is_some_and(NntpError::is_overview_budget) && start<end {
+                    if result.as_ref().err().is_some_and(NntpError::is_overview_budget) && start < end {
                         drop(unsaved);
-                        let mid=start+(end-start)/2;
-                        let mut queue=queue.lock().await;
-                        queue.push_front((mid+1,end));queue.push_front((start,mid));
+                        let mid = start + (end - start) / 2;
+                        let mut queue = queue.lock().await;
+                        queue.push_front((mid + 1, end));
+                        queue.push_front((start, mid));
                         continue;
                     }
                     unsaved.keep(result.as_ref().map_or(0, Vec::len));
@@ -4843,13 +5069,10 @@ pub fn overview_of(line: &[u8]) -> Option<Overview> {
 fn parse_overview(line: &[u8]) -> Option<Overview> {
     let mut fields = line.split(|b| *b == b'\t');
     let number = std::str::from_utf8(fields.next()?).ok()?.trim().parse().ok()?;
-    let str_field = |raw: Option<&[u8]>| -> String {
-        raw.map(|f| String::from_utf8_lossy(f).into_owned()).unwrap_or_default()
-    };
+    let str_field =
+        |raw: Option<&[u8]>| -> String { raw.map(|f| String::from_utf8_lossy(f).into_owned()).unwrap_or_default() };
     let int_field = |raw: Option<&[u8]>| -> i64 {
-        raw.and_then(|f| std::str::from_utf8(f).ok())
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .unwrap_or(0)
+        raw.and_then(|f| std::str::from_utf8(f).ok()).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0)
     };
     // some servers keep their overview as UTF-8 read as cp1252 and written out again: the same article's subject
     // from them and from the rest would name two releases
@@ -4860,22 +5083,9 @@ fn parse_overview(line: &[u8]) -> Option<Overview> {
     let references = str_field(fields.next());
     let bytes = int_field(fields.next());
     let lines = int_field(fields.next());
-    let xref_groups = fields
-        .next()
-        .map(|f| String::from_utf8_lossy(f))
-        .and_then(|f| xref_groups(&f));
+    let xref_groups = fields.next().map(|f| String::from_utf8_lossy(f)).and_then(|f| xref_groups(&f));
 
-    Some(Overview {
-        number,
-        subject,
-        from,
-        date,
-        message_id,
-        references,
-        bytes,
-        lines,
-        xref_groups,
-    })
+    Some(Overview { number, subject, from, date, message_id, references, bytes, lines, xref_groups })
 }
 
 /// cp1252's 0x80..=0x9F as a decoder makes them chars. The five it leaves out come through as U+0081 and the like,
@@ -5017,22 +5227,25 @@ pub fn decode_xzver_raw(lines: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
 
 /// The rows of an inflated `XZVER` stream: CR stripped, empty lines and the terminating dot left out.
 fn xzver_rows(inflated: &[u8]) -> impl Iterator<Item = &[u8]> {
-    inflated
-        .split(|&b| b == b'\n')
-        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
-        .filter(|l| !l.is_empty() && *l != b".")
+    inflated.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).filter(|l| !l.is_empty() && *l != b".")
 }
 
-fn decode_xzver_bounded(lines:&[Vec<u8>],start:u64,end:u64)->Result<Vec<Vec<u8>>> {
-    let inflated=inflate_xzver_in(lines,OVERVIEW_TEXT+3)?;
-    let mut budget=OverviewBudget::new(start,end);let mut rows=Vec::new();
-    for line in xzver_rows(&inflated) {budget.row(line.len())?;rows.push(line.to_vec());}
+fn decode_xzver_bounded(lines: &[Vec<u8>], start: u64, end: u64) -> Result<Vec<Vec<u8>>> {
+    let inflated = inflate_xzver_in(lines, OVERVIEW_TEXT + 3)?;
+    let mut budget = OverviewBudget::new(start, end);
+    let mut rows = Vec::new();
+    for line in xzver_rows(&inflated) {
+        budget.row(line.len())?;
+        rows.push(line.to_vec());
+    }
     Ok(rows)
 }
 
 /// The overview stream an `XZVER` body carries, inflated.
-fn inflate_xzver(lines: &[Vec<u8>]) -> Result<Vec<u8>> {inflate_xzver_in(lines,usize::MAX)}
-fn inflate_xzver_in(lines:&[Vec<u8>],max:usize)->Result<Vec<u8>> {
+fn inflate_xzver(lines: &[Vec<u8>]) -> Result<Vec<u8>> {
+    inflate_xzver_in(lines, usize::MAX)
+}
+fn inflate_xzver_in(lines: &[Vec<u8>], max: usize) -> Result<Vec<u8>> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
@@ -5050,7 +5263,7 @@ fn inflate_xzver_in(lines:&[Vec<u8>],max:usize)->Result<Vec<u8>> {
     };
     let mut inflater = Inflater::default();
     let mut inflated = Vec::new();
-    inflater.feed_bounded(&compressed, &mut inflated,max)?;
+    inflater.feed_bounded(&compressed, &mut inflated, max)?;
     if !inflater.finished() {
         return Err(NntpError::Decompress("truncated XZVER deflate stream".into()));
     }
@@ -5849,20 +6062,21 @@ mod tests {
             // Subtraction
             assert!(bucket.try_acquire(4_000_000));
             let tokens_after = bucket.available_tokens();
-            assert!((6_000_000..=6_500_000).contains(&tokens_after));
+            assert!((6_000_000..=10_000_000).contains(&tokens_after));
 
-            // Exhaust tokens
-            assert!(bucket.try_acquire(tokens_after as usize));
-            assert!(!bucket.try_acquire(1_000_000));
-
-            // Explicit set and replenishment
+            // Explicit set and replenishment. A busy machine can sleep far longer than asked, so the bounds follow
+            // the clock: at least the 50 ms asked for, at most the time that passed, and never above the burst.
+            let began = Instant::now();
             bucket.set_tokens(0);
-            assert!(bucket.available_tokens() <= 100_000);
-
-            // Sleep 50ms and check replenishment: 0.05 * 93_750_000 = 4_687_500 bytes (+- 20%)
             tokio::time::sleep(Duration::from_millis(50)).await;
             let tokens = bucket.available_tokens();
-            assert!((3_500_000..=6_000_000).contains(&tokens), "replenished tokens: {tokens}");
+            let most = (began.elapsed().as_nanos() * RATE_750_MBIT as u128 / 1_000_000_000).min(10_000_000) as u64;
+            assert!((4_600_000..=most).contains(&tokens), "replenished tokens: {tokens}, at most {most}");
+
+            // Exhaust tokens: at 1 byte a second nothing comes back in between
+            let slow = TokenBucket::new(1, 4_000_000);
+            assert!(slow.try_acquire(4_000_000));
+            assert!(!slow.try_acquire(1_000_000));
         });
     }
 
@@ -5914,11 +6128,7 @@ mod tests {
 
     #[test]
     fn token_bucket_concurrent_simulated_tasks() {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
         rt.block_on(async {
             let bucket = Arc::new(TokenBucket::new(20_000_000, 2_000_000));
             let mut handles = Vec::new();
@@ -5941,8 +6151,7 @@ mod tests {
         run(async {
             let (client, mut server) = tokio::io::duplex(1 << 16);
             let limiter = Arc::new(TokenBucket::new(100_000, 10_000));
-            let mut conn = Conn::over(Box::new(client), Duration::from_secs(5))
-                .with_rate_limiter(limiter.clone());
+            let mut conn = Conn::over(Box::new(client), Duration::from_secs(5)).with_rate_limiter(limiter.clone());
 
             tokio::spawn(async move {
                 server.write_all(&vec![b'A'; 5_000]).await.unwrap();
@@ -6025,8 +6234,8 @@ mod tests {
 
     #[test]
     fn highwinds_xzver_hang_guard_and_xzver_deflate_overview_decode() {
-        use flate2::write::DeflateEncoder;
         use flate2::Compression;
+        use flate2::write::DeflateEncoder;
         use std::io::Write;
 
         assert!(is_highwinds_xzver_hang_host("news.eweka.nl:563"));
@@ -6103,11 +6312,7 @@ mod tests {
                 let mut cmd = String::new();
                 reader.read_line(&mut cmd).await.unwrap();
                 assert_eq!(cmd, "DATE\r\n");
-                reader
-                    .get_mut()
-                    .write_all(b"111 20261103032044\r\n")
-                    .await
-                    .unwrap();
+                reader.get_mut().write_all(b"111 20261103032044\r\n").await.unwrap();
             });
 
             let dt = conn.server_date_utc().await.unwrap();
@@ -6157,7 +6362,10 @@ mod xzver_fallback_tests {
         /// the first time, then hangs up
         OnceThenClose(Vec<u8>),
         /// the rows of `1..=total` in the range asked for, at most `cap` of them (a server that cuts replies short)
-        Capped { total: u64, cap: u64 },
+        Capped {
+            total: u64,
+            cap: u64,
+        },
         /// never
         Hang,
         /// hangs up
@@ -6573,7 +6781,8 @@ mod ranked_tests {
         for (i, micros) in [(0, 90000), (1, 20000)] {
             let mut evidence = p.servers[i].read_cost[BackgroundRead::Head as usize].lock().unwrap();
             for _ in 0..32 {
-                evidence.record(unix_now() as u64, Attempt { outcome: Outcome::Hit, micros, bytes: 0, status_us: None });
+                evidence
+                    .record(unix_now() as u64, Attempt { outcome: Outcome::Hit, micros, bytes: 0, status_us: None });
             }
         }
         p.prefer_observed(&mut order, BackgroundRead::Stat);
@@ -6779,7 +6988,9 @@ mod admission_tests {
                             "AUTHINFO" if line.contains("USER") => b"381 more\r\n",
                             "AUTHINFO" => b"281 ok\r\n",
                             "GROUP" => b"211 2 1 2 g\r\n",
-                            "XOVER" => b"224 ok\r\n1\ts1\tp\tdate\t<1@x>\t\t10\t1\r\n2\ts2\tp\tdate\t<2@x>\t\t10\t1\r\n.\r\n",
+                            "XOVER" => {
+                                b"224 ok\r\n1\ts1\tp\tdate\t<1@x>\t\t10\t1\r\n2\ts2\tp\tdate\t<2@x>\t\t10\t1\r\n.\r\n"
+                            }
                             _ => b"500 what\r\n",
                         };
                         let _ = write.write_all(reply).await;

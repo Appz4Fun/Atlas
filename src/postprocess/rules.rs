@@ -353,32 +353,50 @@ mod tests {
 
     #[test]
     fn the_small_video_threshold_remains_fifty_mib() {
-        assert_eq!(SMALL_VIDEO,52_428_800);
+        assert_eq!(SMALL_VIDEO, 52_428_800);
     }
 
     #[test]
-    #[ignore="Root-only isolated PostgreSQL and native StepReads admission"]
+    #[ignore = "Root-only isolated PostgreSQL and native StepReads admission"]
     fn over_a_thousand_native_files_one_article_short_is_not_dead() {
-        let schema=crate::pg::testing::Schema::new().expect("explicit isolated native PG admission");
-        let runtime=crate::pg::stage_queue_tests::runtime(&schema);
-        let articles:Vec<Article>=(0..1500).map(|f|Article {
-            message_id:format!("<{f}@native.test>"),subject:format!("[{}/1500] \"f{f}.bin\" yEnc (1/1)",f+1),
-            filename:Some(format!("f{f}.bin")),part:Some(if f==0 {2}else{1}),total_parts:Some(if f==0 {2}else{1}),
-            file_total:Some(1500),bytes:10,..Default::default()
-        }).collect();
-        let release=Release {name:"Album".into(),group:G.into(),articles,..Default::default()};
-        let id=runtime.owner.with(|client| {
-            crate::pg::release_writer::save(client,&[release],1)?;
-            Ok(client.query_one("select id from releases",&[])?.get::<_,i64>(0))
-        }).unwrap();
-        let reads=crate::pg::stage_reads::StepReads::for_owner(&runtime.owner).unwrap();
-        let snapshot=reads.snapshot(id).unwrap().expect("actual native album snapshot");
-        assert!(!snapshot.info.complete);assert_eq!(snapshot.summary.files,1500);
-        assert_eq!(snapshot.summary.present,1500);assert_eq!(snapshot.summary.wanted,1501);
-        let facts=RowFacts {group:&snapshot.info.group,name:&snapshot.info.name,size:snapshot.info.size,
-            parts:snapshot.info.parts,complete:snapshot.info.complete,file_total:snapshot.info.file_total};
-        assert_eq!(permille(&facts,&snapshot.summary),999,"all files must contribute beyond the first page");
-        assert_eq!(judge_files(&rules(),&facts,&snapshot.summary,NOW),Verdict::Pass);
+        let schema = crate::pg::testing::Schema::new().expect("explicit isolated native PG admission");
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        let articles: Vec<Article> = (0..1500)
+            .map(|f| Article {
+                message_id: format!("<{f}@native.test>"),
+                subject: format!("[{}/1500] \"f{f}.bin\" yEnc (1/1)", f + 1),
+                filename: Some(format!("f{f}.bin")),
+                part: Some(if f == 0 { 2 } else { 1 }),
+                total_parts: Some(if f == 0 { 2 } else { 1 }),
+                file_total: Some(1500),
+                bytes: 10,
+                ..Default::default()
+            })
+            .collect();
+        let release = Release { name: "Album".into(), group: G.into(), articles, ..Default::default() };
+        let id = runtime
+            .owner
+            .with(|client| {
+                crate::pg::release_writer::save(client, &[release], 1)?;
+                Ok(client.query_one("select id from releases", &[])?.get::<_, i64>(0))
+            })
+            .unwrap();
+        let reads = crate::pg::stage_reads::StepReads::for_owner(&runtime.owner).unwrap();
+        let snapshot = reads.snapshot(id).unwrap().expect("actual native album snapshot");
+        assert!(!snapshot.info.complete);
+        assert_eq!(snapshot.summary.files, 1500);
+        assert_eq!(snapshot.summary.present, 1500);
+        assert_eq!(snapshot.summary.wanted, 1501);
+        let facts = RowFacts {
+            group: &snapshot.info.group,
+            name: &snapshot.info.name,
+            size: snapshot.info.size,
+            parts: snapshot.info.parts,
+            complete: snapshot.info.complete,
+            file_total: snapshot.info.file_total,
+        };
+        assert_eq!(permille(&facts, &snapshot.summary), 999, "all files must contribute beyond the first page");
+        assert_eq!(judge_files(&rules(), &facts, &snapshot.summary, NOW), Verdict::Pass);
         runtime.owner.close();
     }
 }

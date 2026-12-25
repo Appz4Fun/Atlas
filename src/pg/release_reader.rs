@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, IsolationLevel};
 
-use crate::search::{ArticleRow, ReleaseRow};
 use crate::catalog_facts::{FileInfo, SegmentRef};
+use crate::search::{ArticleRow, ReleaseRow};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inventory {
@@ -100,11 +100,18 @@ pub fn inventory(client: &mut Client, id: i64) -> Result<Option<Inventory>> {
         for (&file_id, file) in files.iter_mut() {
             let mut after: Option<(Option<i64>, Vec<u8>)> = None;
             loop {
-                let page = store.nzb_page(id, file_id, after.as_ref().map(|(part, id)| (*part, id.as_slice())), 4096, 1 << 20)?;
+                let page = store.nzb_page(
+                    id,
+                    file_id,
+                    after.as_ref().map(|(part, id)| (*part, id.as_slice())),
+                    4096,
+                    1 << 20,
+                )?;
                 let Some(last) = page.last() else { break };
                 after = Some((last.part, last.message_id.clone()));
                 for segment in page {
-                    let message_id = String::from_utf8(segment.message_id).context("segment message ID is not UTF-8")?;
+                    let message_id =
+                        String::from_utf8(segment.message_id).context("segment message ID is not UTF-8")?;
                     file.segments.push(SegmentRef { message_id, part: segment.part, bytes: segment.bytes });
                 }
             }

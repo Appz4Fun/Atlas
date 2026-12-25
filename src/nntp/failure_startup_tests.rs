@@ -10,9 +10,20 @@ use crate::nntp::Pool;
 
 // Public failure-kind contract, independent of the initializer under test.
 const KINDS: [&str; 14] = [
-    "timeout", "connection_closed", "io", "protocol", "header_store", "decompress",
-    "no_such_article", "no_such_group", "too_many_connections", "auth_rejected",
-    "reply_4xx", "reply_5xx", "reply_other", "skipped_while_resting",
+    "timeout",
+    "connection_closed",
+    "io",
+    "protocol",
+    "header_store",
+    "decompress",
+    "no_such_article",
+    "no_such_group",
+    "too_many_connections",
+    "auth_rejected",
+    "reply_4xx",
+    "reply_5xx",
+    "reply_other",
+    "skipped_while_resting",
 ];
 
 fn failure_value(text: &str, server: &str, kind: &str) -> Option<u64> {

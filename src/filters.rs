@@ -955,28 +955,50 @@ mod tests {
     }
 
     #[test]
-    #[ignore="Root-only isolated PostgreSQL and native StepReads admission"]
+    #[ignore = "Root-only isolated PostgreSQL and native StepReads admission"]
     fn a_native_snapshot_preserves_fragment_subject_and_part_facts() {
-        let schema=crate::pg::testing::Schema::new().expect("explicit isolated native PG admission");
-        let runtime=crate::pg::stage_queue_tests::runtime(&schema);
-        let subject=format!(r#""{TOKEN}" yEnc (5/9)"#);
-        let release=Release {name:TOKEN.into(),group:"alt.binaries.test".into(),articles:vec![Article {
-            subject:subject.clone(),filename:Some(TOKEN.into()),part:Some(5),total_parts:Some(9),
-            message_id:"<fragment@native.test>".into(),bytes:700_000,..Default::default()
-        }],..Default::default()};
-        let id=runtime.owner.with(|client| {
-            crate::pg::release_writer::save(client,&[release],1)?;
-            Ok(client.query_one("select id from releases",&[])?.get::<_,i64>(0))
-        }).unwrap();
-        let reads=crate::pg::stage_reads::StepReads::for_owner(&runtime.owner).unwrap();
-        let snapshot=reads.snapshot(id).unwrap().expect("actual native release snapshot");
-        assert_eq!(snapshot.info.name,TOKEN);assert_eq!(snapshot.info.parts,1);
-        assert_eq!(snapshot.summary.files,1);assert_eq!(snapshot.summary.present,1);assert_eq!(snapshot.summary.wanted,9);
-        assert_eq!(snapshot.summary.single_part,Some(5));assert_eq!(snapshot.summary.single_expected,Some(9));
-        assert_eq!(snapshot.summary.single_subject.as_deref(),Some(subject.as_str()));
-        assert!(stored_fragment(&StoredPost {name:&snapshot.info.name,parts:snapshot.info.parts,
-            files:snapshot.summary.files as usize,part:snapshot.summary.single_part,expected:snapshot.summary.single_expected,
-            subject:snapshot.summary.single_subject.as_deref()}));
+        let schema = crate::pg::testing::Schema::new().expect("explicit isolated native PG admission");
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        let subject = format!(r#""{TOKEN}" yEnc (5/9)"#);
+        let release = Release {
+            name: TOKEN.into(),
+            group: "alt.binaries.test".into(),
+            articles: vec![Article {
+                subject: subject.clone(),
+                filename: Some(TOKEN.into()),
+                part: Some(5),
+                total_parts: Some(9),
+                message_id: "<fragment@native.test>".into(),
+                bytes: 700_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let id = runtime
+            .owner
+            .with(|client| {
+                crate::pg::release_writer::save(client, &[release], 1)?;
+                Ok(client.query_one("select id from releases", &[])?.get::<_, i64>(0))
+            })
+            .unwrap();
+        let reads = crate::pg::stage_reads::StepReads::for_owner(&runtime.owner).unwrap();
+        let snapshot = reads.snapshot(id).unwrap().expect("actual native release snapshot");
+        assert_eq!(snapshot.info.name, TOKEN);
+        assert_eq!(snapshot.info.parts, 1);
+        assert_eq!(snapshot.summary.files, 1);
+        assert_eq!(snapshot.summary.present, 1);
+        assert_eq!(snapshot.summary.wanted, 9);
+        assert_eq!(snapshot.summary.single_part, Some(5));
+        assert_eq!(snapshot.summary.single_expected, Some(9));
+        assert_eq!(snapshot.summary.single_subject.as_deref(), Some(subject.as_str()));
+        assert!(stored_fragment(&StoredPost {
+            name: &snapshot.info.name,
+            parts: snapshot.info.parts,
+            files: snapshot.summary.files as usize,
+            part: snapshot.summary.single_part,
+            expected: snapshot.summary.single_expected,
+            subject: snapshot.summary.single_subject.as_deref()
+        }));
         runtime.owner.close();
     }
 

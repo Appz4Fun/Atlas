@@ -81,7 +81,6 @@ fn temp_transaction_starts() {
     STAGED.with(|staged| staged.borrow_mut().clear());
 }
 
-
 /// Shards a group's releases are saved in, each under a lock of its own (`save_grouped`), so saves of one group run
 /// side by side as saves of different groups do: a few groups are orders of magnitude bigger than the rest, and
 /// saving each group one save at a time left most helper writers waiting behind them. 64, not 16: at 16, saves of the
@@ -116,13 +115,20 @@ impl Incoming<'_> {
         let article = self
             .article
             .map_or(0, |a| a.filename.as_deref().map_or(0, str::len) + a.subject.len() + a.message_id.len());
-        let rare = self.article.filter(|a| a.filename.is_none())
+        let rare = self
+            .article
+            .filter(|a| a.filename.is_none())
             .map_or(0, |a| a.subject.len() + r.poster.len() + r.date.len() + 32);
         // Include the extra scalar timing fields and the possible ID-derived
         // host/key text, whose combined length cannot exceed the original MID.
         416 + self.article.map_or(0, |a| a.message_id.len())
-            + 2*r.name.len() + r.poster.len() + r.date.len() + r.display_name.as_deref().map_or(0, str::len) + article + rare
-            + self.article.and_then(|a|a.filename.as_deref()).map_or(0,str::len)
+            + 2 * r.name.len()
+            + r.poster.len()
+            + r.date.len()
+            + r.display_name.as_deref().map_or(0, str::len)
+            + article
+            + rare
+            + self.article.and_then(|a| a.filename.as_deref()).map_or(0, str::len)
     }
 }
 
@@ -135,7 +141,12 @@ pub fn save(client: &mut Client, releases: &[Release], now: i64) -> Result<SaveS
 
 /// `save` on a helper writer session (`pg::ingest::Helpers`): `helper_epoch` (hex) is set for the session in the
 /// save's first round trip, before the write guard reads it, instead of a statement of its own.
-pub(crate) fn save_as(client: &mut Client, releases: &[Release], now: i64, helper_epoch: Option<&str>) -> Result<SaveStats> {
+pub(crate) fn save_as(
+    client: &mut Client,
+    releases: &[Release],
+    now: i64,
+    helper_epoch: Option<&str>,
+) -> Result<SaveStats> {
     let groups = parts(releases)?;
     if groups.is_empty() {
         return Ok(SaveStats::default());
@@ -188,11 +199,18 @@ fn prewarm(client: &mut Client, groups: &Parts<'_>) -> usize {
             named[at].push(release);
         }
     }
-    let row = match client.query_typed_one(PREWARM_IDS, &[(&names, Type::TEXT_ARRAY), (&collections, Type::BOOL_ARRAY), (&keys, Type::BYTEA_ARRAY)]) {
+    let row = match client.query_typed_one(
+        PREWARM_IDS,
+        &[(&names, Type::TEXT_ARRAY), (&collections, Type::BOOL_ARRAY), (&keys, Type::BYTEA_ARRAY)],
+    ) {
         Ok(row) => row,
         Err(_) => return 0,
     };
-    let (Ok(schema), Ok(ordinals), Ok(ids)) = (row.try_get::<_, Option<String>>(0), row.try_get::<_, Vec<i64>>(1), row.try_get::<_, Vec<i64>>(2)) else { return 0 };
+    let (Ok(schema), Ok(ordinals), Ok(ids)) =
+        (row.try_get::<_, Option<String>>(0), row.try_get::<_, Vec<i64>>(1), row.try_get::<_, Vec<i64>>(2))
+    else {
+        return 0;
+    };
     let Some(store) = schema.as_deref().and_then(crate::article_local::of_schema) else { return 0 };
     let mut asked = HashSet::new();
     for (ordinal, id) in ordinals.into_iter().zip(ids) {
@@ -224,11 +242,16 @@ const PREWARM_IDS: &str = "
 /// The repair service checks its observed source and commits header/results on
 /// its original owner transaction. This entry neither commits nor retries.
 /// The same RC/history gate and exact COPY/winner SQL as ordinary saves apply.
-pub(crate) fn save_in(tx:&mut Transaction<'_>,releases:&[Release],now:i64)->Result<SaveStats> {
-    Ok(save_grouped(tx,parts(releases)?,now,None)?.0)
+pub(crate) fn save_in(tx: &mut Transaction<'_>, releases: &[Release], now: i64) -> Result<SaveStats> {
+    Ok(save_grouped(tx, parts(releases)?, now, None)?.0)
 }
 
-fn save_grouped(tx:&mut Transaction<'_>,groups:Parts<'_>,now:i64,helper_epoch:Option<&str>)->Result<(SaveStats,Option<Local>)> {
+fn save_grouped(
+    tx: &mut Transaction<'_>,
+    groups: Parts<'_>,
+    now: i64,
+    helper_epoch: Option<&str>,
+) -> Result<(SaveStats, Option<Local>)> {
     // One round trip for the fixed setup: the helper epoch (session-wide, as `Helpers` set it before; a rolled-back
     // try loses it and the next try sets it again), then the stage tables. Neither takes a shared lock, so the write
     // guard below still precedes every group and row lock. The fold stage is made whenever some local store is open;
@@ -255,7 +278,12 @@ fn save_grouped(tx:&mut Transaction<'_>,groups:Parts<'_>,now:i64,helper_epoch:Op
     // With a local article store the articles go there and PostgreSQL keeps
     // the releases, files and counts. A save that died after writing there is
     // settled first, so its articles are either counted or gone before `has`.
-    let mut local = crate::article_local::of_named(tx, &schema)?.map(|store| Local { store, xid: None, groups: Vec::new(), folded: false });
+    let mut local = crate::article_local::of_named(tx, &schema)?.map(|store| Local {
+        store,
+        xid: None,
+        groups: Vec::new(),
+        folded: false,
+    });
     if local.is_some() && !fold_stage {
         // a store opened between the check above and now
         tx.batch_execute(CREATE_FOLD_STAGE)?;
@@ -309,14 +337,22 @@ fn save_grouped(tx:&mut Transaction<'_>,groups:Parts<'_>,now:i64,helper_epoch:Op
             };
             // A single marker retracts a release with a program. Other
             // releases stage only articles with IDs, as the shard writer does.
-            let original_name_key: [u8;32] = Sha256::digest(release.name.as_bytes()).into();
+            let original_name_key: [u8; 32] = Sha256::digest(release.name.as_bytes()).into();
             let posted_at = crate::dates::article_timestamp(&release.date);
             let posted_clock = crate::dates::naive_timestamp(&release.date);
             let rows = std::iter::once(None)
                 .filter(|_| marker)
                 .chain(release.articles.iter().filter(|article| !marker && !article.message_id.is_empty()).map(Some));
             for article in rows {
-                let row = Incoming { group, release, release_key: key.1, original_name_key, posted_at, posted_clock, article };
+                let row = Incoming {
+                    group,
+                    release,
+                    release_key: key.1,
+                    original_name_key,
+                    posted_at,
+                    posted_clock,
+                    article,
+                };
                 let size = row.approx_bytes();
                 if batch.len() == MAX_BATCH_ROWS || (!batch.is_empty() && bytes + size > MAX_BATCH_BYTES) {
                     flush(tx, group, &batch, now, &mut stats, &mut timing_key, local.as_mut())?;
@@ -384,7 +420,15 @@ impl Drop for Local {
     }
 }
 
-fn flush(tx: &mut Transaction<'_>, group: &str, batch: &[Incoming<'_>], now: i64, stats: &mut SaveStats, timing_key: &mut Option<i64>, local: Option<&mut Local>) -> Result<()> {
+fn flush(
+    tx: &mut Transaction<'_>,
+    group: &str,
+    batch: &[Incoming<'_>],
+    now: i64,
+    stats: &mut SaveStats,
+    timing_key: &mut Option<i64>,
+    local: Option<&mut Local>,
+) -> Result<()> {
     if timing_key.is_none() && batch.iter().any(|row| row.article.is_some()) {
         *timing_key = Some(timing::key(tx)?);
     }
@@ -470,7 +514,14 @@ fn greatest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 /// A batch with the articles kept in the local article store: PostgreSQL gets
 /// the releases, then one folded row for each file and each release that
 /// gained an article. No article row goes to PostgreSQL.
-fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats: &mut SaveStats, timing_key: Option<i64>, local: &mut Local) -> Result<()> {
+fn flush_local(
+    tx: &mut Transaction<'_>,
+    batch: &[Incoming<'_>],
+    now: i64,
+    stats: &mut SaveStats,
+    timing_key: Option<i64>,
+    local: &mut Local,
+) -> Result<()> {
     // One row for each release named in the batch: the first staged row of it,
     // which is the one `distinct on ... order by ordinal` inserted.
     let mut heads = Vec::new();
@@ -496,7 +547,22 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
         )?;
         let mut writer = BinaryCopyInWriter::new(
             input,
-            &[T::INT8, T::TEXT, T::BYTEA, T::BOOL, T::TEXT, T::TEXT, T::TEXT, T::TEXT, T::BOOL, T::BOOL, T::BYTEA, T::BYTEA, T::INT8, T::INT8],
+            &[
+                T::INT8,
+                T::TEXT,
+                T::BYTEA,
+                T::BOOL,
+                T::TEXT,
+                T::TEXT,
+                T::TEXT,
+                T::TEXT,
+                T::BOOL,
+                T::BOOL,
+                T::BYTEA,
+                T::BYTEA,
+                T::INT8,
+                T::INT8,
+            ],
         );
         for (head, &ordinal) in heads.iter().enumerate() {
             let row = &batch[ordinal];
@@ -523,7 +589,8 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
     // A release with a program is deleted from the catalogue below; its
     // articles leave the store when this transaction commits.
     if heads.iter().any(|&ordinal| batch[ordinal].article.is_none()) {
-        let gone: Vec<i64> = tx.query_typed(RETRACTED, &[])?.iter().map(|row| row.try_get(0)).collect::<Result<_, _>>()?;
+        let gone: Vec<i64> =
+            tx.query_typed(RETRACTED, &[])?.iter().map(|row| row.try_get(0)).collect::<Result<_, _>>()?;
         if !gone.is_empty() {
             let xid = local.xid(tx)?;
             local.store.retract(&xid, &gone)?;
@@ -544,7 +611,10 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
         let mut seen = std::collections::HashSet::new();
         for row in batch {
             let Some(article) = row.article else { continue };
-            let Some(release) = release_of[head_of[&(row.group, row.release.collection.is_some(), row.release_key)]] else { continue };
+            let Some(release) = release_of[head_of[&(row.group, row.release.collection.is_some(), row.release_key)]]
+            else {
+                continue;
+            };
             if seen.insert((release, article.message_id.as_bytes())) {
                 firsts.push((row, article, release));
             }
@@ -559,7 +629,9 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
     let firsts_len = firsts.len();
     let mut accepted = Vec::with_capacity(firsts.len());
     for first in firsts {
-        if fresh_releases.contains(&first.2) || !known.next().ok_or_else(|| anyhow::anyhow!("the local store answered too few"))? {
+        if fresh_releases.contains(&first.2)
+            || !known.next().ok_or_else(|| anyhow::anyhow!("the local store answered too few"))?
+        {
             accepted.push(first);
         }
     }
@@ -632,7 +704,10 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
         f.utc_complete &= facts.utc.is_some();
         f.number_first = least(f.number_first, number);
         f.number_last = greatest(f.number_last, number);
-        f.lines = f.lines.checked_add(article.lines.max(0)).ok_or_else(|| anyhow::anyhow!("native timing line count overflow"))?;
+        f.lines = f
+            .lines
+            .checked_add(article.lines.max(0))
+            .ok_or_else(|| anyhow::anyhow!("native timing line count overflow"))?;
         f.references_seen += i64::from(!article.references.trim().is_empty());
         f.xref_groups_max = greatest(f.xref_groups_max, article.xref_groups.map(i64::from));
         // A sender counts once for each run of articles it posted in arrival order.
@@ -640,7 +715,8 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
             f.from_variants += 1;
         }
         f.from_last = from;
-        f.encoded_subject = f.encoded_subject.max(i64::from(article.subject.contains("=?") && article.subject.contains("?=")));
+        f.encoded_subject =
+            f.encoded_subject.max(i64::from(article.subject.contains("=?") && article.subject.contains("?=")));
         f.articles += 1;
         f.tool = f.tool.or(id.tool.map(|tool| tool.code()));
         f.clock_first = least(f.clock_first, id.clock_ms);
@@ -677,7 +753,9 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
     // Sorting here costs Atlas a few microseconds; `ord` follows the new order and `file_index` is remapped to it.
     let files = {
         let mut order: Vec<usize> = (0..files.len()).collect();
-        order.sort_unstable_by(|&a, &b| (files[a].release_id, files[a].filename_key).cmp(&(files[b].release_id, files[b].filename_key)));
+        order.sort_unstable_by(|&a, &b| {
+            (files[a].release_id, files[a].filename_key).cmp(&(files[b].release_id, files[b].filename_key))
+        });
         let mut moved_to = vec![0; files.len()];
         for (to, &from) in order.iter().enumerate() {
             moved_to[from] = to;
@@ -700,11 +778,42 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
         let mut writer = BinaryCopyInWriter::new(
             input,
             &[
-                T::INT8, T::INT8, T::BYTEA, T::TEXT, T::BYTEA, T::INT8, T::INT8,
-                T::TEXT, T::INT8, T::BYTEA, T::BOOL, T::INT8, T::INT8, T::INT8,
-                T::INT8, T::INT8, T::INT8, T::INT8, T::BOOL, T::INT8, T::INT8, T::INT8, T::INT8,
-                T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8,
-                T::INT8, T::TEXT, T::TEXT, T::INT8, T::INT8,
+                T::INT8,
+                T::INT8,
+                T::BYTEA,
+                T::TEXT,
+                T::BYTEA,
+                T::INT8,
+                T::INT8,
+                T::TEXT,
+                T::INT8,
+                T::BYTEA,
+                T::BOOL,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::BOOL,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::INT8,
+                T::TEXT,
+                T::TEXT,
+                T::INT8,
+                T::INT8,
             ],
         );
         for (ord, f) in files.iter().enumerate() {
@@ -761,8 +870,10 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
     for row in tx.query_typed(PLACE_FILES, &[])? {
         file_ids[usize::try_from(row.try_get::<_, i64>(0)?)?] = Some(row.try_get::<_, i64>(1)?);
     }
-    let file_ids: Vec<i64> =
-        file_ids.into_iter().map(|id| id.ok_or_else(|| anyhow::anyhow!("an accepted article found no file"))).collect::<Result<_>>()?;
+    let file_ids: Vec<i64> = file_ids
+        .into_iter()
+        .map(|id| id.ok_or_else(|| anyhow::anyhow!("an accepted article found no file")))
+        .collect::<Result<_>>()?;
     // No ANALYZE of the stage (prod: 4 ms a batch, 10% of PostgreSQL's time). It was there because the timing and
     // file updates joined the stage to an unnest of per-file arrays, and to itself, on file_id, and without statistics
     // the planner nested a loop over the batch's files inside another. Both now read the arrays by the stage row's
@@ -797,11 +908,13 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
     // bumps the revision in the same transaction.
     let changed: Vec<i64> = releases.keys().copied().collect();
     // A file's first proof of UTC needs every article it has to be in this batch.
-    let present: Vec<i64> =
-        local.store.file_counts(&files.iter().zip(&file_ids).map(|(f, &id)| (f.release_id, id, f.articles + 1)).collect::<Vec<_>>())?;
+    let present: Vec<i64> = local.store.file_counts(
+        &files.iter().zip(&file_ids).map(|(f, &id)| (f.release_id, id, f.articles + 1)).collect::<Vec<_>>(),
+    )?;
     timing::write_local(tx, parts, &file_ids, &present)?;
     // What each stage row's file gained, by `ord`: a file that gained nothing has count 0 and bounds the SQL ignores.
-    let gained_of: HashMap<i64, &crate::article_local::NewParts> = gained.iter().map(|parts| (parts.file_id, parts)).collect();
+    let gained_of: HashMap<i64, &crate::article_local::NewParts> =
+        gained.iter().map(|parts| (parts.file_id, parts)).collect();
     let (ids, counts, firsts, lasts): (Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>) =
         file_ids.iter().fold(Default::default(), |mut all: (Vec<i64>, Vec<i64>, Vec<i64>, Vec<i64>), id| {
             let parts = gained_of.get(id);
@@ -813,17 +926,28 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
         });
     let updated = tx.execute_typed(
         UPDATE_FILES_FOLD,
-        &[(&now, Type::INT8), (&ids, Type::INT8_ARRAY), (&counts, Type::INT8_ARRAY), (&firsts, Type::INT8_ARRAY), (&lasts, Type::INT8_ARRAY)],
+        &[
+            (&now, Type::INT8),
+            (&ids, Type::INT8_ARRAY),
+            (&counts, Type::INT8_ARRAY),
+            (&firsts, Type::INT8_ARRAY),
+            (&lasts, Type::INT8_ARRAY),
+        ],
     )?;
     ensure!(updated == ids.len() as u64, "a folded file row found no file of its own ({updated} of {})", ids.len());
     tx.batch_execute("set local atlas.writer_bumps_inputs = 'off'")?;
     let complete_due = now.saturating_add(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(Ordering::Relaxed).max(1));
     let incomplete_due = now.saturating_add(crate::catalog_facts::SETTLE_SECS.load(Ordering::Relaxed).max(1));
     let folds: Vec<&ReleaseFold<'_>> = releases.values().collect();
-    let (parts, bytes, file_totals): (Vec<i64>, Vec<i64>, Vec<Option<i64>>) =
-        (folds.iter().map(|r| r.parts).collect(), folds.iter().map(|r| r.bytes).collect(), folds.iter().map(|r| r.file_total).collect());
-    let (posters, dates): (Vec<Cow<'_, str>>, Vec<Cow<'_, str>>) =
-        (folds.iter().map(|r| pg_text(&r.last.poster)).collect(), folds.iter().map(|r| pg_text(&r.last.date)).collect());
+    let (parts, bytes, file_totals): (Vec<i64>, Vec<i64>, Vec<Option<i64>>) = (
+        folds.iter().map(|r| r.parts).collect(),
+        folds.iter().map(|r| r.bytes).collect(),
+        folds.iter().map(|r| r.file_total).collect(),
+    );
+    let (posters, dates): (Vec<Cow<'_, str>>, Vec<Cow<'_, str>>) = (
+        folds.iter().map(|r| pg_text(&r.last.poster)).collect(),
+        folds.iter().map(|r| pg_text(&r.last.date)).collect(),
+    );
     let (posted_ats, posted_clocks): (Vec<i64>, Vec<Option<i64>>) =
         (folds.iter().map(|r| r.posted_at).collect(), folds.iter().map(|r| r.posted_clock).collect());
     let obfuscated: Vec<bool> = folds.iter().map(|r| r.last.is_obfuscated).collect();
@@ -850,7 +974,8 @@ fn flush_local(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], now: i64, stats
 
 fn finish(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     {
-        let complete_due = now.saturating_add(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(Ordering::Relaxed).max(1));
+        let complete_due =
+            now.saturating_add(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(Ordering::Relaxed).max(1));
         let incomplete_due = now.saturating_add(crate::catalog_facts::SETTLE_SECS.load(Ordering::Relaxed).max(1));
         tx.execute_typed(UPDATE_RELEASES_AND_QUEUE, &[(&complete_due, Type::INT8), (&incomplete_due, Type::INT8)])?;
     }
@@ -902,15 +1027,26 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
             T::BYTEA,
             T::INT8,
             T::INT8,
-            T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8, T::INT8,
-            T::TEXT, T::TEXT, T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::INT8,
+            T::TEXT,
+            T::TEXT,
+            T::INT8,
         ],
     );
     for (i, row) in batch.iter().enumerate() {
         let r = row.release;
         let a = row.article;
         let filename = a.map(|article| article.filename.as_deref().unwrap_or(""));
-        let original_filename=filename.map(str::as_bytes);
+        let original_filename = filename.map(str::as_bytes);
         let filename_key: Option<[u8; 32]> = filename.map(|name| Sha256::digest(name).into());
         let message_id = a.map(|article| article.message_id.as_bytes());
         let message_key: Option<[u8; 32]> = message_id.map(|id| Sha256::digest(id).into());
@@ -925,12 +1061,14 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
         let facts = a.map(crate::catalog_facts::ArticleFacts::of);
         let id = facts.as_ref().map(|facts| &facts.id);
         let hardware = id.filter(|id| id.hw_host.is_some() && id.hw_key.is_some() && id.hw_n.is_some());
-        let number = a.filter(|article| article.number > 0)
-            .map(|article| i64::try_from(article.number)).transpose()?;
-        let from = a.map(|article| {
-            timing_key.map(|key| crate::catalog_facts::keyed_hash(key as u64, 0, &article.author))
-                .ok_or_else(|| anyhow::anyhow!("native writer timing has no catalog key"))
-        }).transpose()?;
+        let number = a.filter(|article| article.number > 0).map(|article| i64::try_from(article.number)).transpose()?;
+        let from = a
+            .map(|article| {
+                timing_key
+                    .map(|key| crate::catalog_facts::keyed_hash(key as u64, 0, &article.author))
+                    .ok_or_else(|| anyhow::anyhow!("native writer timing has no catalog key"))
+            })
+            .transpose()?;
         writer.write(&[
             &(i as i64),
             &&row.release_key[..],
@@ -955,15 +1093,15 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
             &a.map_or(0, |article| article.bytes),
             &r.name.as_bytes(),
             &original_filename,
-            &a.and_then(|article|article.file_index),
+            &a.and_then(|article| article.file_index),
             &&row.original_name_key[..],
             &row.posted_at,
             &row.posted_clock,
-            &nameless.map(|article|article.subject.as_bytes()),
-            &nameless.map(|_|r.poster.as_bytes()),
-            &nameless.map(|_|r.date.as_bytes()),
-            &nameless.map(|_|crate::dates::article_timestamp(&r.date)),
-            &nameless.and_then(|article|article.file_index),
+            &nameless.map(|article| article.subject.as_bytes()),
+            &nameless.map(|_| r.poster.as_bytes()),
+            &nameless.map(|_| r.date.as_bytes()),
+            &nameless.map(|_| crate::dates::article_timestamp(&r.date)),
+            &nameless.and_then(|article| article.file_index),
             &facts.as_ref().and_then(|facts| facts.date),
             &facts.as_ref().and_then(|facts| facts.utc),
             &number,
@@ -982,8 +1120,10 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
     writer.finish()?;
     // Build against this filled batch: an index made on the empty stage left
     // winner-join cardinality underestimated even when ordinal probes used it.
-    tx.batch_execute("drop index if exists pg_temp.atlas_release_input_ordinal_idx;
-        create unique index atlas_release_input_ordinal_idx on pg_temp.atlas_release_input(ordinal)")?;
+    tx.batch_execute(
+        "drop index if exists pg_temp.atlas_release_input_ordinal_idx;
+        create unique index atlas_release_input_ordinal_idx on pg_temp.atlas_release_input(ordinal)",
+    )?;
     Ok(())
 }
 
@@ -991,9 +1131,14 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
 /// each of its parts' alone, in that order, as a save took them a part at a time before. Each lock is a materialized CTE
 /// reading the one before it, so they are taken one after another in the order written. A helper's lock_timeout is 0
 /// (no limit) while it waits for them and `HELPER_LOCK_WAIT` after, set local.
-fn lock_parts<'a>(tx: &mut Transaction<'_>, parts: impl IntoIterator<Item = (&'a str, u32)>, helper: bool) -> Result<()> {
+fn lock_parts<'a>(
+    tx: &mut Transaction<'_>,
+    parts: impl IntoIterator<Item = (&'a str, u32)>,
+    helper: bool,
+) -> Result<()> {
     let (sql, keys) = lock_parts_sql(parts, helper);
-    let mut params: Vec<(&(dyn postgres::types::ToSql + Sync), Type)> = keys.iter().map(|key| (key as _, Type::TEXT)).collect();
+    let mut params: Vec<(&(dyn postgres::types::ToSql + Sync), Type)> =
+        keys.iter().map(|key| (key as _, Type::TEXT)).collect();
     if helper {
         params.push((&super::ingest::HELPER_LOCK_WAIT, Type::TEXT));
     }
@@ -1031,7 +1176,11 @@ fn lock_parts_sql<'a>(parts: impl IntoIterator<Item = (&'a str, u32)>, helper: b
         take(format!("{group}#{shard}"), false);
     }
     let last = previous.expect("at least one part");
-    let select = if helper { format!("select pg_catalog.set_config('lock_timeout', ${}, true) from {last}", keys.len() + 1) } else { format!("select 1 from {last}") };
+    let select = if helper {
+        format!("select pg_catalog.set_config('lock_timeout', ${}, true) from {last}", keys.len() + 1)
+    } else {
+        format!("select 1 from {last}")
+    };
     (format!("with {} {select}", ctes.join(",\n    ")), keys)
 }
 
@@ -1270,7 +1419,8 @@ macro_rules! update_files_inputs {
 // The part of `UPDATE_FILES` after every input of a file is known.
 macro_rules! update_files_combine {
     () => {
-        concat!("    ), combined as (
+        concat!(
+            "    ), combined as (
         select f.id, greatest(f.expected, d.expected) as expected,
             greatest(f.file_total, d.file_total) as file_total,
             f.distinct_parts + coalesce(p.count, 0) as distinct_parts,
@@ -1283,7 +1433,9 @@ macro_rules! update_files_combine {
             (f.subject_part is not null, coalesce(f.subject_part, 0), f.subject_mid) as better_subject
         from declarations d join files f on f.id = d.file_id
         join subjects s on s.file_id = d.file_id left join parts p on p.file_id = d.file_id
-", update_files_set!())
+",
+            update_files_set!()
+        )
     };
 }
 
@@ -1507,13 +1659,22 @@ mod tests {
         assert_eq!(keys, ["a.b", "a.b#1", "a.b#5", "c.d", "c.d#2"]);
         let at = |needle: &str| sql.find(needle).unwrap_or_else(|| panic!("{needle} in {sql}"));
         // each lock reads the one before it, so they run in this order; groups shared, parts exclusive
-        assert!(at("l1 as materialized (select pg_advisory_xact_lock_shared(") < at("l2 as materialized (select pg_advisory_xact_lock(hash"));
+        assert!(
+            at("l1 as materialized (select pg_advisory_xact_lock_shared(")
+                < at("l2 as materialized (select pg_advisory_xact_lock(hash")
+        );
         assert!(sql.contains("|| $2, 7936)) from l1)") && sql.contains("|| $5, 7936)) from l4)"));
-        assert!(sql.contains("l4 as materialized (select pg_advisory_xact_lock_shared(") && sql.ends_with("select 1 from l5"));
+        assert!(
+            sql.contains("l4 as materialized (select pg_advisory_xact_lock_shared(")
+                && sql.ends_with("select 1 from l5")
+        );
         let (helper, keys) = lock_parts_sql([("a.b", 1)], true);
         assert_eq!(keys, ["a.b", "a.b#1"]);
         assert!(helper.starts_with("with t as materialized (select pg_catalog.set_config('lock_timeout', '0', true))"));
-        assert!(helper.contains("|| $1, 7936)) from t)") && helper.ends_with("select pg_catalog.set_config('lock_timeout', $3, true) from l2"));
+        assert!(
+            helper.contains("|| $1, 7936)) from t)")
+                && helper.ends_with("select pg_catalog.set_config('lock_timeout', $3, true) from l2")
+        );
     }
 
     /// Releases over two groups and many shards: several files, a replayed message id, a release split over two
@@ -1549,7 +1710,14 @@ mod tests {
                 if n % 9 == 4 {
                     articles.push(Article { filename: None, ..article("", format!("<{group}.{n}.raw@x>"), 1) });
                 }
-                let release = Release { name: name.clone(), group: group.into(), poster: format!("poster{}", n % 3), date: "2024-01-01".into(), articles, ..Release::default() };
+                let release = Release {
+                    name: name.clone(),
+                    group: group.into(),
+                    poster: format!("poster{}", n % 3),
+                    date: "2024-01-01".into(),
+                    articles,
+                    ..Release::default()
+                };
                 if n % 5 == 0 {
                     // the same release in two fragments: the second adds a part
                     let mut late = release.clone();
@@ -1587,7 +1755,11 @@ mod tests {
 
     #[test]
     fn a_save_over_many_parts_writes_what_saving_each_part_alone_does() {
-        let (Some(together), Some(apart)) = (crate::pg::testing::Schema::native_writer(), crate::pg::testing::Schema::native_writer()) else { return };
+        let (Some(together), Some(apart)) =
+            (crate::pg::testing::Schema::native_writer(), crate::pg::testing::Schema::native_writer())
+        else {
+            return;
+        };
         let releases = many_parts();
         let mut one = together.pool.get().unwrap();
         let mut each = apart.pool.get().unwrap();
@@ -1598,7 +1770,8 @@ mod tests {
         for part in parts.values() {
             let part: Vec<Release> = part.iter().map(|&release| release.clone()).collect();
             let s = save(&mut each, &part, 500).unwrap();
-            (summed.releases, summed.files, summed.parts) = (summed.releases + s.releases, summed.files + s.files, summed.parts + s.parts);
+            (summed.releases, summed.files, summed.parts) =
+                (summed.releases + s.releases, summed.files + s.files, summed.parts + s.parts);
         }
         assert_eq!(stats, summed);
         assert!(stats.releases > 60 && stats.parts > 200, "{stats:?}");
@@ -1639,33 +1812,37 @@ mod tests {
         let (last_group, last_shard) = keys.last().unwrap().clone();
         let mut blocker = test.pool.get().unwrap();
         let mut tx = blocker.transaction().unwrap();
-        tx.execute("select pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1, 7936))", &[&format!("{last_group}#{last_shard}")]).unwrap();
+        tx.execute(
+            "select pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1, 7936))",
+            &[&format!("{last_group}#{last_shard}")],
+        )
+        .unwrap();
         std::thread::scope(|scope| {
-        let saver = scope.spawn(|| save(&mut test.pool.get().unwrap(), &releases, 500));
-        let mut watcher = test.pool.get().unwrap();
-        // the saver waits on the last part's lock with every earlier part's held and nothing written
-        let mut waited = None;
-        for _ in 0..200 {
-            let row = watcher.query_one(
+            let saver = scope.spawn(|| save(&mut test.pool.get().unwrap(), &releases, 500));
+            let mut watcher = test.pool.get().unwrap();
+            // the saver waits on the last part's lock with every earlier part's held and nothing written
+            let mut waited = None;
+            for _ in 0..200 {
+                let row = watcher.query_one(
                 "select a.pid, a.query, (select count(*) from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock')
                  from pg_stat_activity a join pg_locks w on w.pid = a.pid and not w.granted and w.locktype = 'advisory'
                  where a.datname = current_database() limit 1", &[]).ok();
-            if let Some(row) = row {
-                waited = Some((row.get::<_, String>(1), row.get::<_, i64>(2)));
-                break;
+                if let Some(row) = row {
+                    waited = Some((row.get::<_, String>(1), row.get::<_, i64>(2)));
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        let (query, held) = waited.expect("the saver waits on the held lock");
-        assert!(query.contains("pg_advisory_xact_lock"), "waiting in the lock statement: {query}");
-        let local = crate::pg::testing::articles_are_local(&mut *watcher);
-        if local {
-            // one statement takes all: every other part's lock is held while it waits for the last
-            assert_eq!(held as usize, keys.len() - 1);
-            assert_eq!(crate::pg::testing::articles(&mut *watcher), 0, "nothing reached the local store yet");
-        }
-        tx.rollback().unwrap();
-        assert!(saver.join().unwrap().unwrap().releases > 60);
+            let (query, held) = waited.expect("the saver waits on the held lock");
+            assert!(query.contains("pg_advisory_xact_lock"), "waiting in the lock statement: {query}");
+            let local = crate::pg::testing::articles_are_local(&mut *watcher);
+            if local {
+                // one statement takes all: every other part's lock is held while it waits for the last
+                assert_eq!(held as usize, keys.len() - 1);
+                assert_eq!(crate::pg::testing::articles(&mut *watcher), 0, "nothing reached the local store yet");
+            }
+            tx.rollback().unwrap();
+            assert!(saver.join().unwrap().unwrap().releases > 60);
         });
     }
 
@@ -1773,49 +1950,96 @@ mod tests {
 mod sparse_nzb_metadata_tests {
     use super::*;
     #[test]
-    #[ignore="requires explicit fresh schema9 sparse metadata and canonical writer admission"]
+    #[ignore = "requires explicit fresh schema9 sparse metadata and canonical writer admission"]
     fn only_accepted_none_filename_messages_keep_raw_envelope_and_cascade_with_the_segment() {
-        let schema=crate::pg::testing::Schema::native_writer().expect("explicit sparse fresh schema");let mut client=schema.pool.get().unwrap();
-        let subject=format!("rare{}é&subject",char::from(0));let poster=format!("poster{}原",char::from(0));
-        let release=|name:&str,file:Option<&str>,mid:&str|crate::parser::Release {name:name.into(),poster:poster.clone(),date:"Wed, 01 Jan 2020 00:00:00 +0000".into(),group:"alt.binaries.test".into(),
-            articles:vec![crate::parser::Article {filename:file.map(str::to_owned),subject:subject.clone(),message_id:mid.into(),part:Some(1),total_parts:Some(1),bytes:17,..Default::default()}],..Default::default()};
-        let mut rare=release("Rare.Meta.Example",None,"<rare@example.test>");
-        rare.articles[0].total_parts=Some(3);rare.articles[0].file_index=Some(2);rare.articles[0].file_total=Some(7);
-        let named=release("Named.Meta.Example",Some("file.bin"),"<named@example.test>");
-        let empty=release("Empty.Meta.Example",Some(""),"<empty@example.test>");
-        let mut duplicate=rare.clone();duplicate.poster="same-batch replacement".into();duplicate.date="2021-01-01 00:00:00".into();duplicate.articles[0].subject="same-batch replacement".into();
-        save(&mut client,&[rare.clone(),duplicate,named,empty],1).unwrap();
-        assert_eq!(crate::pg::testing::articles(&mut *client),3);
-        if let Some(store)=crate::article_local::of(&mut *client).unwrap() {
+        let schema = crate::pg::testing::Schema::native_writer().expect("explicit sparse fresh schema");
+        let mut client = schema.pool.get().unwrap();
+        let subject = format!("rare{}é&subject", char::from(0));
+        let poster = format!("poster{}原", char::from(0));
+        let release = |name: &str, file: Option<&str>, mid: &str| crate::parser::Release {
+            name: name.into(),
+            poster: poster.clone(),
+            date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
+            group: "alt.binaries.test".into(),
+            articles: vec![crate::parser::Article {
+                filename: file.map(str::to_owned),
+                subject: subject.clone(),
+                message_id: mid.into(),
+                part: Some(1),
+                total_parts: Some(1),
+                bytes: 17,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut rare = release("Rare.Meta.Example", None, "<rare@example.test>");
+        rare.articles[0].total_parts = Some(3);
+        rare.articles[0].file_index = Some(2);
+        rare.articles[0].file_total = Some(7);
+        let named = release("Named.Meta.Example", Some("file.bin"), "<named@example.test>");
+        let empty = release("Empty.Meta.Example", Some(""), "<empty@example.test>");
+        let mut duplicate = rare.clone();
+        duplicate.poster = "same-batch replacement".into();
+        duplicate.date = "2021-01-01 00:00:00".into();
+        duplicate.articles[0].subject = "same-batch replacement".into();
+        save(&mut client, &[rare.clone(), duplicate, named, empty], 1).unwrap();
+        assert_eq!(crate::pg::testing::articles(&mut *client), 3);
+        if let Some(store) = crate::article_local::of(&mut *client).unwrap() {
             // The same envelope, kept beside the article in the local store. A deleted
             // release's articles are left there unread, so the cascade is not asked about.
-            let id:i64=client.query_one("select id from releases where name='Rare.Meta.Example'",&[]).unwrap().get(0);
-            let kept=store.envelope(id,b"<rare@example.test>").unwrap().expect("the nameless article keeps its envelope");
-            assert_eq!((kept.subject.as_slice(),kept.poster.as_slice(),kept.posted_date.as_slice()),(subject.as_bytes(),poster.as_bytes(),&b"Wed, 01 Jan 2020 00:00:00 +0000"[..]));
-            assert_eq!((kept.nzb_timestamp,kept.expected,kept.subject_file_index,kept.subject_file_total),(1577836800,Some(3),Some(2),Some(7)));
-            for (name,mid) in [("Named.Meta.Example","<named@example.test>"),("Empty.Meta.Example","<empty@example.test>")] {
-                let id:i64=client.query_one("select id from releases where name=$1",&[&name]).unwrap().get(0);
-                assert!(store.envelope(id,mid.as_bytes()).unwrap().is_none());
+            let id: i64 =
+                client.query_one("select id from releases where name='Rare.Meta.Example'", &[]).unwrap().get(0);
+            let kept =
+                store.envelope(id, b"<rare@example.test>").unwrap().expect("the nameless article keeps its envelope");
+            assert_eq!(
+                (kept.subject.as_slice(), kept.poster.as_slice(), kept.posted_date.as_slice()),
+                (subject.as_bytes(), poster.as_bytes(), &b"Wed, 01 Jan 2020 00:00:00 +0000"[..])
+            );
+            assert_eq!(
+                (kept.nzb_timestamp, kept.expected, kept.subject_file_index, kept.subject_file_total),
+                (1577836800, Some(3), Some(2), Some(7))
+            );
+            for (name, mid) in
+                [("Named.Meta.Example", "<named@example.test>"), ("Empty.Meta.Example", "<empty@example.test>")]
+            {
+                let id: i64 = client.query_one("select id from releases where name=$1", &[&name]).unwrap().get(0);
+                assert!(store.envelope(id, mid.as_bytes()).unwrap().is_none());
             }
-            let mut replay=rare;replay.poster="changed poster".into();replay.articles[0].subject="changed subject".into();
-            assert_eq!(save(&mut client,&[replay],2).unwrap().parts,0);
-            assert_eq!(store.envelope(id,b"<rare@example.test>").unwrap().unwrap().subject,subject.as_bytes());
+            let mut replay = rare;
+            replay.poster = "changed poster".into();
+            replay.articles[0].subject = "changed subject".into();
+            assert_eq!(save(&mut client, &[replay], 2).unwrap().parts, 0);
+            assert_eq!(store.envelope(id, b"<rare@example.test>").unwrap().unwrap().subject, subject.as_bytes());
             return;
         }
-        assert_eq!(client.query_one("select count(*) from segment_nzb_metadata",&[]).unwrap().get::<_,i64>(0),1);
+        assert_eq!(client.query_one("select count(*) from segment_nzb_metadata", &[]).unwrap().get::<_, i64>(0), 1);
         let row=client.query_one("select m.subject,m.poster,m.posted_date,m.nzb_timestamp,m.expected,m.subject_file_index,m.subject_file_total from segment_nzb_metadata m join releases r on r.id=m.release_id where r.name='Rare.Meta.Example'",&[]).unwrap();
-        assert_eq!(row.get::<_,Vec<u8>>(0),subject.as_bytes());assert_eq!(row.get::<_,Vec<u8>>(1),poster.as_bytes());
-        assert_eq!(row.get::<_,Vec<u8>>(2),b"Wed, 01 Jan 2020 00:00:00 +0000");assert_eq!(row.get::<_,i64>(3),1577836800);assert_eq!(row.get::<_,Option<i64>>(4),Some(3));assert_eq!(row.get::<_,Option<i64>>(5),Some(2));assert_eq!(row.get::<_,Option<i64>>(6),Some(7));
-        let mut replay=rare;replay.poster="changed poster".into();replay.date="2022-01-01 00:00:00".into();replay.articles[0].subject="changed subject".into();
-        replay.articles[0].total_parts=Some(99);replay.articles[0].file_index=Some(98);replay.articles[0].file_total=Some(99);
-        assert_eq!(save(&mut client,&[replay],2).unwrap().parts,0);
+        assert_eq!(row.get::<_, Vec<u8>>(0), subject.as_bytes());
+        assert_eq!(row.get::<_, Vec<u8>>(1), poster.as_bytes());
+        assert_eq!(row.get::<_, Vec<u8>>(2), b"Wed, 01 Jan 2020 00:00:00 +0000");
+        assert_eq!(row.get::<_, i64>(3), 1577836800);
+        assert_eq!(row.get::<_, Option<i64>>(4), Some(3));
+        assert_eq!(row.get::<_, Option<i64>>(5), Some(2));
+        assert_eq!(row.get::<_, Option<i64>>(6), Some(7));
+        let mut replay = rare;
+        replay.poster = "changed poster".into();
+        replay.date = "2022-01-01 00:00:00".into();
+        replay.articles[0].subject = "changed subject".into();
+        replay.articles[0].total_parts = Some(99);
+        replay.articles[0].file_index = Some(98);
+        replay.articles[0].file_total = Some(99);
+        assert_eq!(save(&mut client, &[replay], 2).unwrap().parts, 0);
         let kept=client.query_one("select subject,poster,posted_date,nzb_timestamp,expected,subject_file_index,subject_file_total from segment_nzb_metadata",&[]).unwrap();
-        assert_eq!(kept.get::<_,Vec<u8>>(0),subject.as_bytes());assert_eq!(kept.get::<_,Vec<u8>>(1),poster.as_bytes());
-        assert_eq!(kept.get::<_,Vec<u8>>(2),b"Wed, 01 Jan 2020 00:00:00 +0000");assert_eq!(kept.get::<_,i64>(3),1577836800);
-        assert_eq!(kept.get::<_,Option<i64>>(4),Some(3));assert_eq!(kept.get::<_,Option<i64>>(5),Some(2));assert_eq!(kept.get::<_,Option<i64>>(6),Some(7));
-        client.execute("delete from releases where name='Rare.Meta.Example'",&[]).unwrap();
-        assert_eq!(client.query_one("select count(*) from segment_nzb_metadata",&[]).unwrap().get::<_,i64>(0),0);
-        assert_eq!(client.query_one("select count(*) from segments",&[]).unwrap().get::<_,i64>(0),2);
+        assert_eq!(kept.get::<_, Vec<u8>>(0), subject.as_bytes());
+        assert_eq!(kept.get::<_, Vec<u8>>(1), poster.as_bytes());
+        assert_eq!(kept.get::<_, Vec<u8>>(2), b"Wed, 01 Jan 2020 00:00:00 +0000");
+        assert_eq!(kept.get::<_, i64>(3), 1577836800);
+        assert_eq!(kept.get::<_, Option<i64>>(4), Some(3));
+        assert_eq!(kept.get::<_, Option<i64>>(5), Some(2));
+        assert_eq!(kept.get::<_, Option<i64>>(6), Some(7));
+        client.execute("delete from releases where name='Rare.Meta.Example'", &[]).unwrap();
+        assert_eq!(client.query_one("select count(*) from segment_nzb_metadata", &[]).unwrap().get::<_, i64>(0), 0);
+        assert_eq!(client.query_one("select count(*) from segments", &[]).unwrap().get::<_, i64>(0), 2);
     }
 }
 
@@ -1823,28 +2047,72 @@ mod sparse_nzb_metadata_tests {
 mod native_subject_counter_tests {
     use super::*;
     #[test]
-    #[ignore="requires explicit fresh schema9 representative-column admission"]
+    #[ignore = "requires explicit fresh schema9 representative-column admission"]
     fn representative_counters_follow_subject_winner_not_aggregate_maxima_or_replay() {
-        let schema=crate::pg::testing::Schema::native_writer().expect("explicit fresh PostgreSQL schema9");let mut client=schema.pool.get().unwrap();
-        let release=|mid:&str,part:Option<i64>,index:Option<i64>,files:Option<i64>,parts:Option<i64>|Release {
-            name:"Counters.Example.Release".into(),group:"alt.binaries.test".into(),poster:"poster".into(),date:"2020-01-01".into(),
-            articles:vec![Article {filename:Some("sample.bin".into()),subject:format!("subject of {mid}"),message_id:mid.into(),part,file_index:index,file_total:files,total_parts:parts,bytes:17,..Default::default()}],..Default::default()
-        };
-        save(&mut client,&[release("<one@example.test>",Some(1),Some(2),Some(4),Some(2))],1).unwrap();
-        save(&mut client,&[release("<zero@example.test>",Some(0),Some(1),Some(7),Some(3))],2).unwrap();
-        save(&mut client,&[release("<two@example.test>",Some(2),Some(6),Some(99),Some(9))],3).unwrap();
-        let read=|client:&mut Client|{
+        let schema = crate::pg::testing::Schema::native_writer().expect("explicit fresh PostgreSQL schema9");
+        let mut client = schema.pool.get().unwrap();
+        let release =
+            |mid: &str, part: Option<i64>, index: Option<i64>, files: Option<i64>, parts: Option<i64>| Release {
+                name: "Counters.Example.Release".into(),
+                group: "alt.binaries.test".into(),
+                poster: "poster".into(),
+                date: "2020-01-01".into(),
+                articles: vec![Article {
+                    filename: Some("sample.bin".into()),
+                    subject: format!("subject of {mid}"),
+                    message_id: mid.into(),
+                    part,
+                    file_index: index,
+                    file_total: files,
+                    total_parts: parts,
+                    bytes: 17,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+        save(&mut client, &[release("<one@example.test>", Some(1), Some(2), Some(4), Some(2))], 1).unwrap();
+        save(&mut client, &[release("<zero@example.test>", Some(0), Some(1), Some(7), Some(3))], 2).unwrap();
+        save(&mut client, &[release("<two@example.test>", Some(2), Some(6), Some(99), Some(9))], 3).unwrap();
+        let read = |client: &mut Client| {
             let row=client.query_one("select subject,subject_mid,subject_file_index,subject_file_total,subject_total_parts,expected,file_total,original_filename from files",&[]).unwrap();
-            (row.get::<_,Option<String>>(0),row.get::<_,Option<Vec<u8>>>(1),row.get::<_,Option<i64>>(2),row.get::<_,Option<i64>>(3),row.get::<_,Option<i64>>(4),row.get::<_,Option<i64>>(5),row.get::<_,Option<i64>>(6),row.get::<_,Option<Vec<u8>>>(7))
+            (
+                row.get::<_, Option<String>>(0),
+                row.get::<_, Option<Vec<u8>>>(1),
+                row.get::<_, Option<i64>>(2),
+                row.get::<_, Option<i64>>(3),
+                row.get::<_, Option<i64>>(4),
+                row.get::<_, Option<i64>>(5),
+                row.get::<_, Option<i64>>(6),
+                row.get::<_, Option<Vec<u8>>>(7),
+            )
         };
-        let expected=(Some("subject of <zero@example.test>".into()),Some(b"<zero@example.test>".to_vec()),Some(1),Some(7),Some(3),Some(9),Some(99),Some(b"sample.bin".to_vec()));
-        assert_eq!(read(&mut client),expected);
-        let replay=save(&mut client,&[release("<zero@example.test>",Some(0),Some(111),Some(222),Some(250000))],4).unwrap();
-        assert_eq!(replay.parts,0);assert_eq!(read(&mut client),expected);
-        save(&mut client,&[release("<unknown@example.test>",None,None,None,None)],5).unwrap();
-        let row=client.query_one("select subject_file_index,subject_file_total,subject_total_parts,original_filename from files",&[]).unwrap();
-        assert_eq!(row.get::<_,Option<i64>>(0),None);assert_eq!(row.get::<_,Option<i64>>(1),None);assert_eq!(row.get::<_,Option<i64>>(2),None);
-        assert_eq!(row.get::<_,Option<Vec<u8>>>(3),Some(b"sample.bin".to_vec()));
+        let expected = (
+            Some("subject of <zero@example.test>".into()),
+            Some(b"<zero@example.test>".to_vec()),
+            Some(1),
+            Some(7),
+            Some(3),
+            Some(9),
+            Some(99),
+            Some(b"sample.bin".to_vec()),
+        );
+        assert_eq!(read(&mut client), expected);
+        let replay =
+            save(&mut client, &[release("<zero@example.test>", Some(0), Some(111), Some(222), Some(250000))], 4)
+                .unwrap();
+        assert_eq!(replay.parts, 0);
+        assert_eq!(read(&mut client), expected);
+        save(&mut client, &[release("<unknown@example.test>", None, None, None, None)], 5).unwrap();
+        let row = client
+            .query_one(
+                "select subject_file_index,subject_file_total,subject_total_parts,original_filename from files",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, Option<i64>>(0), None);
+        assert_eq!(row.get::<_, Option<i64>>(1), None);
+        assert_eq!(row.get::<_, Option<i64>>(2), None);
+        assert_eq!(row.get::<_, Option<Vec<u8>>>(3), Some(b"sample.bin".to_vec()));
     }
 }
 
@@ -1852,19 +2120,41 @@ mod native_subject_counter_tests {
 mod original_name_key_tests {
     use super::*;
     #[test]
-    #[ignore="requires isolated fresh PostgreSQL with the owner-approved original_name_key schema"]
+    #[ignore = "requires isolated fresh PostgreSQL with the owner-approved original_name_key schema"]
     fn original_name_key_hashes_accepted_raw_name_and_keeps_first_collection_identity() {
-        let schema=crate::pg::testing::Schema::native_writer().expect("explicit isolated PostgreSQL schema");let mut client=schema.pool.get().unwrap();
-        let mut release=Release {name:"Original\0.Movie".into(),collection:Some("Shared.Collection".into()),group:"alt.binaries.test".into(),poster:"poster".into(),
-            date:"Wed, 01 Jan 2020 00:00:00 +0000".into(),articles:vec![Article {filename:Some("video.mkv".into()),subject:"video.mkv yEnc (1/2)".into(),
-                message_id:"name-key-first@example.invalid".into(),part:Some(1),total_parts:Some(2),bytes:13,..Default::default()}],..Default::default()};
-        assert_eq!(save(&mut client,&[release.clone()],1).unwrap(),SaveStats {releases:1,files:1,parts:1});
-        let first=client.query_one("select id,encode(original_name_key,'hex'),original_name_key<>identity_key from releases",&[]).unwrap();
-        let id:i64=first.get(0);assert_eq!(first.get::<_,String>(1),"c5629d0e0516eaa3e9fba6a784b13d73ca8c08d0355e1856a3feb15ab46b6ac5");assert!(first.get::<_,bool>(2));
-        release.name="Different\0.Title".into();release.articles[0].message_id="name-key-second@example.invalid".into();release.articles[0].part=Some(2);
-        assert_eq!(save(&mut client,&[release],2).unwrap(),SaveStats {releases:0,files:0,parts:1});
-        let kept=client.query_one("select id,encode(original_name_key,'hex') from releases",&[]).unwrap();
-        assert_eq!(kept.get::<_,i64>(0),id);assert_eq!(kept.get::<_,String>(1),"c5629d0e0516eaa3e9fba6a784b13d73ca8c08d0355e1856a3feb15ab46b6ac5");
+        let schema = crate::pg::testing::Schema::native_writer().expect("explicit isolated PostgreSQL schema");
+        let mut client = schema.pool.get().unwrap();
+        let mut release = Release {
+            name: "Original\0.Movie".into(),
+            collection: Some("Shared.Collection".into()),
+            group: "alt.binaries.test".into(),
+            poster: "poster".into(),
+            date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
+            articles: vec![Article {
+                filename: Some("video.mkv".into()),
+                subject: "video.mkv yEnc (1/2)".into(),
+                message_id: "name-key-first@example.invalid".into(),
+                part: Some(1),
+                total_parts: Some(2),
+                bytes: 13,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(save(&mut client, &[release.clone()], 1).unwrap(), SaveStats { releases: 1, files: 1, parts: 1 });
+        let first = client
+            .query_one("select id,encode(original_name_key,'hex'),original_name_key<>identity_key from releases", &[])
+            .unwrap();
+        let id: i64 = first.get(0);
+        assert_eq!(first.get::<_, String>(1), "c5629d0e0516eaa3e9fba6a784b13d73ca8c08d0355e1856a3feb15ab46b6ac5");
+        assert!(first.get::<_, bool>(2));
+        release.name = "Different\0.Title".into();
+        release.articles[0].message_id = "name-key-second@example.invalid".into();
+        release.articles[0].part = Some(2);
+        assert_eq!(save(&mut client, &[release], 2).unwrap(), SaveStats { releases: 0, files: 0, parts: 1 });
+        let kept = client.query_one("select id,encode(original_name_key,'hex') from releases", &[]).unwrap();
+        assert_eq!(kept.get::<_, i64>(0), id);
+        assert_eq!(kept.get::<_, String>(1), "c5629d0e0516eaa3e9fba6a784b13d73ca8c08d0355e1856a3feb15ab46b6ac5");
     }
 }
 
@@ -1872,41 +2162,74 @@ mod original_name_key_tests {
 mod posted_at_tests {
     use super::*;
     #[test]
-    #[ignore="requires isolated fresh PostgreSQL with the owner-approved posted_at schema"]
+    #[ignore = "requires isolated fresh PostgreSQL with the owner-approved posted_at schema"]
     fn parsed_posted_time_follows_the_same_accepted_envelope_and_ignores_replay() {
-        let schema=crate::pg::testing::Schema::native_writer().expect("explicit isolated PostgreSQL schema");let mut client=schema.pool.get().unwrap();
-        let mut first=Release {name:"Envelope.Date.Release".into(),group:"alt.binaries.test".into(),poster:"first".into(),date:"Wed, 01 Jan 2020 00:00:00 +0000".into(),
-            articles:vec![Article {filename:Some("video.mkv".into()),subject:"video.mkv yEnc (1/3)".into(),message_id:"date-first@example.invalid".into(),part:Some(1),total_parts:Some(3),bytes:13,..Default::default()}],..Default::default()};
-        let mut second=first.clone();second.poster="second".into();second.date="Thu, 02 Jan 2020 00:00:00 +0000".into();second.articles[0].message_id="date-second@example.invalid".into();second.articles[0].part=Some(2);second.articles[0].subject="video.mkv yEnc (2/3)".into();
-        assert_eq!(save(&mut client,&[first.clone(),second.clone()],1).unwrap(),SaveStats {releases:1,files:1,parts:2});
-        let read=|client:&mut Client|{let row=client.query_one("select poster,posted_date,posted_at from releases where name='Envelope.Date.Release'",&[]).unwrap();(row.get::<_,String>(0),row.get::<_,String>(1),row.get::<_,i64>(2))};
-        assert_eq!(read(&mut client),("second".into(),"Thu, 02 Jan 2020 00:00:00 +0000".into(),1577923200));
-        second.date="Fri, 03 Jan 2020 00:00:00 +0000".into();assert_eq!(save(&mut client,&[second],2).unwrap().parts,0);
-        assert_eq!(read(&mut client),("second".into(),"Thu, 02 Jan 2020 00:00:00 +0000".into(),1577923200));
-        first.poster="third".into();first.date="Fri, 03 Jan 2020 00:00:00 +0000".into();first.articles[0].message_id="date-third@example.invalid".into();first.articles[0].part=Some(3);first.articles[0].subject="video.mkv yEnc (3/3)".into();
-        assert_eq!(save(&mut client,&[first],3).unwrap().parts,1);
-        assert_eq!(read(&mut client),("third".into(),"Fri, 03 Jan 2020 00:00:00 +0000".into(),1578009600));
+        let schema = crate::pg::testing::Schema::native_writer().expect("explicit isolated PostgreSQL schema");
+        let mut client = schema.pool.get().unwrap();
+        let mut first = Release {
+            name: "Envelope.Date.Release".into(),
+            group: "alt.binaries.test".into(),
+            poster: "first".into(),
+            date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
+            articles: vec![Article {
+                filename: Some("video.mkv".into()),
+                subject: "video.mkv yEnc (1/3)".into(),
+                message_id: "date-first@example.invalid".into(),
+                part: Some(1),
+                total_parts: Some(3),
+                bytes: 13,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut second = first.clone();
+        second.poster = "second".into();
+        second.date = "Thu, 02 Jan 2020 00:00:00 +0000".into();
+        second.articles[0].message_id = "date-second@example.invalid".into();
+        second.articles[0].part = Some(2);
+        second.articles[0].subject = "video.mkv yEnc (2/3)".into();
+        assert_eq!(
+            save(&mut client, &[first.clone(), second.clone()], 1).unwrap(),
+            SaveStats { releases: 1, files: 1, parts: 2 }
+        );
+        let read = |client: &mut Client| {
+            let row = client
+                .query_one("select poster,posted_date,posted_at from releases where name='Envelope.Date.Release'", &[])
+                .unwrap();
+            (row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, i64>(2))
+        };
+        assert_eq!(read(&mut client), ("second".into(), "Thu, 02 Jan 2020 00:00:00 +0000".into(), 1577923200));
+        second.date = "Fri, 03 Jan 2020 00:00:00 +0000".into();
+        assert_eq!(save(&mut client, &[second], 2).unwrap().parts, 0);
+        assert_eq!(read(&mut client), ("second".into(), "Thu, 02 Jan 2020 00:00:00 +0000".into(), 1577923200));
+        first.poster = "third".into();
+        first.date = "Fri, 03 Jan 2020 00:00:00 +0000".into();
+        first.articles[0].message_id = "date-third@example.invalid".into();
+        first.articles[0].part = Some(3);
+        first.articles[0].subject = "video.mkv yEnc (3/3)".into();
+        assert_eq!(save(&mut client, &[first], 3).unwrap().parts, 1);
+        assert_eq!(read(&mut client), ("third".into(), "Fri, 03 Jan 2020 00:00:00 +0000".into(), 1578009600));
     }
 }
 
 #[cfg(test)]
-#[path="release_writer_inferred_tests.rs"]
+#[path = "release_writer_inferred_tests.rs"]
 mod inferred_tests;
 
 #[cfg(test)]
-#[path="release_writer_timing_tests.rs"]
+#[path = "release_writer_timing_tests.rs"]
 mod accepted_timing_regressions;
 
 #[cfg(test)]
-#[path="release_writer_timing_controls.rs"]
+#[path = "release_writer_timing_controls.rs"]
 mod timing_controls;
 
 #[cfg(test)]
-#[path="release_writer_plan_tests.rs"]
+#[path = "release_writer_plan_tests.rs"]
 mod plan_experiment;
 
 #[cfg(test)]
-#[path="release_writer_multipart_plan_tests.rs"]
+#[path = "release_writer_multipart_plan_tests.rs"]
 mod multipart_plan_experiment;
 
 #[cfg(test)]
@@ -1953,9 +2276,19 @@ mod fold_stage_costs {
         update_files_combine!()
     );
 
-    fn plan(tx: &mut Transaction<'_>, sql: &str, types: &[Type], params: &[&(dyn postgres::types::ToSql + Sync)]) -> String {
+    fn plan(
+        tx: &mut Transaction<'_>,
+        sql: &str,
+        types: &[Type],
+        params: &[&(dyn postgres::types::ToSql + Sync)],
+    ) -> String {
         let typed: Vec<_> = params.iter().zip(types).map(|(p, t)| (*p, t.clone())).collect();
-        tx.query_typed(&format!("explain {sql}"), &typed).unwrap().iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>().join("\n")
+        tx.query_typed(&format!("explain {sql}"), &typed)
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -1999,7 +2332,11 @@ mod fold_stage_costs {
         assert!(!new_plan.contains("Function Scan"), "no unnest is joined:\n{new_plan}");
         let present: Vec<i64> = ids.iter().map(|&n| n % 2).collect();
         let timing_plan = plan(&mut tx, timing::WRITE_FOLD, &[a.clone(), a.clone()], &[&ids, &present]);
-        assert_eq!(timing_plan.matches("Scan on atlas_file_fold").count(), 1, "the stage is scanned once:\n{timing_plan}");
+        assert_eq!(
+            timing_plan.matches("Scan on atlas_file_fold").count(),
+            1,
+            "the stage is scanned once:\n{timing_plan}"
+        );
         assert!(!timing_plan.contains("Function Scan"), "no unnest is joined:\n{timing_plan}");
         // the same files as the joined update, which got only the files that gained parts
         let read = |tx: &mut Transaction<'_>| -> Vec<String> {
@@ -2018,12 +2355,30 @@ mod fold_stage_costs {
                 all
             });
         let old_rows = tx
-            .execute_typed(UPDATE_FILES_FOLD_JOINED, &[(&now, Type::INT8), (&gids, a.clone()), (&gcounts, a.clone()), (&gfirsts, a.clone()), (&glasts, a.clone())])
+            .execute_typed(
+                UPDATE_FILES_FOLD_JOINED,
+                &[
+                    (&now, Type::INT8),
+                    (&gids, a.clone()),
+                    (&gcounts, a.clone()),
+                    (&gfirsts, a.clone()),
+                    (&glasts, a.clone()),
+                ],
+            )
             .unwrap();
         let old = read(&mut tx);
         tx.batch_execute("rollback to savepoint a").unwrap();
         let new_rows = tx
-            .execute_typed(UPDATE_FILES_FOLD, &[(&now, Type::INT8), (&ids, a.clone()), (&counts, a.clone()), (&firsts, a.clone()), (&lasts, a.clone())])
+            .execute_typed(
+                UPDATE_FILES_FOLD,
+                &[
+                    (&now, Type::INT8),
+                    (&ids, a.clone()),
+                    (&counts, a.clone()),
+                    (&firsts, a.clone()),
+                    (&lasts, a.clone()),
+                ],
+            )
             .unwrap();
         assert_eq!((old_rows, new_rows), (N as u64, N as u64));
         let new = read(&mut tx);
@@ -2032,7 +2387,10 @@ mod fold_stage_costs {
         tx.batch_execute("rollback to savepoint a").unwrap();
         let shifted: Vec<i64> = ids.iter().map(|n| n + 1).collect();
         let none = tx
-            .execute_typed(UPDATE_FILES_FOLD, &[(&now, Type::INT8), (&shifted, a.clone()), (&counts, a.clone()), (&firsts, a.clone()), (&lasts, a)])
+            .execute_typed(
+                UPDATE_FILES_FOLD,
+                &[(&now, Type::INT8), (&shifted, a.clone()), (&counts, a.clone()), (&firsts, a.clone()), (&lasts, a)],
+            )
             .unwrap();
         assert_eq!(none, 0);
     }

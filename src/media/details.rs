@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::config::{MediaConfig, OmdbConfig, TmdbConfig, TraktConfig, TvdbConfig};
 
-use super::http::{Client, Reply, encode, now_secs};
+use super::http::{Client, Reply, encode};
 use super::resolve::Ids;
 use super::title::Kind;
 use super::tvdb::Tvdb;
@@ -35,7 +35,6 @@ const MAX_CAST: usize = 8;
 const BACKFILL_REST: Duration = Duration::from_secs(6 * 3600);
 /// Past a start, soo it doesn't add to what starting up does.
 const BACKFILL_DELAY: Duration = Duration::from_secs(30);
-
 
 /// Scores are out of 100, whatever scale the source uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -211,8 +210,6 @@ struct Sources {
     trakt_client: Client,
 }
 
-/// One pace per process. Replaced if the config's keys or addresses change.
-
 fn make_sources(cfg: &MediaConfig) -> Arc<Sources> {
     let tmdb_base = cfg.tmdb.base_url.as_deref().unwrap_or(TMDB_BASE);
     let omdb_base = cfg.omdb.base_url.as_deref().unwrap_or(OMDB_BASE);
@@ -252,8 +249,6 @@ pub(crate) fn kept_image_name(path: &str) -> Option<String> {
     }
     safe_image_path(path).then(|| path.trim_start_matches('/').to_owned())
 }
-
-/// The most titles a pass looks at per shard, newest first: ids come from what's posted, soo there can be any number.
 
 /// Whether the job can fetch at all.
 fn backfill_on(cfg: &MediaConfig) -> bool {

@@ -7,16 +7,13 @@ const RECOUNT: &str = "select group_name,count(*)::bigint,sum(greatest(size,0)):
     sum((is_obfuscated and display_name is null)::int)::bigint,
     sum((exists(select 1 from predb_match p where p.release_id=r.id))::int)::bigint
     from releases r group by group_name order by group_name";
-const KEPT: &str = "select group_name,sum(total)::bigint,sum(bytes)::bigint,sum(complete)::bigint,sum(nzb_ready)::bigint,
+const KEPT: &str =
+    "select group_name,sum(total)::bigint,sum(bytes)::bigint,sum(complete)::bigint,sum(nzb_ready)::bigint,
     sum(named)::bigint,sum(still_obfuscated)::bigint,sum(predb_matched)::bigint
     from native_metric_catalog_groups group by group_name order by group_name";
 
 fn rows(client: &mut postgres::Client, sql: &str) -> Result<Vec<(String, Vec<i64>)>> {
-    Ok(client
-        .query(sql, &[])?
-        .iter()
-        .map(|r| (r.get(0), (1..8).map(|i| r.get::<_, i64>(i)).collect()))
-        .collect())
+    Ok(client.query(sql, &[])?.iter().map(|r| (r.get(0), (1..8).map(|i| r.get::<_, i64>(i)).collect())).collect())
 }
 
 fn agree(client: &mut postgres::Client, step: &str) -> Result<()> {
@@ -30,7 +27,11 @@ fn revision(client: &mut postgres::Client) -> Result<i64> {
 }
 
 fn marks(client: &mut postgres::Client) -> Result<Vec<(i64, i64)>> {
-    Ok(client.query("select release_id,n from word_queue order by release_id", &[])?.iter().map(|r| (r.get(0), r.get(1))).collect())
+    Ok(client
+        .query("select release_id,n from word_queue order by release_id", &[])?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
 }
 
 #[test]
@@ -105,7 +106,9 @@ fn predb_name_triggers_fire_on_real_changes_and_evidence_once_per_statement() {
     // revision once per statement, however many rows the statement touches.
     let Some(schema) = crate::pg::testing::Schema::new() else { return };
     let mut c = schema.pool.get().unwrap();
-    let names = |c: &mut postgres::Client| -> i64 { c.query_one("select last_value from predb_name_revision", &[]).unwrap().get(0) };
+    let names = |c: &mut postgres::Client| -> i64 {
+        c.query_one("select last_value from predb_name_revision", &[]).unwrap().get(0)
+    };
     c.batch_execute(
         "insert into releases(group_name,is_collection,identity_key,name,poster,posted_date,is_obfuscated,display_name)
          select 'a.group',false,decode(lpad(to_hex(n),64,'0'),'hex'),'Release.'||n,'p','d',false,'D'||n from generate_series(1,5) n;
@@ -118,7 +121,8 @@ fn predb_name_triggers_fire_on_real_changes_and_evidence_once_per_statement() {
     assert_eq!(c.query_one("select count(*) from predb_name_pending", &[]).unwrap().get::<_, i64>(0), 0);
     c.batch_execute("update releases set display_name='X' where name='Release.2'").unwrap();
     assert_eq!(names(&mut c), before + 1);
-    let pending: Vec<i64> = c.query("select release_id from predb_name_pending", &[]).unwrap().iter().map(|r| r.get(0)).collect();
+    let pending: Vec<i64> =
+        c.query("select release_id from predb_name_pending", &[]).unwrap().iter().map(|r| r.get(0)).collect();
     assert_eq!(pending.len(), 1, "only the release whose name changed is pending");
     let before = names(&mut c);
     c.batch_execute("update releases set size=size+1").unwrap();

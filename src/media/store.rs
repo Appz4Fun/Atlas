@@ -2,7 +2,6 @@
 
 use super::resolve::Ids;
 
-
 pub const STATE_ASKING: i64 = 0;
 pub const STATE_FOUND: i64 = 1;
 pub const STATE_NOT_FOUND: i64 = 2;

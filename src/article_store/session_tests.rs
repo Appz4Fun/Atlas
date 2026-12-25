@@ -57,7 +57,7 @@ fn read_literal(snapshot: &mut BatchSnapshot<'_>) {
 // A cloned open-file description would let one session convert/unlock another's flock.
 #[test]
 fn same_process_independent_gate_opens_block_exclusive() {
-    let (_temp, root, mut writer) = setup();
+    let (_temp, root, writer) = setup();
     let reader = SessionReader::open(&root, writer.identity()).unwrap();
     let first = reader.begin_read(deadline()).unwrap();
     let second = reader.begin_read(deadline()).unwrap();
@@ -242,7 +242,7 @@ fn session_readonly_never_creates_gate_and_refuses_unsafe_mode() {
 // Deadline refusal is cooperative and must happen even when the uncontended flock would succeed.
 #[test]
 fn expired_gate_deadlines_refuse_without_consuming_descriptors() {
-    let (_temp, root, mut writer) = setup();
+    let (_temp, root, writer) = setup();
     let reader = SessionReader::open(&root, writer.identity()).unwrap();
     let before = reader.test_descriptor_counts().0;
     assert!(matches!(reader.begin_read(Instant::now()), Err(Error::Deadline)));

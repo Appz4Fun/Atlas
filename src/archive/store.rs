@@ -56,10 +56,16 @@ pub fn par2_file_writes(
     let mut writes = vec![StepWrite::for_mutation(release_id, StepMutation::ClearPar2Files)];
     for f in &inventory.files {
         let sealed = inventory.sealed.contains(&(f.set_id, f.file_id)) && f.bound;
-        writes.push(StepWrite::for_mutation(release_id, StepMutation::KeepPar2File { file: f.clone(),sealed,complete: inventory.complete }));
+        writes.push(StepWrite::for_mutation(
+            release_id,
+            StepMutation::KeepPar2File { file: f.clone(), sealed, complete: inventory.complete },
+        ));
     }
     for (set_id, creator) in &inventory.creators {
-        writes.push(StepWrite::for_mutation(release_id, StepMutation::SetPar2Creator { set_id: *set_id,creator: creator.clone() }));
+        writes.push(StepWrite::for_mutation(
+            release_id,
+            StepMutation::SetPar2Creator { set_id: *set_id, creator: creator.clone() },
+        ));
     }
     // a whole set says which files the upload has: with each of them there and whole, so is the release, whatever
     // its subject counter says (`store::SET_VOUCHED_COMPLETE`)

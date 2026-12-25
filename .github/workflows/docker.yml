@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: [self-hosted, home-linux]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -32,6 +32,17 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             type=ref,event=tag
 
+      # docker/Dockerfile reads the deploy keys as base64 of {"<repository>": "<key>"}
+      - name: Collect the deploy keys for the private git dependencies
+        env:
+          NNTP_RS: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          PAR_RS: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          ZIPFAST: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
+        run: |
+          umask 077
+          jq -n '{"nntp-rs": (env.NNTP_RS + "\n"), "par-rs": (env.PAR_RS + "\n"), "zipfast": (env.ZIPFAST + "\n")}' \
+            | base64 -w0 > "$RUNNER_TEMP/deps_keys.b64"
+
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -39,5 +50,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          secret-files: |
+            deps_keys=${{ runner.temp }}/deps_keys.b64
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # not mode=max: that also stores the build stage, which has the private dependencies' source
+          cache-to: type=gha,mode=min

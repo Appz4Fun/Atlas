@@ -239,11 +239,18 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    pub(crate) fn assert_http_client_owner_fence(owner: &Arc<crate::pg::indexer_runtime::Owner>, cfg: &Config, url: &str) {
+    pub(crate) fn assert_http_client_owner_fence(
+        owner: &Arc<crate::pg::indexer_runtime::Owner>,
+        cfg: &Config,
+        url: &str,
+    ) {
         let step = OpenSubtitlesStep::for_owner(owner).unwrap();
         assert!(step.enabled(cfg));
         let (_, _, retained) = step.client().unwrap();
-        assert!(matches!(retained.get(url, &[]), Ok(Reply::Json(_))), "owner-bound HTTP cache must work outside construction");
+        assert!(
+            matches!(retained.get(url, &[]), Ok(Reply::Json(_))),
+            "owner-bound HTTP cache must work outside construction"
+        );
         owner.close();
         let assert_ended = |client: &Client| {
             let Err(Trouble::Cache(error)) = client.get(url, &[]) else {
