@@ -11,7 +11,6 @@
 //! order they were posted, and a downloader puts each where its yEnc header says.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 
 use chrono::DateTime;
 
@@ -34,12 +33,6 @@ pub const NAME_PREFIX: &str = "xref-upload-";
 pub const LEADS: usize = 6;
 /// the most first-piece guesses the archive step makes for one upload, over its volumes in turn
 pub const HEAD_PROBES: usize = 40;
-
-/// `atlas.xref.db` beside the main database: where an older build kept these headers in SQLite. Nothing opens it now;
-/// a shard reset removes it.
-pub fn path_for(main: &Path) -> PathBuf {
-    main.with_file_name("atlas.xref.db")
-}
 
 /// What a poster's articles waiting in the store add up to: one file of an upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
