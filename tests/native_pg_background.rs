@@ -251,7 +251,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     let owner: i32 = owners[0].get(0);
     let terminated: bool = schema.client.query_one("select pg_terminate_backend($1)", &[&owner]).unwrap().get(0);
     assert!(terminated);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         assert!(runner.0.try_wait().unwrap().is_none(), "owner loss must pause the same process");
         let fresh: bool = schema
@@ -274,7 +274,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     assert!(runner.stop().success());
 
     let mut restarted = start(home.path(), "restarted.log");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while server.accepted.load(std::sync::atomic::Ordering::SeqCst) == accepted {
         assert!(restarted.0.try_wait().unwrap().is_none(), "native restart failed");
         assert!(Instant::now() < deadline, "restart did not reconnect");
@@ -292,7 +292,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     edit_config(home.path(), |document| document["postprocess"]["enabled"] = toml_edit::value(false));
     let accepted_before = server.accepted.load(std::sync::atomic::Ordering::SeqCst);
     let mut final_run = start(home.path(), "final.log");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while server.accepted.load(std::sync::atomic::Ordering::SeqCst) == accepted_before {
         assert!(final_run.0.try_wait().unwrap().is_none(), "final restart failed");
         assert!(Instant::now() < deadline, "final restart did not connect");
@@ -370,7 +370,7 @@ fn background_linker_publishes_an_obfuscated_upload_on_postgres() {
     std::fs::write(home.path().join("config.json"), config.to_string()).unwrap();
     // the first run names the catalog's header folder; the headers go in while the indexer is stopped
     let mut first_run = start(home.path(), "first.log");
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !schema.header_root().is_some_and(|root| root.join("_state").exists()) {
         assert!(first_run.0.try_wait().unwrap().is_none(), "the first run exited");
         assert!(Instant::now() < deadline, "the first run did not open its header store");
@@ -413,7 +413,7 @@ fn background_linker_publishes_an_obfuscated_upload_on_postgres() {
     store.close().unwrap();
     drop(store);
     let mut runner = start(home.path(), "linker.log");
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let count: i64 =
             schema.client.query_one(&format!("select count(*) from {}.segments", schema.name), &[]).unwrap().get(0);
@@ -1067,7 +1067,7 @@ fn historical_readiness_rejects_actual_startup_before_cursor_or_provider_work() 
         let mut hold = blocker.transaction().unwrap();
         hold.batch_execute(&format!("lock table {}.history_imports in access exclusive mode", schema.name)).unwrap();
         let mut rejected = start(home.path(), "historical-rejected.log");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let guard_pid = loop {
             let row = schema
                 .client

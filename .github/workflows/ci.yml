@@ -44,7 +44,7 @@ jobs:
           # over TCP: the server that sets the database up first only listens on its socket
           timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U atlas -d atlas_test; do sleep 1; done'
           echo "ATLAS_PG_TEST_URL=host=127.0.0.1 port=5432 user=atlas password=atlas dbname=atlas_test" >> "$GITHUB_ENV"
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - name: Run isolated PostgreSQL worker asset controls
         if: runner.os == 'Linux'
         run: |
