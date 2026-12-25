@@ -10,7 +10,7 @@ mod native_background;
 mod nntp;
 
 use atlas::nntp::{BlockingPool, Pool};
-use nntp::{GROUP, Server, mock, post, spawn_server};
+use nntp::{GROUP, Server, mock, post, spawn_server, token_post};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,8 +19,11 @@ const STALL: Duration = Duration::from_secs(20);
 const PROMPT: Duration = Duration::from_secs(3);
 
 fn stalling_server(stalls: usize) -> Arc<Server> {
-    let posts =
-        (1..=200).map(|n| post(n, &format!(r#""rel{}.part{}.rar" yEnc (1/1)"#, n / 20, n % 20 + 1), 10, vec![]));
+    // Every second post is one the header store keeps.
+    let posts = (1..=200).map(|n| match n % 2 {
+        0 => token_post(n),
+        _ => post(n, &format!(r#""rel{}.part{}.rar" yEnc (1/1)"#, n / 20, n % 20 + 1), 10, vec![]),
+    });
     let mut s = Server::new(posts.collect());
     let fixture = Arc::get_mut(&mut s).unwrap();
     fixture.compress = true;

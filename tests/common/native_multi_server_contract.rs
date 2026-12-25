@@ -108,7 +108,7 @@ fn failover() {
     assert_eq!(cursors[0].key, format!("{GROUP}@127.0.0.1:{p2}"));
     assert_eq!(cursors[0].live, Some(3000));
     assert_eq!(cursors[0].backfill, Some(0));
-    harness.finish(indexer, 3000);
+    harness.finish(indexer, 0);
 }
 
 fn broken() {
@@ -131,7 +131,7 @@ fn broken() {
 
     let articles = harness.articles();
     assert_eq!(articles, 40);
-    harness.finish(indexer, 40);
+    harness.finish(indexer, 0);
 }
 
 fn one_range() {
@@ -157,5 +157,5 @@ fn one_range() {
     let articles = harness.articles();
     assert_eq!(articles, 40);
     assert_eq!(state.compressed_sent.load(Ordering::SeqCst), 3, "every other slice still comes compressed");
-    harness.finish(indexer, 40);
+    harness.finish(indexer, 0);
 }

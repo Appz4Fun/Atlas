@@ -5571,7 +5571,7 @@ mod tests {
                 assert_eq!(cmd, "XOVER 1-1\r\n");
                 server
                     .get_mut()
-                    .write_all(b"224 overview follows\r\n1\ttest\tp\t\t<m@x>\t\t1\t1\r\n.\r\n")
+                    .write_all(b"224 overview follows\r\n1\tm8c7d6e5f4\tp\t\t<m8c7d6e5f4@x>\t\t1\t1\r\n.\r\n")
                     .await
                     .unwrap();
             });

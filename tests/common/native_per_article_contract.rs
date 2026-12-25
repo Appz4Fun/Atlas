@@ -122,5 +122,5 @@ fn per_article() {
     assert_eq!(cursor.live, Some(last as i64));
     let backfill = cursor.backfill.expect("actual backfill cursor");
     assert!(backfill < 1, "backfill reached the first article, cursor {backfill}");
-    harness.finish(indexer, 150);
+    harness.finish(indexer, 0);
 }
