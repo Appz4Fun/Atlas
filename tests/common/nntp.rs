@@ -221,6 +221,13 @@ pub fn post(number: u64, subject: &str, bytes: u64, body: Vec<Vec<u8>>) -> Post 
     }
 }
 
+/// A post obfuscated per article: its subject is one random token. The indexer sets it aside, and it's the only kind of
+/// row the header store keeps. Each has its own poster, so the linker has nothing to join into a release.
+pub fn token_post(number: u64) -> Post {
+    let token = u128::from(number).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+    Post { author: format!("poster{number} <p{number}@mock>"), ..post(number, &format!("{token:032x}"), 10, vec![]) }
+}
+
 /// A post with its own date (rfc 2822), for date based tests.
 pub fn post_at(number: u64, subject: &str, date: &str) -> Post {
     Post { date: date.into(), ..post(number, subject, 10, vec![]) }

@@ -326,34 +326,16 @@ fn owned_alternate_overview_fills_actual_timing_hole_without_advancing_frontiers
             let last = log[at..].iter().position(|(i, l)| *i == 2 && l.starts_with("XOVER ")).unwrap();
             assert!(first < last);
             drop(log);
-            crate::nxv_store::live::sync_point(GROUP)
-                .unwrap()
-                .expect("actual NXV capture required")
-                .wait(Duration::from_secs(2))
-                .unwrap();
+            // Ordinary rows are saved by the indexer and not kept for the linkers (`live::linker_row`).
+            assert!(
+                crate::nxv_store::live::sync_point(GROUP).unwrap().is_none(),
+                "no row of this listing is a linker row"
+            );
             drop(service);
             f.store.close().unwrap();
-            let snap = f
-                .store
-                .segment_snapshot(GROUP, f.now.div_euclid(86400))
-                .unwrap()
-                .or_else(|| f.store.segment_snapshot(GROUP, (f.now - 3 * 3600).div_euclid(86400)).unwrap())
-                .unwrap();
-            let mut actual = false;
-            for entry in snap.entries(0, 64) {
-                let bytes = snap.map_block(entry).unwrap();
-                let view = nntp_xover_engine::container::NxvBlockView::from_mmap_slice(&bytes).unwrap();
-                let mut rows = nntp_xover_engine::streamer::FieldCursor::new(view).unwrap();
-                while let Some(row) = rows.next_row() {
-                    actual |= if let Some(raw) = row.literal {
-                        crate::nntp::overview_of(raw)
-                            .is_some_and(|r| r.message_id.contains("part6@overview.fixture.test"))
-                    } else {
-                        String::from_utf8_lossy(row.msgid).contains("part6@overview.fixture.test")
-                    };
-                }
+            for at in [f.now, f.now - 3 * 3600] {
+                assert!(f.store.segment_snapshot(GROUP, at.div_euclid(86400)).unwrap().is_none());
             }
-            assert!(actual, "the accepted missing MID must exist in the real durable NXV block");
         },
     );
 }

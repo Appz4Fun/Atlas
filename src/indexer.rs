@@ -3061,22 +3061,12 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let saved_without_tick = rt.block_on(async {
             let fetch = live::Fetch::begin().await.unwrap();
-            let lines = fetch
-                .record(
-                    "fixture",
-                    "example.durable",
-                    vec![
-                        b"1\thello world\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable@fixture.test>\t\t10\t1"
-                            .to_vec(),
-                    ],
-                )
-                .await
-                .unwrap();
+            let lines = fetch.record("fixture", "example.durable", vec![
+                b"1\tdurable8c7d6e5f4\tposter\tThu, 12 Nov 2026 00:00:00 +0000\t<durable8c7d6e5f4@fixture.test>\t\t10\t1".to_vec()
+            ]).await.unwrap();
             let mut finish = Box::pin(fetch.finish());
-            assert!(
-                tokio::time::timeout(Duration::from_millis(30), &mut finish).await.is_err(),
-                "capture must wait until its actual log bytes are durable"
-            );
+            assert!(tokio::time::timeout(Duration::from_millis(30), &mut finish).await.is_err(),
+                "capture must wait until its actual log bytes are durable");
             store.tick().unwrap();
             finish.await.unwrap();
 
@@ -3089,12 +3079,8 @@ mod tests {
             let saved = match result {
                 Ok(saved) => saved,
                 // Release the old implementation's blocking wait before reporting the regression.
-                Err(_) => {
-                    store.tick().unwrap();
-                    saving.await
-                }
-            }
-            .unwrap();
+                Err(_) => { store.tick().unwrap(); saving.await }
+            }.unwrap();
             assert_eq!(saved, Progress { articles: 1, ..Default::default() });
             assert_eq!(pool.unsaved_headers(), 0, "saved slices return their admission capacity");
             saved_without_tick
