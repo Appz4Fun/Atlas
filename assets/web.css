@@ -179,9 +179,11 @@ tbody tr:last-child > td { border-bottom: 0; }
 tbody tr:hover > td { background: color-mix(in srgb, var(--sunken) 45%, transparent); }
 th { font-size: .78rem; font-weight: 650; letter-spacing: .02em; color: var(--muted); background: var(--sunken); white-space: nowrap; }
 td { white-space: nowrap; }
-td.name { width: 100%; white-space: normal; overflow-wrap: anywhere; }
-td.name a { color: var(--ink); font-weight: 550; text-decoration: none; }
-td.name a:hover { color: var(--rust); text-decoration: underline; }
+td.name { width: 100%; min-width: min(16rem, 60vw); white-space: normal; overflow-wrap: anywhere; }
+td.wrap-main { min-width: min(16rem, 60vw); white-space: normal; overflow-wrap: anywhere; }
+td.wrap { white-space: normal; overflow-wrap: break-word; }
+td:is(.name, .wrap-main) a { color: var(--ink); font-weight: 550; text-decoration: none; }
+td:is(.name, .wrap-main) a:hover { color: var(--rust); text-decoration: underline; }
 .raw-name { margin-top: 2px; font: .74rem/1.45 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
 h1 + .raw-name { margin: -4px 0 8px; font-size: .8rem; }
 td.note { padding: 14px; text-align: center; white-space: normal; }
@@ -257,6 +259,7 @@ td.dim { color: var(--muted); font-size: .82rem; }
 .bar-bad .bar-track { fill: var(--ember-soft); }
 .bar-none .bar-track { fill: var(--steel-soft); }
 .panel .bar { height: 8px; margin: 2px 0 10px; border-radius: 4px; }
+table.day td.name { width: 78%; min-width: 10rem; }
 table.day td.share { width: 22%; min-width: 90px; vertical-align: middle; }
 table.day td.share .bar { margin: 0; }
 table.day tr.sub td { padding-top: 5px; padding-bottom: 5px; font-size: .82rem; color: var(--muted); }
@@ -276,6 +279,7 @@ details.meta .meta-body { margin-top: 10px; }
 .meta .table-wrap { max-height: 24rem; overflow: auto; }
 .meta td, .meta th { font-size: .82rem; }
 .meta td.name { min-width: 18rem; max-width: 28rem; }
+.meta table.headers td.name { max-width: none; }
 .partmap { font: .6rem/1 var(--font-mono); letter-spacing: 0; white-space: nowrap; }
 code.key { padding: 1px 5px; font: .82rem var(--font-mono); background: var(--sunken); border: 1px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; user-select: all; }
 tr.drawer-row code.key, .drawer-card code.key { background: var(--surface); }
