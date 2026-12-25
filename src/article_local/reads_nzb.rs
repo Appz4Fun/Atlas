@@ -15,7 +15,13 @@ pub(crate) struct EnvelopeExtent {
 }
 
 fn nzb_segment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Segment> {
-    Ok(Segment { release_id: row.get(0)?, file_id: row.get(1)?, message_id: row.get(2)?, part: row.get(3)?, bytes: row.get(4)? })
+    Ok(Segment {
+        release_id: row.get(0)?,
+        file_id: row.get(1)?,
+        message_id: row.get(2)?,
+        part: row.get(3)?,
+        bytes: row.get(4)?,
+    })
 }
 
 /// Steps `rows` into `out` until it holds `limit` rows or more than `max_bytes` of message ids.
@@ -84,7 +90,13 @@ impl Store {
                     "select release_id, file_id, message_id, part, bytes from segments
                      where file_id = ?1 and part is null and release_id = ?2 order by message_id limit ?3",
                 )?;
-                fill(read.query_map(params![file, release, limit as i64], nzb_segment)?, &mut out, &mut held, limit, max_bytes)?;
+                fill(
+                    read.query_map(params![file, release, limit as i64], nzb_segment)?,
+                    &mut out,
+                    &mut held,
+                    limit,
+                    max_bytes,
+                )?;
             }
             Some((None, id)) => {
                 let mut read = conn.prepare_cached(
@@ -92,7 +104,13 @@ impl Store {
                      where file_id = ?1 and part is null and release_id = ?2 and message_id > ?3
                      order by message_id limit ?4",
                 )?;
-                fill(read.query_map(params![file, release, id, limit as i64], nzb_segment)?, &mut out, &mut held, limit, max_bytes)?;
+                fill(
+                    read.query_map(params![file, release, id, limit as i64], nzb_segment)?,
+                    &mut out,
+                    &mut held,
+                    limit,
+                    max_bytes,
+                )?;
             }
             Some((Some(_), _)) => {}
         }
@@ -107,7 +125,13 @@ impl Store {
                      where file_id = ?1 and part >= ?2 and (part > ?2 or message_id > ?4) and release_id = ?3
                      order by part, release_id, message_id limit ?5",
                 )?;
-                fill(read.query_map(params![file, part, release, id, left], nzb_segment)?, &mut out, &mut held, limit, max_bytes)?;
+                fill(
+                    read.query_map(params![file, part, release, id, left], nzb_segment)?,
+                    &mut out,
+                    &mut held,
+                    limit,
+                    max_bytes,
+                )?;
             }
             _ => {
                 let mut read = conn.prepare_cached(
@@ -115,7 +139,13 @@ impl Store {
                      where file_id = ?1 and part is not null and release_id = ?2
                      order by part, release_id, message_id limit ?3",
                 )?;
-                fill(read.query_map(params![file, release, left], nzb_segment)?, &mut out, &mut held, limit, max_bytes)?;
+                fill(
+                    read.query_map(params![file, release, left], nzb_segment)?,
+                    &mut out,
+                    &mut held,
+                    limit,
+                    max_bytes,
+                )?;
             }
         }
         Ok(out)
@@ -176,7 +206,8 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn test_forget_envelope(&self, release: i64, message_id: &[u8]) -> Result<usize> {
         let conn = self.on(release).lock()?;
-        Ok(conn.execute("delete from envelopes where release_id = ?1 and message_id = ?2", params![release, message_id])?)
+        Ok(conn
+            .execute("delete from envelopes where release_id = ?1 and message_id = ?2", params![release, message_id])?)
     }
 
     #[cfg(test)]
@@ -212,19 +243,29 @@ mod tests {
         ];
         let new: Vec<_> = rows
             .iter()
-            .map(|&(release_id, file_id, message_id, part)| NewRow { release_id, file_id, message_id, part, bytes: 10, envelope: None })
+            .map(|&(release_id, file_id, message_id, part)| NewRow {
+                release_id,
+                file_id,
+                message_id,
+                part,
+                bytes: 10,
+                envelope: None,
+            })
             .collect();
         store.add("1", &new, 250_000).unwrap();
         let mut expected: Vec<_> =
             rows.iter().filter(|row| row.1 == 7).map(|&(_, _, id, part)| (part, id.to_vec())).collect();
         // None sorts before Some: PostgreSQL's `part nulls first, message_id`.
         expected.sort();
-        for (limit, max_bytes) in [(1, usize::MAX), (2, usize::MAX), (3, usize::MAX), (100, usize::MAX), (100, 5), (100, 0)] {
+        for (limit, max_bytes) in
+            [(1, usize::MAX), (2, usize::MAX), (3, usize::MAX), (100, usize::MAX), (100, 5), (100, 0)]
+        {
             let mut walked = Vec::new();
             let mut after: Option<(Option<i64>, Vec<u8>)> = None;
             loop {
-                let page =
-                    store.nzb_page(1, 7, after.as_ref().map(|(part, id)| (*part, id.as_slice())), limit, max_bytes).unwrap();
+                let page = store
+                    .nzb_page(1, 7, after.as_ref().map(|(part, id)| (*part, id.as_slice())), limit, max_bytes)
+                    .unwrap();
                 assert!(page.len() <= limit);
                 let Some(last) = page.last() else { break };
                 after = Some((last.part, last.message_id.clone()));

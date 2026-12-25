@@ -101,7 +101,9 @@ impl Step for NfoName {
         let (names_hidden, probe_encrypted) = ctx.data().nfo_password_rerun_flags(rel_id)?;
         let mut writes = Vec::new();
         let mut rerun = 0;
-        if let Some(saved_pw) = crate::raw_store::get_nfo_password_checked(&rel_name, &rel_group, &content_id).map_err(StepError::from_cache)? {
+        if let Some(saved_pw) = crate::raw_store::get_nfo_password_checked(&rel_name, &rel_group, &content_id)
+            .map_err(StepError::from_cache)?
+        {
             if existing_db_pw.as_deref() != Some(saved_pw.as_str()) {
                 if names_hidden {
                     rerun |= mask(archive::steps::LIST_STEP);
@@ -114,10 +116,7 @@ impl Step for NfoName {
         }
         // an inline name stays as it is until the user opts in, as in the naming step. `applies` can't read this
         let r = ctx.release();
-        if r.display_name.is_some()
-            && r.name_source.is_none()
-            && !ctx.data().rename_named(&r.group)?
-        {
+        if r.display_name.is_some() && r.name_source.is_none() && !ctx.data().rename_named(&r.group)? {
             return Ok(Outcome { writes, rerun, ..Outcome::default() });
         }
         let files = ctx.files().map_err(StepError::from_inventory)?;
@@ -146,7 +145,8 @@ impl Step for NfoName {
                 && let Some(password) = release_info::find_verified_password([decoded.as_str()], &[], check.as_ref())
             {
                 pw_known = true;
-                crate::raw_store::put_nfo_password_checked(&rel_name, &rel_group, &content_id, &password).map_err(StepError::from_cache)?;
+                crate::raw_store::put_nfo_password_checked(&rel_name, &rel_group, &content_id, &password)
+                    .map_err(StepError::from_cache)?;
                 if existing_db_pw.as_deref() != Some(password.as_str()) {
                     if names_hidden {
                         rerun |= mask(archive::steps::LIST_STEP);

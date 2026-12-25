@@ -6,7 +6,6 @@ use indexmap::IndexMap;
 
 use crate::dates::article_timestamp;
 use crate::search::{ArticleRow, ReleaseRow};
-use crate::ui;
 
 pub fn nzb_filename(name: &str, release_id: Option<i64>) -> String {
     let safe: String = name.chars().map(filename_char).collect();

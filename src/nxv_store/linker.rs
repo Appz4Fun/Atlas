@@ -1479,7 +1479,8 @@ mod tests {
         let shape = |rs: &[Release]| -> Vec<(String, Vec<(String, String)>)> {
             rs.iter()
                 .map(|r| {
-                    let mut arts: Vec<_> = r.articles.iter().map(|x| (x.message_id.clone(), x.subject.clone())).collect();
+                    let mut arts: Vec<_> =
+                        r.articles.iter().map(|x| (x.message_id.clone(), x.subject.clone())).collect();
                     arts.sort();
                     (r.name.clone(), arts)
                 })

@@ -167,29 +167,41 @@ impl Tally {
         use anyhow::ensure;
         ensure!(row.size >= 0 && row.parts >= 0, "native catalog has a negative size or part count");
         ensure!(row.group.len() <= crate::filters::MAX_GROUP_NAME, "native catalog group exceeds admission");
-        ensure!(self.groups.contains_key(row.group) || self.groups.len() < 10_000,
-            "native catalog group cardinality exceeds admission");
+        ensure!(
+            self.groups.contains_key(row.group) || self.groups.len() < 10_000,
+            "native catalog group cardinality exceeds admission"
+        );
         let category = row.category.unwrap_or(UNCATEGORIZED);
-        ensure!(self.categories.contains_key(&category) || self.categories.len() < 10_000,
-            "native catalog category cardinality exceeds admission");
+        ensure!(
+            self.categories.contains_key(&category) || self.categories.len() < 10_000,
+            "native catalog category cardinality exceeds admission"
+        );
         if let Some((_, Some(category), _)) = row.predb {
             ensure!(category.len() <= 512, "native PreDB category exceeds admission");
         }
         if row.predb.is_some() {
             let feed = feed.unwrap_or("unknown");
-            ensure!(feed.len() <= 512 && (self.feeds.contains_key(feed) || self.feeds.len() < 1000),
-                "native PreDB feed exceeds admission");
+            ensure!(
+                feed.len() <= 512 && (self.feeds.contains_key(feed) || self.feeds.len() < 1000),
+                "native PreDB feed exceeds admission"
+            );
         }
         let size = row.size.max(0) as u64;
-        ensure!(self.bytes.checked_add(size).is_some()
-            && self.groups.get(row.group).is_none_or(|group| group.bytes.checked_add(size).is_some())
-            && self.categories.get(&category).is_none_or(|(_, bytes)| bytes.checked_add(size).is_some()),
-            "native catalog byte total overflow");
+        ensure!(
+            self.bytes.checked_add(size).is_some()
+                && self.groups.get(row.group).is_none_or(|group| group.bytes.checked_add(size).is_some())
+                && self.categories.get(&category).is_none_or(|(_, bytes)| bytes.checked_add(size).is_some()),
+            "native catalog byte total overflow"
+        );
         // Native SQL stores kind as an unconstrained bigint. Unknown kinds
         // share one label and one retained key; otherwise each raw value grows
         // the map and publishing duplicate "other" labels loses their sum.
-        let native=Row {predb:row.predb.map(|(kind,category,title)|
-            (if predb_kind_label(kind)=="other" {0}else{kind},category,title)),..*row};
+        let native = Row {
+            predb: row.predb.map(|(kind, category, title)| {
+                (if predb_kind_label(kind) == "other" { 0 } else { kind }, category, title)
+            }),
+            ..*row
+        };
         self.add(&native);
         // Native pages join the retained PreDB feed directly in their RR
         // snapshot, so no title IDs escape the page or await a SQLite lookup.
@@ -362,10 +374,8 @@ impl Tally {
 
         CATALOG_SCAN_AT.replace([(String::new(), chrono::Utc::now().timestamp() as f64)]);
         CATALOG_SCAN_SECONDS.replace([(String::new(), took.as_secs_f64())]);
-        CATALOG_SCAN_ROWS.replace([(label_key(&[("state", "last")]),self.rows as f64)]);
+        CATALOG_SCAN_ROWS.replace([(label_key(&[("state", "last")]), self.rows as f64)]);
     }
-
-
 }
 
 /// The `limit` biggest, and the rest summed as `(other)`.
@@ -387,49 +397,83 @@ mod tests {
 
     #[test]
     fn a_long_walk_rests_longer_than_its_interval() {
-        assert_eq!(rest_after(Duration::from_secs(60),Duration::from_secs(1200)),Duration::from_secs(4800));
-        assert_eq!(rest_after(Duration::from_secs(60),Duration::ZERO),Duration::from_secs(60));
-        assert_eq!(rest_after(Duration::from_secs(60),Duration::MAX),Duration::from_secs(86400));
+        assert_eq!(rest_after(Duration::from_secs(60), Duration::from_secs(1200)), Duration::from_secs(4800));
+        assert_eq!(rest_after(Duration::from_secs(60), Duration::ZERO), Duration::from_secs(60));
+        assert_eq!(rest_after(Duration::from_secs(60), Duration::MAX), Duration::from_secs(86400));
     }
 
     #[test]
     fn native_feed_labels_and_category_sizes_follow_admitted_rows() {
         let mut tally = Tally::default();
-        let row = Row { group:"alt.binaries.test", size:17, complete:true, parts:1,
-            obfuscated:false, named:false, name_source:None,
-            name:"Some.Movie.2024.1080p-GROUP", category:Some(2000),
-            predb:Some((1,Some("Movies"),9)) };
-        tally.add_native(&row,Some("feed-seven")).unwrap();
-        assert_eq!(tally.rows,1);assert_eq!(tally.categories[&2000],(1,17));
-        assert_eq!(tally.feeds["feed-seven"],1);assert!(tally.predb_titles.is_empty());
-        let oversized="x".repeat(4097);
-        assert!(tally.add_native(&row,Some(&oversized)).is_err());
-        assert_eq!(tally.rows,1,"failed admission must not add a partial row");
-        let negative=Row {size:-1,..row};
-        assert!(tally.add_native(&negative,Some("feed-seven")).is_err());assert_eq!(tally.rows,1);
+        let row = Row {
+            group: "alt.binaries.test",
+            size: 17,
+            complete: true,
+            parts: 1,
+            obfuscated: false,
+            named: false,
+            name_source: None,
+            name: "Some.Movie.2024.1080p-GROUP",
+            category: Some(2000),
+            predb: Some((1, Some("Movies"), 9)),
+        };
+        tally.add_native(&row, Some("feed-seven")).unwrap();
+        assert_eq!(tally.rows, 1);
+        assert_eq!(tally.categories[&2000], (1, 17));
+        assert_eq!(tally.feeds["feed-seven"], 1);
+        assert!(tally.predb_titles.is_empty());
+        let oversized = "x".repeat(4097);
+        assert!(tally.add_native(&row, Some(&oversized)).is_err());
+        assert_eq!(tally.rows, 1, "failed admission must not add a partial row");
+        let negative = Row { size: -1, ..row };
+        assert!(tally.add_native(&negative, Some("feed-seven")).is_err());
+        assert_eq!(tally.rows, 1);
     }
 
     #[test]
     fn native_byte_overflow_rejects_the_row_before_mutating_the_tally() {
         let mut tally = Tally::default();
-        let row = Row {group:"alt.binaries.test",size:i64::MAX,complete:false,parts:0,
-            obfuscated:false,named:false,name_source:None,name:"Example",category:None,predb:None};
-        tally.add_native(&row,None).unwrap();tally.add_native(&row,None).unwrap();
-        assert!(tally.add_native(&row,None).is_err());assert_eq!(tally.rows,2);
-        assert_eq!(tally.bytes,18_446_744_073_709_551_614);
+        let row = Row {
+            group: "alt.binaries.test",
+            size: i64::MAX,
+            complete: false,
+            parts: 0,
+            obfuscated: false,
+            named: false,
+            name_source: None,
+            name: "Example",
+            category: None,
+            predb: None,
+        };
+        tally.add_native(&row, None).unwrap();
+        tally.add_native(&row, None).unwrap();
+        assert!(tally.add_native(&row, None).is_err());
+        assert_eq!(tally.rows, 2);
+        assert_eq!(tally.bytes, 18_446_744_073_709_551_614);
     }
 
     #[test]
     fn native_unknown_predb_kinds_share_one_bounded_other_bucket() {
-        let mut tally=Tally::default();
+        let mut tally = Tally::default();
         for kind in 100..200 {
-            let row=Row {group:"alt.binaries.test",size:1,complete:false,parts:0,
-                obfuscated:false,named:false,name_source:None,name:"Example",category:None,
-                predb:Some((kind,None,1))};
-            tally.add_native(&row,Some("feed")).unwrap();
+            let row = Row {
+                group: "alt.binaries.test",
+                size: 1,
+                complete: false,
+                parts: 0,
+                obfuscated: false,
+                named: false,
+                name_source: None,
+                name: "Example",
+                category: None,
+                predb: Some((kind, None, 1)),
+            };
+            tally.add_native(&row, Some("feed")).unwrap();
         }
-        assert_eq!(tally.predb_kinds.len(),1);assert_eq!(tally.predb_kinds[&0],100);
-        assert_eq!(tally.feeds["feed"],100);assert_eq!(tally.rows,100);
+        assert_eq!(tally.predb_kinds.len(), 1);
+        assert_eq!(tally.predb_kinds[&0], 100);
+        assert_eq!(tally.feeds["feed"], 100);
+        assert_eq!(tally.rows, 100);
     }
 
     #[test]

@@ -91,10 +91,10 @@ fn per_article() {
     // real readonly query result ends this wait; no ready/certificate SQL.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok(page) = harness.with_reader(|view| view.api_query(&name, None, None, 0, 10)) {
-            if page.rows.first().map(|row| row.id) == Some(id) {
-                break;
-            }
+        if let Ok(page) = harness.with_reader(|view| view.api_query(&name, None, None, 0, 10))
+            && page.rows.first().map(|row| row.id) == Some(id)
+        {
+            break;
         }
         assert!(Instant::now() < deadline, "actual native search did not find the gathered upload");
         std::thread::sleep(Duration::from_millis(20));

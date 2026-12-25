@@ -62,61 +62,6 @@ pub fn replay_requires_postgres(args: &[String]) -> bool {
         && !(args.iter().any(|arg| arg == "--pg-database") && args.iter().any(|arg| arg == "--pg-schema"))
 }
 
-#[cfg(test)]
-mod native_cli_boundary_tests {
-    use super::{replay_requires_postgres, retired_storage_command};
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|word| (*word).into()).collect()
-    }
-    #[test]
-    fn retired_storage_commands_are_refused_even_with_a_native_command() {
-        for command in [
-            "--crc-links",
-            "--purge",
-            "--reprocess",
-            "--predb-import",
-            "--replay-raw-predb",
-            "--reflag-obfuscated",
-            "--unname",
-            "--recount-articles",
-            "--count-repair-candidates",
-            "--split-reposts",
-            "--undo-mojibake",
-            "--convert",
-            "--compact",
-            "--reset-shards",
-            "--sealed-log-move",
-            "--shared-catalog-fill",
-            "--shared-catalog-check",
-            "--search-indexes",
-            "--thaw",
-            "--frozen-stats",
-            "--export-keep",
-            "--move-ext",
-            "--restore-keep",
-            "--import-main",
-            "--import-history",
-        ] {
-            assert_eq!(retired_storage_command(&args(&["--dump-ext", command, "--apply"])), Some(command));
-        }
-    }
-    #[test]
-    fn replay_and_pure_readers_preserve_their_native_or_independent_destinations() {
-        assert!(replay_requires_postgres(&args(&["--save-replay", "--store", "fixture", "--db", "scratch"])));
-        assert!(replay_requires_postgres(&args(&["--save-replay", "--pg-schema", "atlas_replay_fixture"])));
-        assert!(!replay_requires_postgres(&args(&[
-            "--save-replay",
-            "--pg-database",
-            "fixture",
-            "--pg-schema",
-            "atlas_replay_fixture"
-        ])));
-        for command in ["--dump-ext", "--restore-ext", "--header-store", "--overview", "--selftest", "--bg-indexer"] {
-            assert_eq!(retired_storage_command(&args(&[command])), None);
-        }
-    }
-}
-
 /// Start the native Web service. The former SQLite menu and its initializer are retired.
 pub fn main_menu() -> i32 {
     match crate::config::checked_storage_config() {
@@ -174,4 +119,59 @@ pub fn selftest() -> i32 {
 
     println!("selftest: {ok}/{} servers OK", cfg.servers.len());
     if ok > 0 { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod native_cli_boundary_tests {
+    use super::{replay_requires_postgres, retired_storage_command};
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).into()).collect()
+    }
+    #[test]
+    fn retired_storage_commands_are_refused_even_with_a_native_command() {
+        for command in [
+            "--crc-links",
+            "--purge",
+            "--reprocess",
+            "--predb-import",
+            "--replay-raw-predb",
+            "--reflag-obfuscated",
+            "--unname",
+            "--recount-articles",
+            "--count-repair-candidates",
+            "--split-reposts",
+            "--undo-mojibake",
+            "--convert",
+            "--compact",
+            "--reset-shards",
+            "--sealed-log-move",
+            "--shared-catalog-fill",
+            "--shared-catalog-check",
+            "--search-indexes",
+            "--thaw",
+            "--frozen-stats",
+            "--export-keep",
+            "--move-ext",
+            "--restore-keep",
+            "--import-main",
+            "--import-history",
+        ] {
+            assert_eq!(retired_storage_command(&args(&["--dump-ext", command, "--apply"])), Some(command));
+        }
+    }
+    #[test]
+    fn replay_and_pure_readers_preserve_their_native_or_independent_destinations() {
+        assert!(replay_requires_postgres(&args(&["--save-replay", "--store", "fixture", "--db", "scratch"])));
+        assert!(replay_requires_postgres(&args(&["--save-replay", "--pg-schema", "atlas_replay_fixture"])));
+        assert!(!replay_requires_postgres(&args(&[
+            "--save-replay",
+            "--pg-database",
+            "fixture",
+            "--pg-schema",
+            "atlas_replay_fixture"
+        ])));
+        for command in ["--dump-ext", "--restore-ext", "--header-store", "--overview", "--selftest", "--bg-indexer"] {
+            assert_eq!(retired_storage_command(&args(&[command])), None);
+        }
+    }
 }

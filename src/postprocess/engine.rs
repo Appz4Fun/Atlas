@@ -1,8 +1,8 @@
 //! Native Step execution, retry/backoff and queue fairness helpers.
 //! Retained execution code carries no database connection or shard engine.
-use std::panic::{AssertUnwindSafe,catch_unwind};
+use super::step::{NameChange, Outcome, ReleaseInfo, Step, StepCtx, StepError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
-use super::step::{Step,StepCtx,StepError,Outcome,ReleaseInfo,NameChange};
 
 pub(crate) const NET_BATCH: i64 = 4;
 

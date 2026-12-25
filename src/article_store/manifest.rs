@@ -535,7 +535,7 @@ impl<'a> Decode<'a> {
         Ok(value)
     }
     fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
-        Ok(self.take(N)?.try_into().map_err(|_| Error::Corrupt)?)
+        self.take(N)?.try_into().map_err(|_| Error::Corrupt)
     }
     fn byte(&mut self) -> Result<u8> {
         Ok(self.array::<1>()?[0])

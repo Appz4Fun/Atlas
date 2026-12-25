@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     if has("--archive-par2-cache") {
-        return ExitCode::from(atlas::pg::par2_scope::run_cli(&args).clamp(0,255) as u8);
+        return ExitCode::from(atlas::pg::par2_scope::run_cli(&args).clamp(0, 255) as u8);
     }
     if has("--save-replay") {
         return ExitCode::from(atlas::save_replay::run_cli(&args).clamp(0, 255) as u8);

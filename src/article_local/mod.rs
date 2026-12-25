@@ -211,7 +211,8 @@ impl Drop for Pending {
     /// A save dropped unanswered (its leader panicked mid-commit) fails rather than leaving its caller waiting forever.
     fn drop(&mut self) {
         if !self.done.is_done() {
-            self.done.finish(Err("the local article store's group commit stopped before this save was written".to_owned()));
+            self.done
+                .finish(Err("the local article store's group commit stopped before this save was written".to_owned()));
         }
     }
 }
@@ -341,13 +342,17 @@ impl Drop for Checkpointer {
 /// waits only for readers already reading (`RESTART_WAIT`). Gave up or failed: said, and asked again by the
 /// checkpointer's next pass.
 fn restart_wal(conn: &Connection) {
-    let restarted = conn
-        .busy_timeout(RESTART_WAIT)
-        .and_then(|()| conn.query_row("pragma wal_checkpoint(RESTART)", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))));
+    let restarted = conn.busy_timeout(RESTART_WAIT).and_then(|()| {
+        conn.query_row("pragma wal_checkpoint(RESTART)", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })
+    });
     let _ = conn.busy_timeout(std::time::Duration::from_secs(30));
     match restarted {
         Ok((0, _, _)) => {}
-        Ok((_, log, done)) => eprintln!("local article store couldnt start the WAL over: {done} of {log} frames copied, readers still on the rest"),
+        Ok((_, log, done)) => eprintln!(
+            "local article store couldnt start the WAL over: {done} of {log} frames copied, readers still on the rest"
+        ),
         Err(error) => eprintln!("local article store couldnt start the WAL over: {error}"),
     }
 }
@@ -448,12 +453,16 @@ impl Shard {
             }
         }
         // a store from before `seen`: every release up to the newest is filled in by `fill_seen`
-        let cursor: Option<i64> =
-            conn.query_row("select value from meta where key = 'seen_above'", [], |row| row.get::<_, String>(0)).optional()?.map(|v| v.parse()).transpose()?;
+        let cursor: Option<i64> = conn
+            .query_row("select value from meta where key = 'seen_above'", [], |row| row.get::<_, String>(0))
+            .optional()?
+            .map(|v| v.parse())
+            .transpose()?;
         let seen_above = match cursor {
             Some(above) => above,
             None => {
-                let newest: Option<i64> = conn.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
+                let newest: Option<i64> =
+                    conn.query_row("select max(release_id) from segments", [], |row| row.get(0))?;
                 let above = newest.unwrap_or(i64::MIN);
                 conn.execute("insert into meta (key, value) values ('seen_above', ?1)", [above.to_string()])?;
                 conn.execute("delete from meta where key = 'seen_cursor'", [])?;
@@ -488,11 +497,9 @@ impl Shard {
     /// Open one file for reading only, as the web process does. The file must exist.
     fn open_reader(path: &Path) -> Result<Self> {
         let path = path.to_path_buf();
-        let conn = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .with_context(|| format!("opening {} for reading", path.display()))?;
+        let conn =
+            Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                .with_context(|| format!("opening {} for reading", path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.execute_batch("pragma cache_size = -32768; pragma temp_store = memory;")?;
         Ok(Self {
@@ -577,7 +584,11 @@ impl Shard {
             Err(error) => Err(error.into()),
         };
         let mut idle = self.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.idle_readers.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < READERS_KEPT).then_some(n + 1)).is_ok() {
+        if self
+            .idle_readers
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < READERS_KEPT).then_some(n + 1))
+            .is_ok()
+        {
             idle.push(conn);
         }
         out
@@ -601,9 +612,11 @@ impl Shard {
                         .map(|(release, id)| {
                             // prepared when used: a reader's store from before `seen` has no such table
                             Ok(if *release > above {
-                                conn.prepare_cached("select 1 from seen where release_id = ?1 and h = ?2")?.exists(params![release, seen_hash(id)])?
+                                conn.prepare_cached("select 1 from seen where release_id = ?1 and h = ?2")?
+                                    .exists(params![release, seen_hash(id)])?
                             } else {
-                                conn.prepare_cached("select 1 from segments where release_id = ?1 and message_id = ?2")?.exists(params![release, id])?
+                                conn.prepare_cached("select 1 from segments where release_id = ?1 and message_id = ?2")?
+                                    .exists(params![release, id])?
                             })
                         })
                         .collect::<Result<Vec<bool>>>()
@@ -631,7 +644,8 @@ impl Shard {
                 parts.push(&sorted[cold..]);
             }
             use rayon::prelude::*;
-            let found: Vec<Vec<bool>> = lookups().install(|| parts.par_iter().map(|part| look(part)).collect::<Result<_>>())?;
+            let found: Vec<Vec<bool>> =
+                lookups().install(|| parts.par_iter().map(|part| look(part)).collect::<Result<_>>())?;
             found.into_iter().flatten().collect()
         };
         let mut answers = vec![false; keys.len()];
@@ -672,7 +686,8 @@ impl Shard {
         let mut had = HashSet::new();
         for keys in asked.chunks(HAS_PER_READ) {
             let found = self.read(|conn| {
-                let mut find = conn.prepare_cached("select 1 from segments where file_id = ?1 and part = ?2 limit 1")?;
+                let mut find =
+                    conn.prepare_cached("select 1 from segments where file_id = ?1 and part = ?2 limit 1")?;
                 keys.iter().map(|(file, part)| Ok(find.exists(params![file, part])?)).collect::<Result<Vec<bool>>>()
             })?;
             had.extend(keys.iter().zip(found).filter(|(_, found)| *found).map(|(key, _)| *key));
@@ -752,8 +767,9 @@ impl Shard {
                 Ok(conn) => conn,
                 Err(error) => {
                     // no save of this file can be written: every one queued fails with it
-                    let failed: Vec<Pending> =
-                        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.drain(..).collect();
+                    let failed: Vec<Pending> = std::mem::take(
+                        &mut self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending,
+                    );
                     for pending in &failed {
                         pending.done.finish(Err(format!("{error:#}")));
                     }
@@ -803,10 +819,12 @@ impl Shard {
             let first = |p: &Pending| p.rows.first().map(|r| (r.release_id, r.message_id.clone()));
             first(a).cmp(&first(b))
         });
-        let seen: Vec<String> = self.confirmed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
+        let seen: Vec<String> =
+            self.confirmed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
         let mut answers = match Self::write_group(conn, &batch, &seen, false) {
             Ok(Some(answers)) => Ok(answers),
-            Ok(None) => Self::write_group(conn, &batch, &seen, true).map(|answers| answers.expect("an isolated group always answers")),
+            Ok(None) => Self::write_group(conn, &batch, &seen, true)
+                .map(|answers| answers.expect("an isolated group always answers")),
             Err(error) => Err(error),
         };
         if answers.is_ok() {
@@ -829,7 +847,12 @@ impl Shard {
 
     /// One transaction of `batch`'s saves, marking the commits in `seen` (`confirm_later`) too. Not `isolate`d: the
     /// first save that fails rolls it all back (`None`). `isolate`d: each save under a savepoint, its failure its own.
-    fn write_group(conn: &mut Connection, batch: &[Pending], seen: &[String], isolate: bool) -> Result<Option<Vec<Result<(), String>>>> {
+    fn write_group(
+        conn: &mut Connection,
+        batch: &[Pending],
+        seen: &[String],
+        isolate: bool,
+    ) -> Result<Option<Vec<Result<(), String>>>> {
         let mut tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // commits seen since the last add, marked here (`confirm_later`); should this transaction roll back they are
         // left waiting, and asked about as any unsettled transaction is
@@ -869,8 +892,9 @@ impl Shard {
     /// One save's rows, and its keys in `unsettled` under its own `xid`.
     /// (See `is_constraint`: only a constraint error is a single save's own failure.)
     fn write_one(conn: &Connection, pending: &Pending) -> Result<()> {
-        let mut insert =
-            conn.prepare_cached("insert into segments (release_id, message_id, file_id, part, bytes) values (?1, ?2, ?3, ?4, ?5)")?;
+        let mut insert = conn.prepare_cached(
+            "insert into segments (release_id, message_id, file_id, part, bytes) values (?1, ?2, ?3, ?4, ?5)",
+        )?;
         let mut mark = conn.prepare_cached("insert or ignore into seen (release_id, h) values (?1, ?2)")?;
         let mut envelope = conn.prepare_cached(
             "insert or ignore into envelopes (release_id, message_id, subject, poster, posted_date, nzb_timestamp,
@@ -922,8 +946,14 @@ impl Shard {
 
     /// `xid` committed: its rows stop waiting and the releases it deleted lose their articles.
     fn committed(tx: &rusqlite::Transaction<'_>, xid: &str) -> Result<()> {
-        tx.execute("delete from segments where release_id in (select release_id from retracted where xid = ?1)", [xid])?;
-        tx.execute("delete from envelopes where release_id in (select release_id from retracted where xid = ?1)", [xid])?;
+        tx.execute(
+            "delete from segments where release_id in (select release_id from retracted where xid = ?1)",
+            [xid],
+        )?;
+        tx.execute(
+            "delete from envelopes where release_id in (select release_id from retracted where xid = ?1)",
+            [xid],
+        )?;
         tx.execute("delete from seen where release_id in (select release_id from retracted where xid = ?1)", [xid])?;
         tx.execute("delete from retracted where xid = ?1", [xid])?;
         tx.execute("delete from unsettled where xid = ?1", [xid])?;
@@ -967,8 +997,10 @@ impl Shard {
                     let mut list = tx.prepare("select keys from unsettled where xid = ?1 order by op")?;
                     list.query_map([xid], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
                 };
-                let mut segment = tx.prepare_cached("delete from segments where release_id = ?1 and message_id = ?2")?;
-                let mut envelope = tx.prepare_cached("delete from envelopes where release_id = ?1 and message_id = ?2")?;
+                let mut segment =
+                    tx.prepare_cached("delete from segments where release_id = ?1 and message_id = ?2")?;
+                let mut envelope =
+                    tx.prepare_cached("delete from envelopes where release_id = ?1 and message_id = ?2")?;
                 let mut unmark = tx.prepare_cached("delete from seen where release_id = ?1 and h = ?2")?;
                 for blob in blobs {
                     for (release, id) in decode_keys(&blob)? {
@@ -1005,7 +1037,8 @@ impl Shard {
                     expected, subject_file_index, subject_file_total) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for row in rows {
-                added += insert.execute(params![row.release_id, row.message_id, row.file_id, row.part, row.bytes])? as u64;
+                added +=
+                    insert.execute(params![row.release_id, row.message_id, row.file_id, row.part, row.bytes])? as u64;
                 mark.execute(params![row.release_id, seen_hash(row.message_id)])?;
                 if let Some(e) = &row.envelope {
                     envelope.execute(params![
@@ -1032,7 +1065,11 @@ impl Shard {
     fn warm_fill(&self) {
         let above = self.seen_above.load(Ordering::Acquire);
         if above == i64::MIN
-            || self.seen_filled_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|t| t.elapsed() < SEEN_FILL_EVERY)
+            || self
+                .seen_filled_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some_and(|t| t.elapsed() < SEEN_FILL_EVERY)
         {
             return;
         }
@@ -1057,9 +1094,7 @@ impl Shard {
                 .optional()?
                 .map(|v| decode_hex(&v))
                 .transpose()?;
-            let mut read = conn.prepare_cached(
-                FILL_ROWS_SQL,
-            )?;
+            let mut read = conn.prepare_cached(FILL_ROWS_SQL)?;
             let mut rows = read.query(params![above, cursor, SEEN_FILL_ROWS])?;
             while rows.next()?.is_some() {}
             Ok(())
@@ -1083,12 +1118,13 @@ impl Shard {
         }
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // where the copy of release `above` got to: its message ids above this are in `seen`
-        let cursor: Option<Vec<u8>> =
-            tx.query_row("select value from meta where key = 'seen_cursor'", [], |row| row.get::<_, String>(0)).optional()?.map(|v| decode_hex(&v)).transpose()?;
+        let cursor: Option<Vec<u8>> = tx
+            .query_row("select value from meta where key = 'seen_cursor'", [], |row| row.get::<_, String>(0))
+            .optional()?
+            .map(|v| decode_hex(&v))
+            .transpose()?;
         let rows: Vec<(i64, Vec<u8>)> = {
-            let mut read = tx.prepare_cached(
-                FILL_ROWS_SQL,
-            )?;
+            let mut read = tx.prepare_cached(FILL_ROWS_SQL)?;
             let mut rows = read.query(params![above, cursor, SEEN_FILL_ROWS])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
@@ -1169,7 +1205,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(text: &str) -> Result<Vec<u8>> {
-    ensure!(text.len() % 2 == 0, "odd hex length");
+    ensure!(text.len().is_multiple_of(2), "odd hex length");
     (0..text.len()).step_by(2).map(|i| Ok(u8::from_str_radix(&text[i..i + 2], 16)?)).collect()
 }
 

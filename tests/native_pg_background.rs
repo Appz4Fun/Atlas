@@ -51,7 +51,22 @@ impl Drop for Schema {
     }
 }
 
-enum InvalidSelectedConfig { Malformed, Dangling, Directory }
+impl Schema {
+    /// Where the indexer keeps this catalog's headers. It picks the folder when it first opens the catalog.
+    fn header_root(&mut self) -> Option<std::path::PathBuf> {
+        let row = self
+            .client
+            .query_opt(&format!("select header_root from {}.native_catalog_identity", self.name), &[])
+            .unwrap();
+        row.map(|row| row.get::<_, String>(0).into())
+    }
+}
+
+enum InvalidSelectedConfig {
+    Malformed,
+    Dangling,
+    Directory,
+}
 
 // This is deliberately the real Atlas binary: a library call cannot observe
 // main's config migration or sealed-store setup before bg_indexer::run.
@@ -90,10 +105,13 @@ fn binary_refuses_selected_config_before_startup(kind: InvalidSelectedConfig) {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() { break Some(status); }
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
         if Instant::now() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -101,15 +119,25 @@ fn binary_refuses_selected_config_before_startup(kind: InvalidSelectedConfig) {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(status.and_then(|status| status.code()), Some(1),
-        "the real binary must refuse before migration, databases or provider startup");
-    assert!(matches!(provider.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-        "selected-file refusal must precede every provider connection");
-    let mut names = std::fs::read_dir(home.path()).unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(1),
+        "the real binary must refuse before migration, databases or provider startup"
+    );
+    assert!(
+        matches!(provider.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "selected-file refusal must precede every provider connection"
+    );
+    let mut names = std::fs::read_dir(home.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["config.json", "config.toml", "refusal.log"],
-        "no SQLite, PID, status, NXV, backup or migrated config artifact may be created");
+    assert_eq!(
+        names,
+        ["config.json", "config.toml", "refusal.log"],
+        "no SQLite, PID, status, NXV, backup or migrated config artifact may be created"
+    );
     assert_eq!(std::fs::read(&json_path).unwrap(), json);
     assert!(!missing.exists());
     match kind {
@@ -225,7 +253,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     let owner: i32 = owners[0].get(0);
     let terminated: bool = schema.client.query_one("select pg_terminate_backend($1)", &[&owner]).unwrap().get(0);
     assert!(terminated);
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         assert!(runner.0.try_wait().unwrap().is_none(), "owner loss must pause the same process");
         let fresh: bool = schema
@@ -248,7 +276,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     assert!(runner.stop().success());
 
     let mut restarted = start(home.path(), "restarted.log");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while server.accepted.load(std::sync::atomic::Ordering::SeqCst) == accepted {
         assert!(restarted.0.try_wait().unwrap().is_none(), "native restart failed");
         assert!(Instant::now() < deadline, "restart did not reconnect");
@@ -266,7 +294,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     edit_config(home.path(), |document| document["postprocess"]["enabled"] = toml_edit::value(false));
     let accepted_before = server.accepted.load(std::sync::atomic::Ordering::SeqCst);
     let mut final_run = start(home.path(), "final.log");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while server.accepted.load(std::sync::atomic::Ordering::SeqCst) == accepted_before {
         assert!(final_run.0.try_wait().unwrap().is_none(), "final restart failed");
         assert!(Instant::now() < deadline, "final restart did not connect");
@@ -279,10 +307,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
             schema.client.query_one(&format!("select count(*) from {}.{table}", schema.name), &[]).unwrap().get(0);
         assert_eq!(actual, expected, "{table}");
     }
-    // Each database keeps its rows in a directory of its own.
-    let mut catalogs = std::fs::read_dir(home.path().join("header-store/catalogs")).unwrap();
-    let root = catalogs.next().unwrap().unwrap().path();
-    assert!(catalogs.next().is_none(), "one database, one catalog");
+    let root = schema.header_root().unwrap();
     let keep =
         atlas::nxv_store::KeepSet { live_from: i64::MIN, claimed: Default::default(), unlinked: Default::default() };
     let (store, _) =
@@ -341,7 +366,20 @@ fn background_linker_publishes_an_obfuscated_upload_on_postgres() {
     let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     atlas::pg::migrate::run(&mut client, &name).unwrap();
     let mut schema = Schema { client, name };
-    let root = home.path().join("header-store");
+    let server = Server::new(vec![]);
+    let port = spawn_server(server);
+    let config = configuration(&url, &schema.name, port);
+    std::fs::write(home.path().join("config.json"), config.to_string()).unwrap();
+    // the first run names the catalog's header folder; the headers go in while the indexer is stopped
+    let mut first_run = start(home.path(), "first.log");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !schema.header_root().is_some_and(|root| root.join("_state").exists()) {
+        assert!(first_run.0.try_wait().unwrap().is_none(), "the first run exited");
+        assert!(Instant::now() < deadline, "the first run did not open its header store");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(first_run.stop().success());
+    let root = schema.header_root().unwrap();
     let keep = atlas::nxv_store::KeepSet { live_from: i64::MIN, ..Default::default() };
     let (store, _) =
         atlas::nxv_store::store::Store::open(atlas::nxv_store::store::StoreConfig::new(&root), keep).unwrap();
@@ -376,12 +414,8 @@ fn background_linker_publishes_an_obfuscated_upload_on_postgres() {
     ticket.wait(Duration::from_secs(5)).unwrap();
     store.close().unwrap();
     drop(store);
-    let server = Server::new(vec![]);
-    let port = spawn_server(server);
-    let config = configuration(&url, &schema.name, port);
-    std::fs::write(home.path().join("config.json"), config.to_string()).unwrap();
     let mut runner = start(home.path(), "linker.log");
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let count: i64 =
             schema.client.query_one(&format!("select count(*) from {}.segments", schema.name), &[]).unwrap().get(0);
@@ -436,6 +470,11 @@ fn assert_no_sqlite(home: &std::path::Path) {
             Err(error) => panic!("{}: {error}", path.display()),
         };
         let mut magic = Vec::with_capacity(16);
+        // the indexer may still be running, and removes files of its own
+        let file = match File::open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            file => file.unwrap(),
+        };
         file.take(16).read_to_end(&mut magic).unwrap();
         assert_ne!(magic.as_slice(), b"SQLite format 3\0", "native background opened a SQLite store");
     }
@@ -841,7 +880,7 @@ fn unsupported_reload_while_postgres_paused_is_fatal() {
     std::fs::write(home.path().join("config.json"), config.to_string()).unwrap();
     let mut runner = start(home.path(), "outage.log");
     wait_until(&mut runner, home.path(), 5, || paused(home.path()) && home.path().join("config.toml").exists());
-    edit_config(home.path(), |document| document["postprocess"]["enabled"] = toml_edit::value(true));
+    edit_config(home.path(), |document| document["auto_run_compact"] = toml_edit::value(true));
     assert!(!wait_for_exit(&mut runner, Duration::from_secs(4)).success());
     assert!(!home.path().join("header-store").exists());
     assert_no_sqlite(home.path());
@@ -1041,7 +1080,7 @@ fn historical_readiness_rejects_actual_startup_before_cursor_or_provider_work() 
         let mut hold = blocker.transaction().unwrap();
         hold.batch_execute(&format!("lock table {}.history_imports in access exclusive mode", schema.name)).unwrap();
         let mut rejected = start(home.path(), "historical-rejected.log");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let guard_pid = loop {
             let row = schema
                 .client

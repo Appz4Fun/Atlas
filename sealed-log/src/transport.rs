@@ -180,7 +180,7 @@ impl ServerTls {
     }
     fn reserve(&self) -> io::Result<Slot> {
         self.active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 if n < self.limits.connections { n.checked_add(1) } else { None }
             })
             .map_err(|_| Error::new(ErrorKind::WouldBlock, "sealed-log connection admission is full"))?;

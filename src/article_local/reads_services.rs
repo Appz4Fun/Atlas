@@ -19,7 +19,8 @@ fn proof_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProofRow> {
     Ok(ProofRow { release_id: row.get(0)?, part: row.get(1)?, message_id: row.get(2)?, message_id_len: row.get(3)? })
 }
 
-const PROOF: &str = "select release_id, part, case when length(message_id) <= ?2 then message_id end, length(message_id) from segments";
+const PROOF: &str =
+    "select release_id, part, case when length(message_id) <= ?2 then message_id end, length(message_id) from segments";
 
 impl Store {
     /// A file's articles in the order of the `(file_id, part)` index:
@@ -38,14 +39,18 @@ impl Store {
             let mut read = conn.prepare_cached(&format!(
                 "{PROOF} where file_id = ?1 and part is not null order by part, release_id, message_id limit ?3"
             ))?;
-            Ok(read.query_map(params![file, longest, limit as i64], proof_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(read
+                .query_map(params![file, longest, limit as i64], proof_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         };
         match after {
             None => {
                 let mut read = conn.prepare_cached(&format!(
                     "{PROOF} where file_id = ?1 order by part, release_id, message_id limit ?3"
                 ))?;
-                Ok(read.query_map(params![file, longest, limit as i64], proof_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+                Ok(read
+                    .query_map(params![file, longest, limit as i64], proof_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
             }
             Some((None, release, id)) => {
                 let mut rows = {
@@ -111,7 +116,9 @@ impl Store {
             "select distinct part from segments where file_id = ?1 and part > ?2 and part between 0 and ?3
              order by part limit ?4",
         )?;
-        Ok(read.query_map(params![file, after, max_part, limit as i64], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(read
+            .query_map(params![file, after, max_part, limit as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// The bytes of every article one file of a release has; 0 when it has none.
@@ -195,7 +202,10 @@ impl Store {
                 rows
             }
             None => client
-                .query("select release_id, file_id, message_id, part from segments order by release_id, message_id", &[])
+                .query(
+                    "select release_id, file_id, message_id, part from segments order by release_id, message_id",
+                    &[],
+                )
                 .unwrap()
                 .into_iter()
                 .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
@@ -216,7 +226,9 @@ impl Store {
     pub(crate) fn file_parts_for_test(client: &mut impl postgres::GenericClient) -> i64 {
         let parts: std::collections::BTreeSet<(i64, i64)> = Self::articles_for_test(client)
             .into_iter()
-            .filter_map(|a| a.part.filter(|part| (0..=crate::parser::MAX_PARTS).contains(part)).map(|part| (a.file_id, part)))
+            .filter_map(|a| {
+                a.part.filter(|part| (0..=crate::parser::MAX_PARTS).contains(part)).map(|part| (a.file_id, part))
+            })
             .collect();
         parts.len() as i64
     }
@@ -241,15 +253,19 @@ mod tests {
         let (_dir, store) = store();
         let long = vec![b'x'; 40];
         let ids: Vec<Vec<u8>> = (0..40).map(|n| format!("<{n:02}>").into_bytes()).collect();
-        let mut rows = vec![row(1, 7, b"<none-b>", None, 1), row(1, 7, b"<none-a>", None, 1), row(1, 7, &long, Some(2), 1)];
+        let mut rows =
+            vec![row(1, 7, b"<none-b>", None, 1), row(1, 7, b"<none-a>", None, 1), row(1, 7, &long, Some(2), 1)];
         // duplicate parts, and another file of the same release in between
-        rows.extend(ids.iter().enumerate().map(|(n, id)| row(1, if n % 5 == 4 { 8 } else { 7 }, id, Some(n as i64 / 3), 1)));
+        rows.extend(
+            ids.iter().enumerate().map(|(n, id)| row(1, if n % 5 == 4 { 8 } else { 7 }, id, Some(n as i64 / 3), 1)),
+        );
         store.add("1", &rows, 100).unwrap();
         for page in [1, 2, 3, 16, 100] {
             let mut seen = Vec::new();
             let mut after: Option<(Option<i64>, i64, Vec<u8>)> = None;
             loop {
-                let rows = store.proof_page(7, 30, after.as_ref().map(|(p, r, m)| (*p, *r, m.as_slice())), page).unwrap();
+                let rows =
+                    store.proof_page(7, 30, after.as_ref().map(|(p, r, m)| (*p, *r, m.as_slice())), page).unwrap();
                 if rows.is_empty() {
                     break;
                 }
@@ -262,8 +278,11 @@ mod tests {
                     seen.push((row.part, id));
                 }
             }
-            let mut expected: Vec<(Option<i64>, Vec<u8>)> = vec![(None, b"<none-a>".to_vec()), (None, b"<none-b>".to_vec()), (Some(2), long.clone())];
-            expected.extend(ids.iter().enumerate().filter(|(n, _)| n % 5 != 4).map(|(n, id)| (Some(n as i64 / 3), id.clone())));
+            let mut expected: Vec<(Option<i64>, Vec<u8>)> =
+                vec![(None, b"<none-a>".to_vec()), (None, b"<none-b>".to_vec()), (Some(2), long.clone())];
+            expected.extend(
+                ids.iter().enumerate().filter(|(n, _)| n % 5 != 4).map(|(n, id)| (Some(n as i64 / 3), id.clone())),
+            );
             expected.sort();
             assert_eq!(seen, expected, "page size {page}");
         }

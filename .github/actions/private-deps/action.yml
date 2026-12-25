@@ -1,0 +1,46 @@
+name: Private dependencies
+description: >-
+  Let cargo fetch the private git dependencies with read-only deploy keys, one per repository. Pull requests from
+  forks don't get the keys, so they can't build.
+
+inputs:
+  nntp-rs:
+    description: Deploy key for Appz4Fun/nntp-rs
+    required: true
+  par-rs:
+    description: Deploy key for Appz4Fun/par-rs
+    required: true
+  zipfast:
+    description: Deploy key for Appz4Fun/zipfast
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KEY_NNTP_RS: ${{ inputs.nntp-rs }}
+        KEY_PAR_RS: ${{ inputs.par-rs }}
+        KEY_ZIPFAST: ${{ inputs.zipfast }}
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/deps-ssh"
+        mkdir -p -m 700 "$dir"
+        # GitHub's published ED25519 host key
+        echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$dir/known_hosts"
+        : > "$dir/config"
+        for repo in nntp-rs par-rs zipfast; do
+          var="KEY_$(echo "$repo" | tr 'a-z-' 'A-Z_')"
+          if [ -z "${!var}" ]; then
+            echo "::error::no deploy key for $repo"
+            exit 1
+          fi
+          ( umask 077; printf '%s\n' "${!var}" > "$dir/$repo" )
+          printf 'Host github-%s\n  HostName github.com\n  User git\n  HostKeyAlias github.com\n  IdentityFile "%s/%s"\n  IdentitiesOnly yes\n  UserKnownHostsFile "%s/known_hosts"\n  StrictHostKeyChecking yes\n' \
+            "$repo" "$dir" "$repo" "$dir" >> "$dir/config"
+          for owner in Appz4Fun xbmc4lyfe; do
+            git config --global --add "url.ssh://git@github-$repo/Appz4Fun/$repo.insteadOf" "https://github.com/$owner/$repo"
+          done
+        done
+        echo "GIT_SSH_COMMAND=ssh -F $dir/config" >> "$GITHUB_ENV"
+        echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"

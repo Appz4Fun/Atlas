@@ -136,10 +136,14 @@ pub fn spawn(cfg: &crate::config::HeaderStoreConfig) -> anyhow::Result<()> {
     load_claimed(&state_dir);
     use anyhow::Context;
     let (store, opened) = Store::open(
-        StoreConfig { bounded_maps: true, retention: crate::config::header_store_retention(), ..StoreConfig::new(&root) },
+        StoreConfig {
+            bounded_maps: true,
+            retention: crate::config::header_store_retention(),
+            ..StoreConfig::new(&root)
+        },
         keep_now(),
     )
-        .with_context(|| format!("opening header store {}", root.display()))?;
+    .with_context(|| format!("opening header store {}", root.display()))?;
     eprintln!(
         "header store: {} segments, {} blocks; {} logs replayed ({} rows), {} already committed",
         opened.segments, opened.blocks, opened.logs_replayed, opened.rows_replayed, opened.logs_already_committed
@@ -223,8 +227,11 @@ impl Fetch {
 
     /// Close admission and join only this request's admitted capture jobs and
     /// exact acknowledgment. This await is never canceled by production stop.
-    pub async fn finish(self)->anyhow::Result<()> {
-        if let Some((store,request))=self.0 {request.finish(store).await?;}Ok(())
+    pub async fn finish(self) -> anyhow::Result<()> {
+        if let Some((store, request)) = self.0 {
+            request.finish(store).await?;
+        }
+        Ok(())
     }
 }
 
@@ -396,13 +403,15 @@ pub(crate) mod tests {
         )
         .unwrap();
         let date = "Fri, 02 Jan 1970 03:30:00 +0000";
-        let obfuscated = |n: u64| format!("{n}\ta{n}b8c7d6e5f4\tq{n}@x.y\t{date}\t<a{n}b8c7d6e5f4@ngPost>\t\t740000\t5692");
+        let obfuscated =
+            |n: u64| format!("{n}\ta{n}b8c7d6e5f4\tq{n}@x.y\t{date}\t<a{n}b8c7d6e5f4@ngPost>\t\t740000\t5692");
         let plain = |n: u64| {
-            format!("{n}\tSome.Show.S01E01.1080p.WEB-GRP [01/10] - \"s.part01.rar\" yEnc ({n}/50)\tp@x.y\t{date}\t<p{n}@x.y>\t\t740000\t5692")
+            format!(
+                "{n}\tSome.Show.S01E01.1080p.WEB-GRP [01/10] - \"s.part01.rar\" yEnc ({n}/50)\tp@x.y\t{date}\t<p{n}@x.y>\t\t740000\t5692"
+            )
         };
-        let lines: Vec<Vec<u8>> = (1..=6u64)
-            .map(|n| if n % 3 == 0 { obfuscated(n) } else { plain(n) }.into_bytes())
-            .collect();
+        let lines: Vec<Vec<u8>> =
+            (1..=6u64).map(|n| if n % 3 == 0 { obfuscated(n) } else { plain(n) }.into_bytes()).collect();
         assert_eq!(lines.iter().filter(|l| linker_row(l)).count(), 2);
         assert!(linker_row(b"1\tshort"), "a row too short to judge is kept");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -418,7 +427,8 @@ pub(crate) mod tests {
         assert_eq!(back, lines, "the indexer gets every row it fetched");
         store.close().unwrap();
         assert_eq!(store.segment_snapshot("group.example", 1).unwrap().unwrap().count, 1, "one block");
-        let rows: u64 = store.blocks("group.example", i64::MIN / 4, i64::MAX / 4).iter().map(|(_, e)| e.rows as u64).sum();
+        let rows: u64 =
+            store.blocks("group.example", i64::MIN / 4, i64::MAX / 4).iter().map(|(_, e)| e.rows as u64).sum();
         assert_eq!(rows, 2, "only the obfuscated rows stored");
         assert!(store.blocks("other.example", i64::MIN / 4, i64::MAX / 4).is_empty());
     }
@@ -439,14 +449,19 @@ pub(crate) mod tests {
         };
         let mut lines: Vec<Vec<u8>> = (1..=20u64)
             .map(|n| {
-                format!("{n}\tSome.Show.S01E01-GRP \"s.part01.rar\" yEnc ({n}/50)\tp@x.y\t{}\t<p{n}@x.y>\t\t1\t1", date(noon))
-                    .into_bytes()
+                format!(
+                    "{n}\tSome.Show.S01E01-GRP \"s.part01.rar\" yEnc ({n}/50)\tp@x.y\t{}\t<p{n}@x.y>\t\t1\t1",
+                    date(noon)
+                )
+                .into_bytes()
             })
             .collect();
         for n in 21..=23u64 {
             // two from 2003, one from the listing's own day
             let secs = if n == 23 { noon } else { 1_062_000_000 };
-            lines.push(format!("{n}\ta{n}b8c7d6e5f4\tq{n}@x.y\t{}\t<a{n}b8c7d6e5f4@ngPost>\t\t1\t1", date(secs)).into_bytes());
+            lines.push(
+                format!("{n}\ta{n}b8c7d6e5f4\tq{n}@x.y\t{}\t<a{n}b8c7d6e5f4@ngPost>\t\t1\t1", date(secs)).into_bytes(),
+            );
         }
         assert_eq!(linker_rows(&lines).len(), 3);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -457,7 +472,10 @@ pub(crate) mod tests {
         });
         store.close().unwrap();
         let rows_on = |day: i64| -> u64 {
-            store.segment_snapshot("group.example", day).unwrap().map_or(0, |s| s.entries(0, 64).iter().map(|e| e.rows as u64).sum())
+            store
+                .segment_snapshot("group.example", day)
+                .unwrap()
+                .map_or(0, |s| s.entries(0, 64).iter().map(|e| e.rows as u64).sum())
         };
         let day = noon.div_euclid(DAY);
         assert_eq!(rows_on(day), 1, "the good row keeps its own day");
@@ -482,8 +500,10 @@ pub(crate) mod tests {
             let mut index = Vec::new();
             std::fs::File::open(Path::new(path).with_extension("nxvi")).unwrap().read_to_end(&mut index).unwrap();
             let entries: Vec<_> = index
-                .chunks_exact(super::super::segment::ENTRY_LEN)
-                .map(super::super::segment::Entry::from_bytes)
+                .as_chunks::<{ super::super::segment::ENTRY_LEN }>()
+                .0
+                .iter()
+                .map(|e| super::super::segment::Entry::from_bytes(e))
                 .collect();
             let step = (entries.len() / want.max(1)).max(1);
             let (mut r, mut k, mut b, mut kb) = (0u64, 0u64, 0u64, 0u64);
@@ -507,7 +527,11 @@ pub(crate) mod tests {
                     }
                 }
             }
-            println!("{path}: {} blocks of {}, rows {k}/{r}, wire bytes {kb}/{b}", entries.len().min(want), entries.len());
+            println!(
+                "{path}: {} blocks of {}, rows {k}/{r}, wire bytes {kb}/{b}",
+                entries.len().min(want),
+                entries.len()
+            );
             (rows, kept, bytes, kept_bytes) = (rows + r, kept + k, bytes + b, kept_bytes + kb);
         }
         println!(
