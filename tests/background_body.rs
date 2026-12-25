@@ -36,7 +36,7 @@ fn it_waits_while_indexing_needs_the_connections() {
         let pool = pool.clone();
         rt.spawn(async move { pool.fetch_headers(GROUP, 1, 2).await });
     }
-    common::stage::wait_for("three stalled", || state.stalled.load(Ordering::SeqCst) == 3);
+    common::wait_for("three stalled", || state.stalled.load(Ordering::SeqCst) == 3);
     let body = {
         let pool = pool.clone();
         rt.spawn(async move { pool.background_body("<msg1@mock>", MIB).await })
@@ -58,7 +58,7 @@ fn it_doesnt_take_a_connection_someone_waits_for() {
         let pool = pool.clone();
         rt.spawn(async move { pool.fetch_headers(GROUP, 1, 2).await });
     }
-    common::stage::wait_for("two stalled", || state.stalled.load(Ordering::SeqCst) == 2);
+    common::wait_for("two stalled", || state.stalled.load(Ordering::SeqCst) == 2);
     let body = {
         let pool = pool.clone();
         rt.spawn(async move { pool.background_body("<msg1@mock>", MIB).await })
@@ -78,7 +78,7 @@ fn past_its_patience_it_queues_normally() {
         let pool = pool.clone();
         rt.spawn(async move { pool.fetch_headers(GROUP, 1, 2).await });
     }
-    common::stage::wait_for("stalled", || state.stalled.load(Ordering::SeqCst) == 1);
+    common::wait_for("stalled", || state.stalled.load(Ordering::SeqCst) == 1);
     let got = rt.block_on(pool.background_body("<msg1@mock>", MIB)).unwrap();
     assert_eq!(got, BackgroundBody::Body(b"hello".to_vec()));
 }
@@ -306,7 +306,7 @@ fn a_fallback_server_waits_while_a_regular_one_has_no_room() {
         let pool = pool.clone();
         rt.spawn(async move { pool.fetch_headers(GROUP, 1, 2).await });
     }
-    common::stage::wait_for("the regular one stalled", || regular.stalled.load(Ordering::SeqCst) == 1);
+    common::wait_for("the regular one stalled", || regular.stalled.load(Ordering::SeqCst) == 1);
     assert!(matches!(rt.block_on(pool.background_body("<msg1@mock>", MIB)).unwrap(), BackgroundBody::Body(_)));
     assert_eq!(spare.bodies_sent.load(Ordering::SeqCst), 0, "the fallback was asked first");
     assert_eq!(regular.bodies_sent.load(Ordering::SeqCst), 1);

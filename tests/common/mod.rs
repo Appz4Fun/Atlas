@@ -12,7 +12,6 @@ use atlas::config::UsenetServer;
 use atlas::indexer::Indexer;
 
 pub mod http;
-pub mod stage;
 
 pub const GROUP: &str = "alt.binaries.test";
 
@@ -562,11 +561,13 @@ pub fn fake_indexer(home: &std::path::Path) -> FakeIndexer {
     FakeIndexer(child)
 }
 
-/// Every shard's inode: a compaction rewrites them all.
-#[cfg(unix)]
-pub fn shard_inodes(main: &std::path::Path) -> Vec<u64> {
-    use std::os::unix::fs::MetadataExt;
-    atlas::store::shard_paths(main).iter().map(|p| std::fs::metadata(p).unwrap().ino()).collect()
+/// Until `done`, failing at 20 s.
+pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A `Fetch` that opens no socket: replies are queued per URL, every URL is recorded, and a URL with no reply left is an `Err`.
