@@ -64,7 +64,7 @@ fn refused_slice() {
     assert!(indexer.is_idle(GROUP), "the retained pass loop must reach idle");
     assert_eq!(harness.articles(), 400, "the refused slice was read once the server answered");
     assert_eq!(harness.backfill_cursor(GROUP), 0, "the backfill went all the way down");
-    harness.finish(indexer, 400);
+    harness.finish(indexer, 0);
 }
 
 /// An empty range's 420 is accepted as empty, without dropping the real rows.
@@ -85,7 +85,7 @@ fn empty_range() {
     assert!(indexer.is_idle(GROUP), "indexer never went idle");
     assert_eq!(harness.articles(), 200);
     assert_eq!(harness.backfill_cursor(GROUP), 0, "the backfill went all the way down");
-    harness.finish(indexer, 200);
+    harness.finish(indexer, 0);
 }
 
 #[test]
@@ -128,5 +128,5 @@ fn ranked_server() {
     assert_eq!(harness.articles(), 1, "chosen provider's actual native commit");
     assert!(servers[1].xovers.load(Ordering::SeqCst) > 0, "chosen provider supplied real overview input");
     let indexer = harness.indexer_on(pool, "live");
-    harness.finish(indexer, 1);
+    harness.finish(indexer, 0);
 }

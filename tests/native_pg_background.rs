@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{GROUP, Server, post, spawn_server};
+use common::{GROUP, Server, post, spawn_server, token_post};
 
 struct Runner(Child);
 
@@ -161,6 +161,8 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
                 vec![],
             )
         })
+        // Obfuscated per article: the only rows that go to the header store.
+        .chain((51..=70).map(token_post))
         .collect();
     let server = Server::new(posts);
     let port = spawn_server(Arc::clone(&server));
@@ -277,7 +279,10 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
             schema.client.query_one(&format!("select count(*) from {}.{table}", schema.name), &[]).unwrap().get(0);
         assert_eq!(actual, expected, "{table}");
     }
-    let root = home.path().join("header-store");
+    // Each database keeps its rows in a directory of its own.
+    let mut catalogs = std::fs::read_dir(home.path().join("header-store/catalogs")).unwrap();
+    let root = catalogs.next().unwrap().unwrap().path();
+    assert!(catalogs.next().is_none(), "one database, one catalog");
     let keep =
         atlas::nxv_store::KeepSet { live_from: i64::MIN, claimed: Default::default(), unlinked: Default::default() };
     let (store, _) =
@@ -296,7 +301,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
             rows += u64::from(view.header.row_count);
         }
     }
-    assert!(rows >= 50, "native background lost durable NXV input");
+    assert!(rows >= 20, "native background lost durable NXV input");
     assert_no_sqlite(home.path());
 }
 
@@ -424,8 +429,14 @@ fn configuration(url: &str, schema: &str, port: u16) -> serde_json::Value {
 
 fn assert_no_sqlite(home: &std::path::Path) {
     for path in walk_files(home) {
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            // A temporary file renamed into place since it was listed.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
         let mut magic = Vec::with_capacity(16);
-        File::open(path).unwrap().take(16).read_to_end(&mut magic).unwrap();
+        file.take(16).read_to_end(&mut magic).unwrap();
         assert_ne!(magic.as_slice(), b"SQLite format 3\0", "native background opened a SQLite store");
     }
 }

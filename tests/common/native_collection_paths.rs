@@ -182,5 +182,5 @@ fn collection_paths() {
         &BTreeMap::from([("Lone.Picture.jpg".into(), "msg3000@mock".into())]),
         "poster <p@mock>",
     );
-    harness.finish(indexer, 101);
+    harness.finish(indexer, 0);
 }

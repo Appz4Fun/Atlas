@@ -178,8 +178,7 @@ pub struct Ticket {
     group: Arc<Group>,
     epoch: u64,
     shared: Arc<Shared>,
-    /// the slice's rows by posting day, kept or not (empty for a `sync_point`): what tells a backfill day is still
-    /// being read (`live::record`)
+    /// the slice's stored rows by posting day, kept or not (empty for a `sync_point`)
     pub days: Vec<(i64, usize)>,
 }
 

@@ -367,6 +367,7 @@ impl Harness {
 
     /// The real BlockingPool runtime drains before sealing NXV or closing the
     /// original owner. Reopen and verify the actual committed NXV blocks.
+    /// `minimum_rows` counts only rows the store keeps, so a fixture of ordinary posts passes 0.
     pub fn finish(&mut self, indexer: Indexer, minimum_rows: u64) {
         if let Some(words) = self.words.take() {
             words.finish().expect("drain original native word keeper");

@@ -109,7 +109,7 @@ fn blocked_pass() {
     assert!(server.accepted.load(SeqCst) > 0 && server.xovers.load(SeqCst) > 0);
     assert_eq!(harness.articles(), 2);
     assert!(harness.cursors().iter().all(|cursor| !cursor.key.starts_with(BLOCKED)));
-    harness.finish(indexer, 2);
+    harness.finish(indexer, 0);
 }
 struct Ids {
     hidden: i64,
