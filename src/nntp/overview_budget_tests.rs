@@ -708,9 +708,9 @@ impl DateProbePeer {
                                 }
                             }
                             DateProbeScript::SlowLeaves => {
-                                // Each reply delay is below the configured 150ms
+                                // Each reply delay is below the configured 1500ms
                                 // read timeout; two such replies exceed it in total.
-                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                tokio::time::sleep(Duration::from_millis(1000)).await;
                                 assert!(1 <= a && b <= 6400);
                                 let mut body = Vec::new();
                                 for n in a..=b {
@@ -783,8 +783,8 @@ fn date_probe_decompression_fallback_spends_the_same_attempt_allowance() {
 fn date_probe_deadline_covers_all_leaves_and_discards_the_busy_connection() {
     runtime().block_on(async {
         let peer = DateProbePeer::scripted(DateProbeScript::SlowLeaves).await;
-        let pool = peer.pool(false).with_timeout(Duration::from_millis(150));
-        let result = tokio::time::timeout(Duration::from_secs(3), pool.ends(0, "g", 1, 6400)).await;
+        let pool = peer.pool(false).with_timeout(Duration::from_millis(1500));
+        let result = tokio::time::timeout(Duration::from_secs(10), pool.ends(0, "g", 1, 6400)).await;
         let idle = pool.servers[0].idle.lock().unwrap().len();
         drop(pool);
         let asked = peer.stop().await;

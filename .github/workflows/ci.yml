@@ -16,7 +16,12 @@ jobs:
       # .cargo/config.toml builds for the Mac it runs on; test the build for every Apple chip, as releases use
       RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-cpu=apple-m1' || '' }}
     steps:
+      # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
+      # GitHub makes to merge them
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
 
       - uses: ./.github/actions/private-deps
         with:
