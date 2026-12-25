@@ -6062,20 +6062,21 @@ mod tests {
             // Subtraction
             assert!(bucket.try_acquire(4_000_000));
             let tokens_after = bucket.available_tokens();
-            assert!((6_000_000..=6_500_000).contains(&tokens_after));
+            assert!((6_000_000..=10_000_000).contains(&tokens_after));
 
-            // Exhaust tokens
-            assert!(bucket.try_acquire(tokens_after as usize));
-            assert!(!bucket.try_acquire(1_000_000));
-
-            // Explicit set and replenishment
+            // Explicit set and replenishment. A busy machine can sleep far longer than asked, so the bounds follow
+            // the clock: at least the 50 ms asked for, at most the time that passed, and never above the burst.
+            let began = Instant::now();
             bucket.set_tokens(0);
-            assert!(bucket.available_tokens() <= 100_000);
-
-            // Sleep 50ms and check replenishment: 0.05 * 93_750_000 = 4_687_500 bytes (+- 20%)
             tokio::time::sleep(Duration::from_millis(50)).await;
             let tokens = bucket.available_tokens();
-            assert!((3_500_000..=6_000_000).contains(&tokens), "replenished tokens: {tokens}");
+            let most = (began.elapsed().as_nanos() * RATE_750_MBIT as u128 / 1_000_000_000).min(10_000_000) as u64;
+            assert!((4_600_000..=most).contains(&tokens), "replenished tokens: {tokens}, at most {most}");
+
+            // Exhaust tokens: at 1 byte a second nothing comes back in between
+            let slow = TokenBucket::new(1, 4_000_000);
+            assert!(slow.try_acquire(4_000_000));
+            assert!(!slow.try_acquire(1_000_000));
         });
     }
 

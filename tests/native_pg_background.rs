@@ -462,7 +462,12 @@ fn configuration(url: &str, schema: &str, port: u16) -> serde_json::Value {
 fn assert_no_sqlite(home: &std::path::Path) {
     for path in walk_files(home) {
         let mut magic = Vec::with_capacity(16);
-        File::open(path).unwrap().take(16).read_to_end(&mut magic).unwrap();
+        // the indexer may still be running, and removes files of its own
+        let file = match File::open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            file => file.unwrap(),
+        };
+        file.take(16).read_to_end(&mut magic).unwrap();
         assert_ne!(magic.as_slice(), b"SQLite format 3\0", "native background opened a SQLite store");
     }
 }
