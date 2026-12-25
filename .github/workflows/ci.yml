@@ -7,11 +7,17 @@ on:
 
 jobs:
   test:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == 'xbmc4lyfe' &&
+       github.actor == 'xbmc4lyfe' &&
+       github.triggering_actor == 'xbmc4lyfe')
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
     env:
       # .cargo/config.toml builds for the Mac it runs on; test the build for every Apple chip, as releases use
       RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-cpu=apple-m1' || '' }}
@@ -50,6 +56,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # Each test migrates a schema of its own, and together they hold more locks than the default allows.
+          docker rm -f postgres 2>/dev/null || true
           docker run -d --name postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_USER=atlas -e POSTGRES_PASSWORD=atlas -e POSTGRES_DB=atlas_test \
             postgres:18 -c max_locks_per_transaction=1024 -c max_connections=300
@@ -68,3 +75,6 @@ jobs:
         working-directory: nntp-xover-engine
       - run: cargo test --locked
         working-directory: nntp-xover-engine
+      - name: Stop Postgres
+        if: always() && runner.os == 'Linux'
+        run: docker rm -f postgres 2>/dev/null || true
