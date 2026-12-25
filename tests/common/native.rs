@@ -367,7 +367,8 @@ impl Harness {
 
     /// The real BlockingPool runtime drains before sealing NXV or closing the
     /// original owner. Reopen and verify the actual committed NXV blocks.
-    pub fn finish(&mut self, indexer: Indexer, minimum_rows: u64) {
+    /// `expected_rows` counts only rows the store keeps, so a fixture of ordinary posts passes 0.
+    pub fn finish(&mut self, indexer: Indexer, expected_rows: u64) {
         if let Some(words) = self.words.take() {
             words.finish().expect("drain original native word keeper");
         }
@@ -403,7 +404,7 @@ impl Harness {
                 rows += u64::from(view.header.row_count);
             }
         }
-        assert!(rows >= minimum_rows, "committed cursor requires durable NXV input");
+        assert_eq!(rows, expected_rows, "the header store keeps exactly the rows the linkers read");
         store.close().expect("close verified NXV observer");
         assert_no_sqlite(&self.home);
     }

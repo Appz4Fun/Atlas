@@ -750,9 +750,9 @@ impl OverviewArchiveConfig {
     }
 }
 
-/// The `header_store` object of config.toml (`crate::nxv_store`): the day-segment header store every fetched overview
-/// line is kept in for a while, and the linker that ties uploads obfuscated per article back together across groups
-/// reads. Off unless enabled. (A `linker` key from when the old SQLite linker was the other choice is ignored.)
+/// The `header_store` object of config.toml (`crate::nxv_store`): the day-segment header store that keeps the
+/// overview lines obfuscated per article for a while, and the linker that reads them to tie their uploads back
+/// together across groups. Off unless enabled. (A `linker` key from when the old SQLite linker was the other choice is ignored.)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeaderStoreConfig {
     pub enabled: bool,

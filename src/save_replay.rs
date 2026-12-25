@@ -6,6 +6,9 @@
 //! With `--pg-header-source ID`, the replay also archives the complete sealed NXV blocks that supply its rows.
 //! Release and header batches commit separately. A failed run may leave partial results in its staging schema.
 //!
+//! The store keeps only rows obfuscated per article since it stopped keeping whole listings, and those aren't saved
+//! here, so use a store with day files from before that: newer ones give almost no releases.
+//!
 //! Lines come group by group, round robin, in slices of `--slice` rows (the indexer's slices), parsed on `--parsers`
 //! threads the way `indexer::parse_and_save` does (articles obfuscated per article go to the header store, which the
 //! store's linker reads, soo they aren't saved here), and saved through the indexer's own writer (`shared_db`) by

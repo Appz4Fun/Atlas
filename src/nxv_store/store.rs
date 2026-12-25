@@ -178,8 +178,7 @@ pub struct Ticket {
     group: Arc<Group>,
     epoch: u64,
     shared: Arc<Shared>,
-    /// the slice's rows by posting day, kept or not (empty for a `sync_point`): what tells a backfill day is still
-    /// being read (`live::record`)
+    /// the slice's stored rows by posting day, kept or not (empty for a `sync_point`)
     pub days: Vec<(i64, usize)>,
 }
 
@@ -454,6 +453,14 @@ fn row_charge(line: &[u8]) -> usize {
 fn listing_charge(lines: &[Vec<u8>]) -> usize {
     lines.iter().fold(0, |sum, line| sum.saturating_add(row_charge(line)))
 }
+
+/// The posting time of an overview row in unix seconds, when its date reads (`live::Fetch::record`).
+pub(super) fn row_date(line: &[u8]) -> Option<i64> {
+    parse_row(line)?.1
+}
+
+/// The (from, to) a listing's rows are clamped into, and whether any of its rows had a date.
+pub(super) type ListingBounds = ((i64, i64), bool);
 
 fn parse_row(line: &[u8]) -> Option<(u64, Option<i64>)> {
     if line.len() > slab::MAX_LINE || line.contains(&b'\n') || line.contains(&b'\r') {
@@ -1005,27 +1012,31 @@ impl Store {
         clamp: Clamp,
         fetch: Option<Arc<OwnedSemaphorePermit>>,
     ) -> Result<(Vec<Vec<u8>>, Ticket)> {
-        self.record_live_request(server, group, lines, clamp, fetch, None).await
+        self.record_live_request(server, group, lines, clamp, None, fetch, None).await
     }
 
+    /// `lines` may be part of the listing fetched; `bounds` are the whole listing's.
     pub(super) async fn record_live_for_fetch(
         self: &Arc<Self>,
         server: &str,
         group: &str,
         lines: Vec<Vec<u8>>,
         clamp: Clamp,
+        bounds: ListingBounds,
         request: Arc<FetchRequest>,
     ) -> Result<(Vec<Vec<u8>>, Ticket)> {
         request.group(group)?;
-        self.record_live_request(server, group, lines, clamp, None, Some(request)).await
+        self.record_live_request(server, group, lines, clamp, Some(bounds), None, Some(request)).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn record_live_request(
         self: &Arc<Self>,
         server: &str,
         group: &str,
         lines: Vec<Vec<u8>>,
         clamp: Clamp,
+        bounds: Option<ListingBounds>,
         fetch: Option<Arc<OwnedSemaphorePermit>>,
         request: Option<Arc<FetchRequest>>,
     ) -> Result<(Vec<Vec<u8>>, Ticket)> {
@@ -1036,7 +1047,7 @@ impl Store {
             let (store, server, group) = (Arc::clone(self), server.to_owned(), group.to_owned());
             return tokio::task::spawn_blocking(move || {
                 let _fetch = fetch;
-                let ticket = store.record_for_request(&server, &group, &lines, clamp, None, permit, request)?;
+                let ticket = store.record_for_request(&server, &group, &lines, clamp, bounds, permit, request)?;
                 Ok((lines, ticket))
             })
             .await?;
@@ -1056,9 +1067,10 @@ impl Store {
             bytes += charge;
         }
         batches.push((start..lines.len(), bytes));
-        let dates: Vec<_> = lines.iter().filter_map(|line| parse_row(line)?.1).collect();
-        let bounds = Some((clamp.bounds(&dates), !dates.is_empty()));
-        drop(dates);
+        let bounds = Some(bounds.unwrap_or_else(|| {
+            let dates: Vec<_> = lines.iter().filter_map(|line| row_date(line)).collect();
+            (clamp.bounds(&dates), !dates.is_empty())
+        }));
 
         let lines = Arc::new(lines);
         let mut days = BTreeMap::new();

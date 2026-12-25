@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{GROUP, Server, post, spawn_server};
+use common::{GROUP, Server, post, spawn_server, token_post};
 
 struct Runner(Child);
 
@@ -189,6 +189,8 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
                 vec![],
             )
         })
+        // Obfuscated per article: the only rows that go to the header store.
+        .chain((51..=70).map(token_post))
         .collect();
     let server = Server::new(posts);
     let port = spawn_server(Arc::clone(&server));
@@ -324,7 +326,7 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
             rows += u64::from(view.header.row_count);
         }
     }
-    assert!(rows >= 50, "native background lost durable NXV input");
+    assert!(rows >= 20, "native background lost durable NXV input");
     assert_no_sqlite(home.path());
 }
 
