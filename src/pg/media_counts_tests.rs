@@ -193,7 +193,7 @@ fn native_media_count_stop_between_pages_never_publishes_partial_or_success_zero
     let mut service = Service::new(&runtime.owner, runtime.db.clone(), &headers).unwrap();
     assert!(matches!(service.tick().unwrap(), Tick::Progress));
     runtime.owner.stop.store(true, Ordering::Release);
-    let error = service.tick().err().expect("stop cannot complete a count");
+    let error = service.tick().expect_err("stop cannot complete a count");
     assert!(pg::outage::is_attempt_ended(&error));
     assert_eq!(runtime.owner.failure(), None);
     assert_eq!(observed(&mut *observer), vec![("prior".into(), 42)]);
@@ -218,7 +218,7 @@ fn native_media_count_commit_failure_rolls_back_clear_and_preserves_driver_cause
         .unwrap();
     let mut observer = schema.pool.get().unwrap();
     let mut service = Service::new(&runtime.owner, runtime.db.clone(), &headers).unwrap();
-    let error = service.tick().err().expect("failed replacement is not an empty completed count");
+    let error = service.tick().expect_err("failed replacement is not an empty completed count");
     assert!(error.chain().any(|cause| cause.downcast_ref::<postgres::Error>().is_some()));
     assert_eq!(runtime.owner.failure(), Some(pg::outage::Failure::Fatal));
     assert_eq!(observed(&mut *observer), vec![("prior".into(), 42)]);
@@ -283,7 +283,7 @@ fn native_media_count_owner_loss_during_final_replace_rolls_back_and_stays_unava
     }
     assert!(held.query_one("select pg_terminate_backend($1)", &[&pid]).unwrap().get::<_, bool>(0));
     held.rollback().unwrap();
-    let error = worker.join().unwrap().err().expect("lost original backend cannot report successful completion");
+    let error = worker.join().unwrap().expect_err("lost original backend cannot report successful completion");
     assert!(error.chain().any(|cause| cause.downcast_ref::<postgres::Error>().is_some()));
     assert_eq!(pg::outage::classify(&error), pg::outage::Failure::Unavailable);
     assert_eq!(runtime.owner.failure(), Some(pg::outage::Failure::Unavailable));

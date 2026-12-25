@@ -425,7 +425,7 @@ fn walk(conn: &Service, p: &mut Poller<'_>, row: &Row, cfg: &PredbConfig) -> Res
             conn.execute("update ext_predb_feeds set history_read=$1 where source=$2", &[&read, &source])?;
             break;
         }
-        let counts = conn.import(source, &entries, now, None)?;
+        let _counts = conn.import(source, &entries, now, None)?;
         page += 1;
         read += 1;
         conn.execute(

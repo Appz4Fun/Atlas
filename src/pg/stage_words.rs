@@ -4,9 +4,7 @@ use super::{
     fresh_reader::{Budget as ReadBudget, ReadView},
     indexer_runtime::Owner,
 };
-use crate::word_index::native::{
-    self, Budget, BuildSource, Changed, Changes, IndexCommitReceipt, Record, SearchSource, Source,
-};
+use crate::word_index::native::{self, Budget, Changed, Changes, IndexCommitReceipt, Record, SearchSource, Source};
 use anyhow::{Context, Result, ensure};
 use std::{
     sync::Arc,

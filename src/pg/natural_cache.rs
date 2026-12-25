@@ -351,10 +351,10 @@ fn inventory(facts: Facts) -> Result<Option<crate::par2::Inventory>> {
         if bound && row.try_get::<_, i64>("sealed")? != 0 {
             inventory.sealed.push((set_id, file_id));
         }
-        if let Some(creator) = row.try_get::<_, Option<String>>("creator")? {
-            if creators.insert(set_id) {
-                inventory.creators.push((set_id, creator));
-            }
+        if let Some(creator) = row.try_get::<_, Option<String>>("creator")?
+            && creators.insert(set_id)
+        {
+            inventory.creators.push((set_id, creator));
         }
         inventory.files.push(crate::par2::Par2File {
             file_id,
@@ -504,10 +504,11 @@ pub(crate) fn archive(
     let inconclusive = !listing_complete
         || listing_damaged
         || (files.is_empty() && password == crate::archive::Password::Maybe.code());
-    if inconclusive && let Some(saved_parts) = row.try_get::<_, Option<i64>>("parts")? {
-        if parts > saved_parts || (complete && row.try_get::<_, Option<i64>>("complete")?.unwrap_or(0) == 0) {
-            return Ok(None);
-        }
+    if inconclusive
+        && let Some(saved_parts) = row.try_get::<_, Option<i64>>("parts")?
+        && (parts > saved_parts || (complete && row.try_get::<_, Option<i64>>("complete")?.unwrap_or(0) == 0))
+    {
+        return Ok(None);
     }
     Ok(Some(crate::raw_store::SavedArchive {
         password: Some(password),
@@ -1150,7 +1151,7 @@ mod tests {
             phash: None,
         };
         let mut tx = client.transaction().unwrap();
-        put_stills(&mut tx, key, &[still.clone()], BUDGET).unwrap();
+        put_stills(&mut tx, key, std::slice::from_ref(&still), BUDGET).unwrap();
         put_stills(&mut tx, Key { name: "Other", ..key }, &[still], BUDGET).unwrap();
         tx.commit().unwrap();
         assert_eq!(stills(&mut *client, key, BUDGET).unwrap().len(), 1);

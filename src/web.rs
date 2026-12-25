@@ -458,8 +458,6 @@ fn row_order(
     }
 }
 
-/// How far back "Hide copies" looks for what a page's copies are copies of.
-
 /// The quick filters over results. Each but the last two keeps the results whose name's tags say so, among the first
 /// `SORT_WINDOW`: searching the index for each way a tag is written was three or four full searches a click.
 const FILTERS: &[&str] = &["2160p", "1080p", "DV", "HDR", "Remux", "WEB-DL", "BluRay", HIDE_SPOTS, HIDE_COPIES];
@@ -471,8 +469,6 @@ const HIDE_SPOTS: &str = "Hide spots";
 fn is_tag_filter(filter: &str) -> bool {
     filter != HIDE_COPIES && filter != HIDE_SPOTS
 }
-
-/// How many names have their tags read at once, before checking whether the page is full.
 
 /// Whether a name's tags say what a filter asks. Tags, not words, soo "DV" leaves DVDRip out.
 pub(crate) fn filter_matches(filter: &str, tags: &release_tags::Tags) -> bool {
@@ -1201,7 +1197,7 @@ pub(crate) fn row_from_facts(r: &ReleaseRow, facts: ResultFacts<'_>) -> String {
         }
     }
     if let Some(spot) = facts.spot {
-        tags.push_str(&spot_tag(&spot.poster, &spot.title));
+        tags.push_str(&spot_tag(spot.poster, spot.title));
     }
     if let Some(post) = facts.whole {
         if post.groups > 1 {
@@ -1271,8 +1267,6 @@ pub(crate) fn diag(level: &str, title: &str, body: &str) -> String {
         escape(body),
     )
 }
-
-/// How many frozen releases a deep search lists, after the live ones.
 
 /// A count from the rows themselves.
 fn exact_html(n: usize) -> String {
@@ -1436,7 +1430,7 @@ fn search_page_from_results(search: &Search, base: &str, results: &str, native: 
 <div class="footer">Newznab API: <code>{base}/api</code></div>
 </main></div>"##,
             masthead = masthead(true),
-            nav = category_nav(&search, ""),
+            nav = category_nav(search, ""),
             q = q_input(&search.q),
             ask = ask_box(&gemini::load()),
             cat = category_input(&search.cat, ""),
@@ -1651,7 +1645,7 @@ fn release_page_from_facts(
 </main></div>"#,
             masthead = masthead(true),
             id = r.id,
-            name = escape(&shown),
+            name = escape(shown),
             raw = raw_name_html(raw),
         ),
     )
@@ -2150,9 +2144,6 @@ fn tag_value(name: &str, value: &str) -> String {
     }
 }
 
-/// Copies read in full on one page: each reads its articles.
-/// Of one cluster, the most read in full. The rest are links.
-
 /// A copy past the first few: its name, badge and size, with the `+` that opens its drawer in place.
 fn copy_link(badge: &str, r: &ReleaseRow) -> String {
     format!(
@@ -2163,8 +2154,6 @@ fn copy_link(badge: &str, r: &ReleaseRow) -> String {
         crate::web_meta::card_trigger(r.id, "closest li")
     )
 }
-
-/// What the kinds of copy on a release's page are.
 
 /// How this file's length compares with the title's, when they differ by more than credits and logos do.
 fn runtime_note(minutes: i64, file_secs: Option<f64>) -> String {
@@ -2314,9 +2303,6 @@ pub(crate) enum PictureState {
     /// not read: a Fetch button
     Offer,
 }
-
-/// Rows of a post looked through for its pictures: the one holding a picture asked for, the pictures shown, and
-/// the requests their cells show. One limit for all three, soo a picture that can be asked for shows how it went.
 
 /// One picture's cell in the files list: shown, queued with when it's read, failed, or a Fetch button. A queued one
 /// asks again every 30 seconds.

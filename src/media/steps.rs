@@ -250,10 +250,10 @@ impl Step for MediaNfo {
     }
     fn run(&self, ctx: &mut StepCtx<'_>) -> Result<Outcome, StepError> {
         let id = ctx.release().id;
-        if let Some((kind, parsed)) = target_of(&self.0, ctx.release()) {
-            if self.0.imdb_known_checked(key_of(kind, &parsed)).map_err(StepError::from_cache)? {
-                return Ok(Outcome::default());
-            }
+        if let Some((kind, parsed)) = target_of(&self.0, ctx.release())
+            && self.0.imdb_known_checked(key_of(kind, &parsed)).map_err(StepError::from_cache)?
+        {
+            return Ok(Outcome::default());
         }
         let current = ctx.data().media_imdb_marker(id)?;
         if !matches!(current, Some(None)) {

@@ -210,7 +210,9 @@ fn native_inferred_real_head_is_durable_before_atomic_missing_part_acceptance() 
     seed(&runtime, now, &[1, 2, 4]);
     let server = peer(now, false, None);
     let net = net();
-    let pool = Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0));
+    let pool = Arc::new(
+        crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+    );
     let mut service = Service::new(&runtime.owner, &runtime.db, pool, store.clone(), &headers).unwrap();
     service.next = Instant::now();
     let progress = service.tick(net.handle(), now).unwrap();
@@ -248,7 +250,9 @@ fn native_inferred_wrong_actual_mid_cannot_fill_the_expected_part() {
     let mut service = Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0)),
+        Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+        ),
         store.clone(),
         &headers,
     )
@@ -290,7 +294,9 @@ fn native_inferred_actual_writer_growth_during_head_supersedes_without_a_late_re
     let mut service = Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(5), 0)),
+        Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(5), 0),
+        ),
         store.clone(),
         &headers,
     )
@@ -328,7 +334,9 @@ fn native_inferred_pending_raw_head_replays_after_owner_replacement_without_refe
     seed(&runtime, now, &[1, 2, 4]);
     let server = peer(now, false, None);
     let net = net();
-    let pool = Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0));
+    let pool = Arc::new(
+        crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+    );
     let mut service = Service::new(&runtime.owner, &runtime.db, pool.clone(), store.clone(), &headers).unwrap();
     let request = service.plan(now).unwrap().requests.pop().unwrap();
     let crate::nntp::HeadAnswer::Found(reply) =
@@ -399,7 +407,9 @@ fn native_inferred_stop_drains_the_actual_head_read_before_any_part_or_result() 
     let mut service = Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(5), 0)),
+        Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(5), 0),
+        ),
         store.clone(),
         &headers,
     )
@@ -435,7 +445,7 @@ fn native_inferred_factory_rejects_cross_owner_writer_before_journal_or_head_wor
     let (_a_schema, a, _a_root, a_store, a_headers) = fixture();
     let (_b_schema, b, _b_root, b_store, _b_headers) = fixture();
     let server = peer(1800000000, false, None);
-    let pool = Arc::new(crate::nntp::Pool::new(&[server.config.clone()]));
+    let pool = Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&server.config)));
     assert!(!a_store.root().join("_state/inferred-heads").exists());
     assert!(
         Service::new(&a.owner, &b.db, pool.clone(), a_store.clone(), &a_headers).is_err(),
@@ -522,7 +532,9 @@ fn native_inferred_bracketed_catalog_and_bare_retry_key_reconcile_one_real_commi
     seed(&runtime, now, &[1, 2, 4]);
     let server = peer(now, false, None);
     let net = net();
-    let pool = Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0));
+    let pool = Arc::new(
+        crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+    );
     let mut service = Service::new(&runtime.owner, &runtime.db, pool.clone(), store.clone(), &headers).unwrap();
     let request = service.plan(now).unwrap().requests.pop().unwrap();
     let crate::nntp::HeadAnswer::Found(reply) =
@@ -640,7 +652,9 @@ fn native_inferred_same_bracketed_mid_owned_by_another_file_is_not_carried_into_
     let mut service = Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0)),
+        Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+        ),
         store.clone(),
         &headers,
     )
@@ -679,7 +693,9 @@ fn native_inferred_same_bracketed_mid_with_the_wrong_stored_part_cannot_authoriz
     let mut service = Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[server.config.clone()]).with_body_tries(Duration::from_secs(1), 0)),
+        Arc::new(
+            crate::nntp::Pool::new(std::slice::from_ref(&server.config)).with_body_tries(Duration::from_secs(1), 0),
+        ),
         store.clone(),
         &headers,
     )

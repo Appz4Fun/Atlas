@@ -481,11 +481,7 @@ impl Deobfuscator {
 
         let has_vowels = stem.chars().any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U'));
         let has_separators = stem.chars().any(|c| matches!(c, '.' | '-' | '_' | ' '));
-        if stem.len() >= 20 && !has_separators && !has_vowels {
-            return true;
-        }
-
-        false
+        stem.len() >= 20 && !has_separators && !has_vowels
     }
 }
 

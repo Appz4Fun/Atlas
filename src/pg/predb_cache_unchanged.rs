@@ -23,7 +23,7 @@ const NORMALIZATION_BYTES: usize = 256 * 1024;
 // before allocating them. Driver SQL/parameter/result byte buffers are separate
 // from the admitted candidate payload, as in the existing importer.
 const FIXED_BYTES: usize =
-    NORMALIZATION_BYTES + PAGE as usize * (size_of::<i64>() + 8 * size_of::<i64>() + 4 * size_of::<postgres::Row>());
+    NORMALIZATION_BYTES + PAGE as usize * (size_of::<i64>() + i64::BITS as usize + 4 * size_of::<postgres::Row>());
 
 struct Candidate {
     key: i64,

@@ -3349,16 +3349,16 @@ mod tests {
     async fn each_speculative_window(db: &Db) {
         let (r, g) = (20_000, "g");
         let start = crate::chunks::Speculative { runner_up_day: r, reach: SPECULATIVE_WINDOW, days: 0, articles: 0 };
-        on_db(&db, move |c| Ok(crate::chunks::set_speculative(c, g, &start)?)).await.unwrap();
+        on_db(db, move |c| Ok(crate::chunks::set_speculative(c, g, &start)?)).await.unwrap();
         let floor = r - SPECULATIVE_WINDOW;
         // a dense window: its oldest day is done with plenty of articles
-        reach_further(&db, g, (floor, floor, Some(0)), 100_000).await;
-        let s = on_db(&db, move |c| Ok(crate::chunks::speculative(c, g)?)).await.unwrap().unwrap();
+        reach_further(db, g, (floor, floor, Some(0)), 100_000).await;
+        let s = on_db(db, move |c| Ok(crate::chunks::speculative(c, g)?)).await.unwrap().unwrap();
         assert_eq!((s.reach, s.days, s.articles), (2 * SPECULATIVE_WINDOW, 0, 0));
         // the next, sparse one doesnt ride on that: no further chunks
         let floor = r - s.reach;
-        reach_further(&db, g, (floor, floor, Some(0)), 1).await;
-        let s = on_db(&db, move |c| Ok(crate::chunks::speculative(c, g)?)).await.unwrap().unwrap();
+        reach_further(db, g, (floor, floor, Some(0)), 1).await;
+        let s = on_db(db, move |c| Ok(crate::chunks::speculative(c, g)?)).await.unwrap().unwrap();
         assert_eq!(s.reach, 2 * SPECULATIVE_WINDOW);
     }
 
@@ -3376,34 +3376,34 @@ mod tests {
         let (r, g) = (20_000, "g");
         let floor = r - SPECULATIVE_WINDOW;
         let start = crate::chunks::Speculative { runner_up_day: r, reach: SPECULATIVE_WINDOW, days: 0, articles: 0 };
-        on_db(&db, move |c| {
+        on_db(db, move |c| {
             // three days of the window, one older
             crate::chunks::add(c, g, floor + 2, floor)?;
             Ok(crate::chunks::set_speculative(c, g, &start)?)
         })
         .await
         .unwrap();
-        let window = || on_db(&db, move |c| Ok(crate::chunks::speculative(c, g)?.unwrap()));
+        let window = || on_db(db, move |c| Ok(crate::chunks::speculative(c, g)?.unwrap()));
         let done = |day: i64| {
-            on_db(&db, move |c| Ok(c.execute("update backfill_chunks set state = 2 where day = $1", vals![day])?))
+            on_db(db, move |c| Ok(c.execute("update backfill_chunks set state = 2 where day = $1", vals![day])?))
         };
 
         // the floor day is done and dense, the rest of the window is still running
         done(floor).await.unwrap();
-        reach_further(&db, g, (floor, floor, Some(0)), 100_000).await;
+        reach_further(db, g, (floor, floor, Some(0)), 100_000).await;
         let s = window().await.unwrap();
         assert_eq!((s.reach, s.days, s.articles), (SPECULATIVE_WINDOW, 1, 100_000), "counted, not judged yet");
 
         // the last one in judges the window on all of them
         done(floor + 1).await.unwrap();
-        reach_further(&db, g, (floor + 1, floor, Some(0)), 1).await;
+        reach_further(db, g, (floor + 1, floor, Some(0)), 1).await;
         done(floor + 2).await.unwrap();
-        reach_further(&db, g, (floor + 2, floor, Some(0)), 1).await;
+        reach_further(db, g, (floor + 2, floor, Some(0)), 1).await;
         let s = window().await.unwrap();
         assert_eq!((s.reach, s.days, s.articles), (2 * SPECULATIVE_WINDOW, 0, 0));
 
         // a day of the window before it, finishing late, is not the new window's
-        reach_further(&db, g, (floor + 2, floor, Some(0)), 100_000).await;
+        reach_further(db, g, (floor + 2, floor, Some(0)), 100_000).await;
         let s = window().await.unwrap();
         assert_eq!((s.reach, s.days, s.articles), (2 * SPECULATIVE_WINDOW, 0, 0), "ignored");
     }
@@ -3422,7 +3422,7 @@ mod tests {
         let (r, g) = (20_000, "g");
         let floor = r - SPECULATIVE_WINDOW;
         let start = crate::chunks::Speculative { runner_up_day: r, reach: SPECULATIVE_WINDOW, days: 0, articles: 0 };
-        let claim = on_db(&db, move |c| {
+        let claim = on_db(db, move |c| {
             crate::chunks::add(c, g, floor, floor - 5)?;
             crate::chunks::set_speculative(c, g, &start)?;
             Ok(crate::chunks::claim(c, &[(g.to_string(), i64::MIN)], "a", 0)?.unwrap())
@@ -3430,18 +3430,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(claim.day, floor);
-        let days = || on_db(&db, move |c| Ok(c.one::<i64>("select count(*) from backfill_chunks", &[])?));
-        let window = || on_db(&db, move |c| Ok(crate::chunks::speculative(c, g)?.unwrap()));
+        let days = || on_db(db, move |c| Ok(c.one::<i64>("select count(*) from backfill_chunks", &[])?));
+        let window = || on_db(db, move |c| Ok(crate::chunks::speculative(c, g)?.unwrap()));
 
         // its claim went stale and another worker has it now
-        on_db(&db, move |c| Ok(c.execute("update backfill_chunks set claimed_at = 99 where day = $1", vals![floor])?))
+        on_db(db, move |c| Ok(c.execute("update backfill_chunks set claimed_at = 99 where day = $1", vals![floor])?))
             .await
             .unwrap();
         // no dated article in the day: the older days stay
-        finish_chunk(&db, &claim, (true, None, Some(0)), 0).await.unwrap();
+        finish_chunk(db, &claim, (true, None, Some(0)), 0).await.unwrap();
         assert_eq!(days().await.unwrap(), 6);
         // a dense day: the window doesnt count it, nor reach further
-        finish_chunk(&db, &claim, (true, Some(floor), Some(0)), 100_000).await.unwrap();
+        finish_chunk(db, &claim, (true, Some(floor), Some(0)), 100_000).await.unwrap();
         let s = window().await.unwrap();
         assert_eq!((s.reach, s.days, s.articles), (SPECULATIVE_WINDOW, 0, 0));
         assert_eq!(days().await.unwrap(), 6);
@@ -3449,7 +3449,7 @@ mod tests {
         // the claim that has it does both
         let mut now = claim.clone();
         now.claimed_at = 99;
-        finish_chunk(&db, &now, (true, None, Some(0)), 0).await.unwrap();
+        finish_chunk(db, &now, (true, None, Some(0)), 0).await.unwrap();
         assert_eq!(days().await.unwrap(), 1, "the older days went to the sweeps");
     }
 

@@ -10,7 +10,7 @@ mod telemetry;
 #[path = "native_workers.rs"]
 mod workers;
 pub(crate) use telemetry::{Drain, FinalCounters, backlog as backlog_snapshot, snapshot as stats_snapshot, stats_json};
-pub(crate) use workers::{run, run_with_drain};
+pub(crate) use workers::run_with_drain;
 #[path = "native_config.rs"]
 mod settings;
 pub(crate) use settings::ConfigPin;

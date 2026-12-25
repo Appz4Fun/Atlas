@@ -290,7 +290,7 @@ mod unix {
         {
             return Err(Error::Corrupt);
         }
-        Ok(GateIdentity { dev: stat.st_dev as u64, ino: stat.st_ino as u64 })
+        Ok(GateIdentity { dev: stat.st_dev as u64, ino: stat.st_ino })
     }
     /// Pins the existing lock domain independently of every acquired flock.
     pub(crate) struct GateAnchor {

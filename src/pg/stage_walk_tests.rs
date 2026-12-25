@@ -40,11 +40,10 @@ fn native_walk_seed_is_idempotent_and_config_changes_create_bounded_walks() {
         .owner
         .with(|client| {
             assert_eq!(client.query_one("select count(*) from pp_walks", &[])?.get::<_, i64>(0), 1);
-            assert_eq!(
+            assert!(
                 client
                     .query_one("select top_id=(select max(id)+1 from releases) from pp_walks", &[])?
-                    .get::<_, bool>(0),
-                true
+                    .get::<_, bool>(0)
             );
             Ok(())
         })

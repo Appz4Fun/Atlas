@@ -167,7 +167,7 @@ fn big_jobs_of_one_group_save_by_shard_side_by_side_without_lock_timeouts() {
                 )?;
                 (row.get(0), row.get(1))
             };
-            assert!(top >= 16 && top < 64, "shards past the old 16 are kept, none past 64: {top}");
+            assert!((16..64).contains(&top), "shards past the old 16 are kept, none past 64: {top}");
             assert_eq!(off, 0, "every shard row counts its shard's releases");
             Ok(())
         })

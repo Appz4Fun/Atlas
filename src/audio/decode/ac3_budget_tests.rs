@@ -51,7 +51,7 @@ fn a_later_block_uses_only_the_budget_left_by_the_first_block() {
     for (name, data) in FIXTURES {
         let (track, syncframe, samples, rate) = fixture(data);
         let wanted = rate as usize * 75 / 1000;
-        assert!(wanted > samples && wanted % samples != 0, "fixture crosses a partial syncframe: {name}");
+        assert!(wanted > samples && !wanted.is_multiple_of(samples), "fixture crosses a partial syncframe: {name}");
         let crowded = block(&track, &syncframe, wanted.div_ceil(samples) + 2);
         let (_, decoded) = decode(&track, &[&syncframe, &crowded], 75).expect(name);
         assert_eq!(decoded.iter().map(Vec::len).collect::<Vec<_>>(), [samples, wanted - samples], "{name}");

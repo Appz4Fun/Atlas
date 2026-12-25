@@ -255,7 +255,7 @@ fn drain(
     let on = handle.clone();
     handle.spawn(async move {
         let Ok(slot) = slots.clone().acquire_owned().await else { return };
-        let _ = on.clone().spawn_blocking(move || drain(on, slots, helpers, next, slot));
+        drop(on.clone().spawn_blocking(move || drain(on, slots, helpers, next, slot)));
     });
 }
 
@@ -908,6 +908,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::async_yields_async)] // the second save is awaited after the transaction lets go
     fn cancelled_callers_do_not_release_inflight_admission() {
         let Some(schema) = crate::pg::testing::Schema::native_writer() else { return };
         let pool = Arc::new(

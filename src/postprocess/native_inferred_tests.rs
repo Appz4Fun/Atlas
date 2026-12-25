@@ -31,7 +31,7 @@ fn joined_inferred_lane_cancels_actual_head_before_owner_and_store_close() {
     let mut service = crate::inferred::native::Service::new(
         &runtime.owner,
         &runtime.db,
-        Arc::new(crate::nntp::Pool::new(&[peer.config.clone()])),
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.config))),
         store.clone(),
         &headers,
     )

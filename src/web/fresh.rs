@@ -1859,7 +1859,6 @@ mod advanced_native_word_tests {
         let (rows, total) = query_using_headers(&view, &Search::from_args(&args), &headers).unwrap();
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [ids[2]]);
         assert_eq!((total.count, total.exact), (1, true));
-        drop(source);
         drop(view);
         args.remove("filters");
         args.insert("rated".into(), "70".into());

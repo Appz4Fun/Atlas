@@ -389,6 +389,15 @@ fn available_bytes(path: &Path) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("cannot determine NZB spool free space"))
 }
 
+/// A pool refuses a directory other users can read, and a plain temporary directory follows the umask.
+#[cfg(test)]
+pub(crate) fn private_tempdir() -> tempfile::TempDir {
+    let mut dir = tempfile::Builder::new();
+    #[cfg(unix)]
+    dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    dir.tempdir().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,7 +430,7 @@ mod tests {
 
     #[test]
     fn configured_spool_limits_have_a_typed_marker_without_reclassifying_io() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let one = pool(root.path(), 1, 4);
         let mut body = one.open().unwrap();
         let busy = one.open().unwrap_err();
@@ -465,7 +474,7 @@ mod tests {
     // Removing the lifetime permit must fail while a completed body is retained.
     #[test]
     fn body_retains_admission_until_cancelled_or_consumed_and_dropped() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path(), 1, 16);
         let mut writer = pool.open().unwrap();
         writer.write_all(b"checked XML").unwrap();
@@ -482,7 +491,7 @@ mod tests {
 
     #[test]
     fn canonical_header_patches_preserve_admission_and_append_position() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path(), 1, 12);
         let mut writer = pool.open().unwrap();
         writer.write_all(b"0000body").unwrap();
@@ -503,7 +512,7 @@ mod tests {
 
     #[test]
     fn partial_writes_cannot_be_published_or_outlive_their_quota() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path(), 2, 5);
         let mut first = pool.open().unwrap();
         let mut second = pool.open().unwrap();
@@ -519,7 +528,7 @@ mod tests {
 
     #[test]
     fn disk_headroom_is_checked_before_an_output_is_created() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = Pool::new(
             root.path().to_owned(),
             Limits { requests: 1, per_request_bytes: 5, total_bytes: 5, free_bytes: u64::MAX },
@@ -531,7 +540,7 @@ mod tests {
 
     #[test]
     fn a_trimmed_view_keeps_full_disk_quota_and_has_an_exact_eof() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path(), 2, 16);
         let mut writer = pool.open().unwrap();
         writer.write_all(b" ..name.. ").unwrap();
@@ -552,7 +561,7 @@ mod tests {
 
     #[test]
     fn disk_reservations_cover_all_writers_and_end_before_body_sending() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = Pool::new(
             root.path().to_owned(),
             Limits { requests: 2, per_request_bytes: 8, total_bytes: 16, free_bytes: 0 },
@@ -582,7 +591,7 @@ mod tests {
 
     #[test]
     fn atomic_destination_is_complete_and_temporary_copy_is_admitted() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = Pool::new(
             root.path().to_owned(),
             Limits { requests: 2, per_request_bytes: 32, total_bytes: 64, free_bytes: 0 },
@@ -614,7 +623,7 @@ mod tests {
 
     #[test]
     fn cancellation_during_atomic_copy_preserves_destination_and_releases_quota() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = Pool::new(
             root.path().to_owned(),
             Limits { requests: 1, per_request_bytes: 128 * 1024, total_bytes: 256 * 1024, free_bytes: 0 },
@@ -648,7 +657,7 @@ mod tests {
     #[test]
     fn shared_or_symlinked_roots_are_refused() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let shared = root.path().join("shared");
         std::fs::create_dir(&shared).unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();

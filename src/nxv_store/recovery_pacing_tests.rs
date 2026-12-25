@@ -74,7 +74,7 @@ impl Drop for Scope {
 pub(in crate::nxv_store) fn observe(kind: ReadKind, bytes: usize) {
     let callback = PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();
-        let Some(probe) = slot.as_mut() else { return None };
+        let probe = slot.as_mut()?;
         if probe.idle_after == Some(probe.trace.events.len()) {
             probe.elapsed += Duration::from_secs(60);
             probe.idle_after = None;
@@ -409,7 +409,7 @@ fn startup_recovery_preserves_crc_rollforward_truncation_and_lock() {
 fn startup_recovery_rejects_forged_large_lengths_without_hashing_claimed_body() {
     let small = block(false, 1);
     let mut all_traces = Vec::new();
-    for (claimed, extent) in [(u32::MAX & !63, u64::from(u32::MAX & !63)), (4096, 512), (321, 512), (64, 512)] {
+    for (claimed, extent) in [(!63u32, u64::from(!63u32)), (4096, 512), (321, 512), (64, 512)] {
         let root = tempfile::tempdir().unwrap();
         let (arena, _) = paths(root.path(), "g", day());
         let mut header = small[..DATA_START].to_vec();

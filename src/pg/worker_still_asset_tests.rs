@@ -13,7 +13,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 fn jpeg(value: u8) -> Vec<u8> {
-    crate::video::jpeg::encode(&vec![value; 16 * 16], &vec![128; 8 * 8], &vec![128; 8 * 8], 16, 16, 85)
+    crate::video::jpeg::encode(&vec![value; 16 * 16], &[128; 8 * 8], &[128; 8 * 8], 16, 16, 85)
 }
 fn setup(
     schema: &pg::testing::Schema,

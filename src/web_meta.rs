@@ -9,13 +9,12 @@
 //! indexed raw. They appear as salted keys only, soo two releases from one account can be lined up without
 //! anyone reading the account.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::sync::LazyLock;
 
 use chrono::Datelike;
 use regex::Regex;
-use sha2::{Digest, Sha256};
 
 use crate::api::escape;
 use crate::archive::store::{InnerFileRow, InnerView, SOURCE_7Z, SOURCE_NZB, SOURCE_PAR2, SOURCE_RAR, SOURCE_ZIP};
@@ -2430,7 +2429,6 @@ pub(crate) fn parts_from_facts(facts: &PartsFacts) -> String {
 /// Native responses escape text in fixed chunks into the admitted body spool;
 /// no escaped copy of a giant subject or ID is retained alongside its input.
 pub(crate) fn write_parts_from_facts(output: &mut impl std::io::Write, facts: &PartsFacts) -> std::io::Result<()> {
-    use std::io::Write;
     let text = |output: &mut dyn std::io::Write, value: &str| {
         crate::nzb_stream::text_chunks(value.as_bytes(), |chunk| output.write_all(escape(chunk).as_bytes()))
     };

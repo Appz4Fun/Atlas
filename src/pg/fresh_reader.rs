@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use postgres::{Client, IsolationLevel, Transaction};
 use std::{
     cell::{Cell, RefCell},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[derive(Clone, Copy)]
@@ -103,9 +103,8 @@ impl<'client> ReadView<'client> {
             4096u64,
             |sum, n| -> Result<u64> {
                 ensure!(n >= 0, "native head extent is negative");
-                Ok(sum
-                    .checked_add((n as u64).checked_mul(3).context("native head overflow")?)
-                    .context("native head overflow")?)
+                sum.checked_add((n as u64).checked_mul(3).context("native head overflow")?)
+                    .context("native head overflow")
             },
         )?;
         self.admit_owned(bytes)?;
@@ -294,6 +293,7 @@ impl<'client> ReadView<'client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     // Real empty SQL results are the baseline. This does not insert a nonce,
     // epoch, historical generation, receipt or hand-written ready flag.
     #[test]
@@ -316,6 +316,7 @@ mod recent_pagination_tests {
         parser::{Article, Release},
         pg,
     };
+    use std::time::Duration;
     #[test]
     #[ignore = "requires explicit isolated PostgreSQL and bounded native reader admission"]
     fn deep_recent_pages_skip_descriptors_without_spending_returned_value_budget() {

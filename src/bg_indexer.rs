@@ -2796,7 +2796,7 @@ mod tests {
             picked.push(group);
         }
         assert_eq!(picked[0], "m0", "a lone worker still gives priority media the first turn");
-        for window in picked.chunks_exact(10) {
+        for window in picked.as_chunks::<10>().0 {
             let ordinary =
                 window.iter().filter(|g| matches!(g.as_str(), "a" | "b" | "c")).map(String::as_str).collect::<Vec<_>>();
             assert_eq!(

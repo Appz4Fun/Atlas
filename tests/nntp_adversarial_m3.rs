@@ -695,6 +695,9 @@ fn make_par2_packet(set_id: [u8; 16], kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
     pkt.extend_from_slice(&set_id);
     pkt.extend_from_slice(kind);
     pkt.extend_from_slice(body);
+    // the inventory skips a packet whose MD5, taken from the set id on, is wrong
+    let md5 = <md5::Md5 as md5::Digest>::digest(&pkt[32..]);
+    pkt[16..32].copy_from_slice(&md5);
     pkt
 }
 

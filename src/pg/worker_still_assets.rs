@@ -59,7 +59,7 @@ impl StillFrame {
             return Err(StillAdmission.into());
         }
         ensure!(
-            body.is_complete() && body.len() > 0 && body.len() <= super::super::fresh_assets::STILL_BYTES,
+            body.is_complete() && !body.is_empty() && body.len() <= super::super::fresh_assets::STILL_BYTES,
             "native still hold exceeds JPEG admission"
         );
         body.rewind()?;

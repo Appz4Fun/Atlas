@@ -509,7 +509,7 @@ fn native_generated_poster_is_available_through_same_pg_bound_manifest_family() 
         )
         .unwrap()
         .unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = crate::nzb_spool::private_tempdir();
     let pool = crate::nzb_spool::Pool::new(
         scratch.path().into(),
         crate::nzb_spool::Limits { requests: 1, per_request_bytes: 8 << 20, total_bytes: 8 << 20, free_bytes: 0 },

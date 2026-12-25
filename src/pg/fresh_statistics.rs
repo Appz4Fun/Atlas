@@ -707,7 +707,6 @@ mod tests {
 
 #[cfg(test)]
 mod pg_observation_tests {
-    use super::*;
     use crate::{
         config::{Config, HeaderStoreConfig},
         pg::{
@@ -862,7 +861,7 @@ mod pg_observation_tests {
             )
             .unwrap();
             let facts = view.live_statistics().unwrap();
-            assert!(facts.window.computed.as_ref().unwrap().rates.series.get("atlas_articles_total").is_none());
+            assert!(!facts.window.computed.as_ref().unwrap().rates.series.contains_key("atlas_articles_total"));
             assert_eq!(facts.catalog.total, 0, "fresh empty catalog is an actual SQL result");
         }
         runtime.owner.with(|owner|{

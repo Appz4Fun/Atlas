@@ -521,7 +521,7 @@ fn native_spotnet_lanes_cancel_actual_body_and_join_before_owner_close() {
             &runtime.owner,
             runtime.db.clone(),
             config,
-            Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])),
+            Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
             handle.handle().clone(),
         )
         .unwrap(),

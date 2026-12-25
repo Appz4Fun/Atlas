@@ -124,10 +124,10 @@ impl Read<'_, '_> {
         let rows=self.query("select id from releases where original_name_key=$1 and original_name=$2 and (not $3::boolean or poster is not distinct from $4::text) order by group_name collate \"C\",id limit 512",&[&&key[..],&name.as_bytes(),&same,&poster])?;
         let mut out = Vec::new();
         for r in rows {
-            if let Some(h) = self.head(r.try_get(0)?)? {
-                if !crate::filters::group_blocked(&h.named.group) {
-                    out.push(h.named);
-                }
+            if let Some(h) = self.head(r.try_get(0)?)?
+                && !crate::filters::group_blocked(&h.named.group)
+            {
+                out.push(h.named);
             }
         }
         Ok(out)

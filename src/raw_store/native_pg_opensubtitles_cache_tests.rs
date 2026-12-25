@@ -531,10 +531,10 @@ fn costly_roundtrip() {
     assert_eq!(saved.cover, Some(("image/jpeg".into(), "digest".into())));
     assert!(get_probe_checked(name, group, &[9], 4, true, 7).unwrap().is_none());
     let still = SavedStill { position: 25, at_ms: None, sha256: "digest".into(), width: 2, height: 3, phash: Some(-7) };
-    put_stills_checked(name, group, content, &[still.clone()]).unwrap();
+    put_stills_checked(name, group, content, std::slice::from_ref(&still)).unwrap();
     assert_eq!(get_stills_checked(name, group, content).unwrap(), vec![still]);
     let print = SavedPrint { position: 50, at_ms: 17, items: vec![0, 255, 0, 1] };
-    put_audio_prints_checked(name, group, content, &[print.clone()]).unwrap();
+    put_audio_prints_checked(name, group, content, std::slice::from_ref(&print)).unwrap();
     assert_eq!(get_audio_prints_checked(name, group, content).unwrap(), vec![print]);
     let files = [atlas::archive::InnerFile::new("inner".into(), Some(31))];
     let archive = ArchiveRecord {

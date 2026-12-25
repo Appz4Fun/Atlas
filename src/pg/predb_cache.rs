@@ -201,16 +201,16 @@ pub(crate) fn import_in(
         "insert into ext_predb_meta(key,value) values('titles',$1) on conflict(key) do update set value=excluded.value",
         &[&titles],
     )?;
-    if counts.inserted > 0 {
-        if let Some((page, floor)) = cursor {
-            ensure!(
-                tx.execute(
-                    "update ext_predb_feeds set resume_page=$1,gap_floor=$2 where source=$3",
-                    &[&page, &floor, &source]
-                )? == 1,
-                "PreDB feed cursor row unavailable"
-            );
-        }
+    if counts.inserted > 0
+        && let Some((page, floor)) = cursor
+    {
+        ensure!(
+            tx.execute(
+                "update ext_predb_feeds set resume_page=$1,gap_floor=$2 where source=$3",
+                &[&page, &floor, &source]
+            )? == 1,
+            "PreDB feed cursor row unavailable"
+        );
     }
     // Even a zero-row UPDATE fires the statement trigger that removes key
     // certification. Restore the locked completed revision for unchanged data.
@@ -291,16 +291,16 @@ pub(crate) fn import_page_in(
             total.min_known_id = Some(total.min_known_id.map_or(id, |old| old.min(id)));
         }
     }
-    if total.inserted > 0 {
-        if let Some((page, floor)) = cursor {
-            ensure!(
-                tx.execute(
-                    "update ext_predb_feeds set resume_page=$1,gap_floor=$2 where source=$3",
-                    &[&page, &floor, &source]
-                )? == 1,
-                "PreDB feed cursor row unavailable"
-            );
-        }
+    if total.inserted > 0
+        && let Some((page, floor)) = cursor
+    {
+        ensure!(
+            tx.execute(
+                "update ext_predb_feeds set resume_page=$1,gap_floor=$2 where source=$3",
+                &[&page, &floor, &source]
+            )? == 1,
+            "PreDB feed cursor row unavailable"
+        );
     }
     ensure!(
         tx.execute(

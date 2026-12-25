@@ -263,7 +263,7 @@ impl FetchRequest {
         let mut hold =
             CaptureHold { request: None, permit: Some(permit), shared: store.shared.clone(), finished: false };
         if let Some(error) = store.failure() {
-            hold.finished = true;
+            hold.finish();
             return Err(anyhow!("the header store stopped: {error}"));
         }
         let ticket = state.into_inner().map_err(|_| anyhow!("header request state is poisoned"))?.ticket;
@@ -276,12 +276,12 @@ impl FetchRequest {
                 if let Err(error) = &result {
                     hold.shared.fail(anyhow!("{error:#}"));
                 }
-                hold.finished = true;
+                hold.finish();
                 result
             })
             .await?
         } else {
-            hold.finished = true;
+            hold.finish();
             Ok(())
         }
     }
@@ -291,6 +291,12 @@ struct CaptureHold {
     permit: Option<OwnedSemaphorePermit>,
     shared: Arc<Shared>,
     finished: bool,
+}
+impl CaptureHold {
+    /// The task ended with a result, so dropping this isn't a failure.
+    fn finish(&mut self) {
+        self.finished = true;
+    }
 }
 impl Drop for CaptureHold {
     fn drop(&mut self) {
@@ -614,7 +620,6 @@ impl Store {
             )?;
             groups.insert(name, group);
         }
-        drop(read_pacer);
         let mut pending_slabs = PendingSlabs::default();
         // Recovery bounds the remaining open logs; sealed recovery has already
         // committed and needs no barrier entry.
@@ -1097,10 +1102,10 @@ impl Store {
             }
             Ok(ticket)
         });
-        if let Err(error) = &result {
-            if hold.request.is_some() {
-                self.shared.fail(anyhow!("{error:#}"));
-            }
+        if let Err(error) = &result
+            && hold.request.is_some()
+        {
+            self.shared.fail(anyhow!("{error:#}"));
         }
         hold.finished = true;
         result

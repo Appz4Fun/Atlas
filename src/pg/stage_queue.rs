@@ -354,20 +354,18 @@ impl Queue {
             // newer real PreDB index is expected input change, never a storage
             // failure and never permission to ACK the old no-match result.
             for (_,write) in &applied.writes {
-                if let crate::postprocess::step::StepMutation::XrefRead {generation}|crate::postprocess::step::StepMutation::XrefTried {generation,..}=mutation(write,claim.id,targets)? {
-                    if let Err(error)=super::stage_reads::xref::verify_read_in(&mut tx,claim.id,*generation) {
+                if let crate::postprocess::step::StepMutation::XrefRead {generation}|crate::postprocess::step::StepMutation::XrefTried {generation,..}=mutation(write,claim.id,targets)?
+                    && let Err(error)=super::stage_reads::xref::verify_read_in(&mut tx,claim.id,*generation) {
                         if error.downcast_ref::<super::stage_reads::xref::StaleWindow>().is_none() {return Err(error);}
                         clear_claim(&mut tx,claim,now)?;
                         tx.commit()?;return Ok(Settlement::Superseded);
                     }
-                }
-                if let crate::postprocess::step::StepMutation::PredbRead {revision}=mutation(write,claim.id,targets)? {
-                    if let Err(error)=super::predb_cache::verify_read_in(&mut tx,*revision) {
+                if let crate::postprocess::step::StepMutation::PredbRead {revision}=mutation(write,claim.id,targets)?
+                    && let Err(error)=super::predb_cache::verify_read_in(&mut tx,*revision) {
                         if error.downcast_ref::<super::predb_cache::StaleRead>().is_none() {return Err(error);}
                         clear_claim(&mut tx,claim,now)?;
                         tx.commit()?;return Ok(Settlement::Superseded);
                     }
-                }
             }
             for (_,write) in &applied.writes {
                 if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}

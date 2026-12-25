@@ -1006,14 +1006,13 @@ fn checked_storage_config_at(path: &Path) -> Result<crate::pg::StorageConfig, St
     if !value.is_object() {
         return Err("storage configuration unavailable".into());
     }
-    if let Some(storage) = value.get("storage") {
-        if !storage.is_object()
+    if let Some(storage) = value.get("storage")
+        && (!storage.is_object()
             || ["backend", "url", "schema"].iter().any(|key| storage.get(*key).is_some_and(|value| !value.is_string()))
             || storage.get("max_connections").is_some_and(|value| value.as_i64().is_none())
-            || storage.get("allow_plaintext").is_some_and(|value| !value.is_boolean())
-        {
-            return Err("storage configuration unavailable".into());
-        }
+            || storage.get("allow_plaintext").is_some_and(|value| !value.is_boolean()))
+    {
+        return Err("storage configuration unavailable".into());
     }
     let storage = crate::pg::StorageConfig::from_value(value.get("storage"));
     storage.check().map_err(|_| "storage configuration unavailable".to_string())?;

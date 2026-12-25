@@ -75,17 +75,17 @@ impl ReadView<'_> {
         };
         for row in self.tx.borrow_mut().query(sql, &[&id, &keys::CRC_MIN_SIZE])? {
             let crc = u32::try_from(row.try_get::<_, i64>(1)?).context("native file CRC is out of range")?;
-            if let Some(file) = FileCrc::new(row.try_get(0)?, crc) {
-                if !files.contains(&file) {
-                    files.push(file);
-                }
+            if let Some(file) = FileCrc::new(row.try_get(0)?, crc)
+                && !files.contains(&file)
+            {
+                files.push(file);
             }
         }
         if !inner && files.len() < 8 {
             self.before_query()?;
             for row in self.tx.borrow_mut().query("select distinct size,crc32 from rev_volumes where release_id=$1 and size>=$2 order by size desc,crc32 limit 8",&[&id,&keys::CRC_MIN_SIZE])? {
                 let crc=u32::try_from(row.try_get::<_,i64>(1)?).context("native recovery CRC is out of range")?;
-                if let Some(file)=FileCrc::new(row.try_get(0)?,crc){if !files.contains(&file)&&files.len()<8{files.push(file);}}
+                if let Some(file)=FileCrc::new(row.try_get(0)?,crc)&& !files.contains(&file)&&files.len()<8{files.push(file);}
             }
         }
         files.truncate(8);
@@ -157,12 +157,11 @@ impl ReadView<'_> {
                             .context("native part page is empty")?
                     });
                 }
-                if next == n + 1 {
-                    if let Some(file) = FileCrc::new(size, crc) {
-                        if !out.contains(&file) {
-                            out.push(file);
-                        }
-                    }
+                if next == n + 1
+                    && let Some(file) = FileCrc::new(size, crc)
+                    && !out.contains(&file)
+                {
+                    out.push(file);
                 }
                 continue;
             }
@@ -184,12 +183,11 @@ impl ReadView<'_> {
                 size = size.checked_add(decoded).context("native folded file size overflow")?;
                 next += 1;
             }
-            if next == n + 1 {
-                if let Some(file) = FileCrc::new(size, crc) {
-                    if !out.contains(&file) {
-                        out.push(file);
-                    }
-                }
+            if next == n + 1
+                && let Some(file) = FileCrc::new(size, crc)
+                && !out.contains(&file)
+            {
+                out.push(file);
             }
         }
         out.sort_by_key(|file| std::cmp::Reverse(file.size));

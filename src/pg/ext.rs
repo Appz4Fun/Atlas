@@ -481,10 +481,8 @@ pub fn restore(c: &mut Client, from: &Path, replace: bool) -> Result<Manifest> {
         }
         let q = quoted(&t.table);
         let any: bool = tx.query_one(&format!("select exists (select 1 from {q})"), &[])?.get(0);
-        if any {
-            if !replace {
-                bail!("{} has rows: refused (--replace to empty it first)", t.table);
-            }
+        if any && !replace {
+            bail!("{} has rows: refused (--replace to empty it first)", t.table);
         }
         truncate.push(t.table.clone());
     }

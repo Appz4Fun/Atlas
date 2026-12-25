@@ -193,6 +193,7 @@ fn stale_saved(info: &str) -> bool {
 
 /// A preserved row can exist without the fields needed by the current target.
 /// This state is deliberately distinct from a natural-cache miss or decode error.
+#[allow(clippy::large_enum_variant)] // made and matched on the spot, never stored
 pub(crate) enum SavedCoverage {
     Current(CheckedSavedProbe),
     NeedsTargetRefresh,
@@ -696,13 +697,11 @@ impl Step for ProbeStep {
         }
         // a look that finds no cover drops one an earlier look kept
         let cover = info.media.as_mut().and_then(|m| m.cover.take());
-        let saved_cover = if cover.is_some() {
+        let saved_cover = if let Some(cover) = &cover {
             let grant = crate::pg::worker_assets::current()
                 .map_err(StepError::from_cache)?
                 .ok_or_else(|| StepError::Transient("native cover namespace has not been selected".into()))?;
-            let hold = grant
-                .produce_cover(release_id, cover.as_ref().expect("present native cover"))
-                .map_err(StepError::from_cache)?;
+            let hold = grant.produce_cover(release_id, cover).map_err(StepError::from_cache)?;
             let descriptor = hold.descriptor();
             asset_hold = Some(Box::new(hold));
             Some(descriptor)

@@ -52,10 +52,10 @@ pub(super) fn linked(r: &mut Read<'_, '_>, head: &Head) -> Result<Option<SplitPo
         if row.try_get::<_, i64>(1)? != 0 {
             recovery.push(id);
             wanted = wanted.max(row.try_get(2)?);
-            if let Some(set) = row.try_get::<_, Option<Vec<u8>>>(5)? {
-                if !sets.contains(&set) {
-                    sets.push(set);
-                }
+            if let Some(set) = row.try_get::<_, Option<Vec<u8>>>(5)?
+                && !sets.contains(&set)
+            {
+                sets.push(set);
             }
         } else {
             files.insert(row.try_get::<_, Option<Vec<u8>>>(3)?.unwrap_or_else(|| id.to_le_bytes().to_vec()));

@@ -733,9 +733,12 @@ mod delivery_tests {
             assert_ne!(baseline, changed(other));
         }
         assert_ne!(baseline, batch_digest([7; 32], &[claim], &[]).unwrap());
-        assert_ne!(baseline, batch_digest([7; 32], &[Changed { version: 4, ..claim }], &[row.clone()]).unwrap());
-        assert_ne!(baseline, batch_digest([8; 32], &[claim], &[row.clone()]).unwrap());
-        assert!(batch_digest([7; 32], &[claim, claim], &[row.clone()]).is_err());
+        assert_ne!(
+            baseline,
+            batch_digest([7; 32], &[Changed { version: 4, ..claim }], std::slice::from_ref(&row)).unwrap()
+        );
+        assert_ne!(baseline, batch_digest([8; 32], &[claim], std::slice::from_ref(&row)).unwrap());
+        assert!(batch_digest([7; 32], &[claim, claim], std::slice::from_ref(&row)).is_err());
         assert!(batch_digest([7; 32], &[], &[row]).is_err());
     }
 }

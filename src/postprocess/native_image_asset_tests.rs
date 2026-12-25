@@ -171,7 +171,7 @@ pub(crate) fn run(runtime: &Runtime, config: &crate::config::Config) -> i64 {
     let mut runner = Runner::new(
         &runtime.owner,
         config,
-        Arc::new(crate::nntp::Pool::new(&[peer.server.clone()]).with_timeout(Duration::from_secs(2))),
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server)).with_timeout(Duration::from_secs(2))),
         handle.handle().clone(),
     )
     .unwrap();

@@ -135,8 +135,9 @@ fn add_part_byte(bits: &mut Vec<u8>, byte: usize, value: u8) {
         *bits = sparse;
     }
     let index = (byte / PART_BLOCK_BYTES) as u8;
-    let at = bits[..bits.len() - 1].chunks_exact(PART_BLOCK_RECORD).take_while(|block| block[0] < index).count()
-        * PART_BLOCK_RECORD;
+    let at =
+        bits[..bits.len() - 1].as_chunks::<PART_BLOCK_RECORD>().0.iter().take_while(|block| block[0] < index).count()
+            * PART_BLOCK_RECORD;
     if at == bits.len() - 1 || bits[at] != index {
         let mut block = [0; PART_BLOCK_RECORD];
         block[0] = index;

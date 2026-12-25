@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn native_disposition_matches_the_actual_legacy_header_oracle() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path());
         let controls: String = (0u8..=31).chain(std::iter::once(127)).map(char::from).collect();
         for name in [" ..Example.Release.. ", "", "   ... ", "a\"\\\r\nb", "Café", controls.as_str()] {
@@ -217,7 +217,7 @@ mod tests {
     fn raw_writer_preserves_head_and_pipelined_connection_order() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path());
         let worker = std::thread::spawn(move || {
             for _ in 0..2 {
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn raw_writer_supports_http_10_without_chunking_or_body_buffering() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path());
         let mut output = Vec::new();
         print(&mut output, body(&pool), None, 200, "application/x-nzb", &[], tiny_http::HTTPVersion(1, 0), false)
@@ -268,7 +268,7 @@ mod tests {
                 Ok(())
             }
         }
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path());
         let header = Disposition::prepare(&pool, io::repeat(b'x').take(8 * 1024 * 1024), 7).unwrap().unwrap();
         let mut count = Count { bytes: 0, max: 0 };
@@ -281,7 +281,7 @@ mod tests {
     fn a_giant_header_crosses_real_tcp_without_an_owned_header_buffer() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = pool(root.path());
         let worker = std::thread::spawn(move || {
             let request = server.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
@@ -324,7 +324,7 @@ mod tests {
         for (name, value) in [("X-Test\r\nInjected", "value"), ("X-Test", "value\r\nInjected: yes")] {
             let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
             let address = server.server_addr().to_ip().unwrap();
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::nzb_spool::private_tempdir();
             let pool = Pool::new(
                 root.path().to_owned(),
                 Limits { requests: 1, per_request_bytes: 1024, total_bytes: 1024, free_bytes: 0 },
@@ -354,7 +354,7 @@ mod tests {
         use std::os::fd::AsRawFd;
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = Pool::new(
             root.path().to_owned(),
             Limits { requests: 1, per_request_bytes: 8 * 1024 * 1024, total_bytes: 8 * 1024 * 1024, free_bytes: 0 },

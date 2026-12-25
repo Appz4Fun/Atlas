@@ -387,8 +387,8 @@ impl DateProbePeer {
         if let Err(error) = task.await {
             assert!(error.is_cancelled(), "date fixture failed: {error}");
         }
-        let asked = self.asked.lock().unwrap().clone();
-        asked
+
+        self.asked.lock().unwrap().clone()
     }
 }
 

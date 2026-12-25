@@ -310,7 +310,7 @@ mod tests {
         let diagnostic = failure_diagnostic(&error);
         assert_eq!(
             diagnostic,
-            vec!["unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440"; 8].join(" <- ")
+            ["unknown_sha256:a664c072846cedc98fc69acbfd231a00ea73810545e81f5c571e336b751ab440"; 8].join(" <- ")
                 + " <- truncated"
         );
         assert!(!diagnostic.contains("sentinel"));

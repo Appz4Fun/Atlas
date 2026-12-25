@@ -72,7 +72,7 @@ impl Service {
         let epoch = owner.epoch().context("native inferred owner epoch missing")?;
         let expected = epoch.catalog().header_config(headers)?;
         ensure!(store.root() == expected.root(), "native inferred header store belongs to another catalog");
-        let articles = owner.with(|client| crate::article_local::of(client))?;
+        let articles = owner.with(crate::article_local::of)?;
         let journal = Journal::open(store.root(), *epoch.catalog().nonce())?;
         Ok(Self {
             owner: owner.clone(),
@@ -330,19 +330,18 @@ impl Service {
                                 .map(|part| proof.message_id(*part).trim_matches(['<', '>']).to_string())
                                 .collect::<Vec<_>>();
                             let previous = self.read_source(&source, |tx| {
-                                Ok(tx
-                                    .query(
-                                        "select message_id,next_at,tries from inferred_ids where message_id=any($1)",
-                                        &[&ids],
-                                    )?
-                                    .into_iter()
-                                    .map(|row| {
-                                        Ok((
-                                            row.try_get::<_, String>(0)?,
-                                            (row.try_get::<_, i64>(1)?, row.try_get::<_, i64>(2)?),
-                                        ))
-                                    })
-                                    .collect::<Result<HashMap<_, _>>>()?)
+                                tx.query(
+                                    "select message_id,next_at,tries from inferred_ids where message_id=any($1)",
+                                    &[&ids],
+                                )?
+                                .into_iter()
+                                .map(|row| {
+                                    Ok((
+                                        row.try_get::<_, String>(0)?,
+                                        (row.try_get::<_, i64>(1)?, row.try_get::<_, i64>(2)?),
+                                    ))
+                                })
+                                .collect::<Result<HashMap<_, _>>>()
                             })?;
                             for (part, mid) in parts.into_iter().zip(ids) {
                                 if recovery.is_some_and(|record| record.mid != mid) {

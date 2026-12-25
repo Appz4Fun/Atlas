@@ -322,14 +322,13 @@ impl Service {
             if own_kept.as_ref().is_some_and(fresh) {
                 return Ok(own_kept);
             }
-            if !self.config.tmdb.api_key.is_empty() {
-                if let Some(fresh) =
+            if !self.config.tmdb.api_key.is_empty()
+                && let Some(fresh) =
                     self.sources.as_ref().expect("enabled metadata sources").native_fetch(kind, tmdb, ids, now)?
-                {
-                    let details = preserve_failed_scores(fresh, kept.as_ref());
-                    self.cache.put_details(&details).map_err(Self::failure)?;
-                    return Ok(Some(details));
-                }
+            {
+                let details = preserve_failed_scores(fresh, kept.as_ref());
+                self.cache.put_details(&details).map_err(Self::failure)?;
+                return Ok(Some(details));
             }
             if kept.is_some() {
                 return Ok(kept);

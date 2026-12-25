@@ -506,8 +506,7 @@ fn source_revalidation_obeys_read_admission_before_querying() {
         expired.until = Instant::now();
         let error = service
             .read(&mut expired, |r| r.source_matches(source))
-            .err()
-            .expect("expired read must defer before the source query");
+            .expect_err("expired read must defer before the source query");
         assert!(error.is::<Deferred>());
         assert_eq!(f.runtime.owner.failure(), None);
         f.runtime.owner.stop.store(true, Ordering::Release);

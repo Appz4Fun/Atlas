@@ -16,6 +16,7 @@ pub(crate) struct KeysSnapshot {
     pub stored: Option<Keys>,
 }
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // made and matched on the spot, never stored
 pub(crate) enum KeysRead {
     Complete(KeysSnapshot),
     Deferred(anyhow::Error),

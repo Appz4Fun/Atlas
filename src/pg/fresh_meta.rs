@@ -42,15 +42,14 @@ impl ReadView<'_> {
             let name: i64 = row.try_get(1)?;
             let subject: i64 = row.try_get(2)?;
             ensure!(name >= 0 && subject >= 0, "negative native metadata extent");
-            Ok(sum
-                .checked_add(
-                    (name as u64)
-                        .checked_add(subject as u64)
-                        .and_then(|n| n.checked_mul(4))
-                        .and_then(|n| n.checked_add(400))
-                        .context("native file extent overflow")?,
-                )
-                .context("native files extent overflow")?)
+            sum.checked_add(
+                (name as u64)
+                    .checked_add(subject as u64)
+                    .and_then(|n| n.checked_mul(4))
+                    .and_then(|n| n.checked_add(400))
+                    .context("native file extent overflow")?,
+            )
+            .context("native files extent overflow")
         })?;
         self.admit_owned(bytes)?;
         self.before_query()?;

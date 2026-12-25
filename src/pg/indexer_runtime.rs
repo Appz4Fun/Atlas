@@ -185,11 +185,7 @@ impl Drop for OwnerTurn<'_> {
 /// Only public source-relative components may appear in an operational log.
 fn source_callsite(file: &str, line: u32) -> String {
     let normalized = file.replace('\\', "/");
-    let source = if normalized.starts_with("src/") {
-        Some(&normalized[4..])
-    } else {
-        normalized.rsplit_once("/src/").map(|(_, source)| source)
-    };
+    let source = normalized.strip_prefix("src/").or_else(|| normalized.rsplit_once("/src/").map(|(_, source)| source));
     let mut parts = vec!["src"];
     if let Some(source) = source {
         for part in source.split('/') {
@@ -283,11 +279,10 @@ impl Owner {
 
     #[track_caller]
     fn with_class<T>(&self, class: usize, work: impl FnOnce(&mut postgres::Client) -> Result<T>) -> Result<T> {
-        let _turn = self.admission.enter(class, &self.stop, &self.accepting).map_err(|error| {
-            if !super::outage::is_attempt_ended(&error) {
+        let _turn = self.admission.enter(class, &self.stop, &self.accepting).inspect_err(|error| {
+            if !super::outage::is_attempt_ended(error) {
                 self.fail(Failure::Fatal);
             }
-            error
         })?;
         // Declared after the turn: the original Client guard always drops
         // first, including unwinding. No next callback can bypass its drain.

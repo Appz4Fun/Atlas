@@ -19,7 +19,7 @@ pub(crate) fn decode(encoded: &str) -> anyhow::Result<String> {
     let hex = encoded.strip_prefix(PREFIX).ok_or_else(|| anyhow::anyhow!("unknown NFO natural-name encoding"))?;
     anyhow::ensure!(hex.len() % 2 == 0, "invalid NFO natural-name encoding");
     let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for pair in hex.as_bytes().chunks_exact(2) {
+    for pair in hex.as_bytes().as_chunks::<2>().0 {
         let digit = |b: u8| match b {
             b'0'..=b'9' => Some(b - b'0'),
             b'a'..=b'f' => Some(b - b'a' + 10),

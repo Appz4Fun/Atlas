@@ -166,7 +166,7 @@ fn native_predb_whole_page_keeps_total_progress_when_last_chunk_is_known_and_rol
     let mut tx = client.transaction().unwrap();
     advance_in(&mut tx, 512).unwrap();
     let known = Entry { title: TITLE.into(), ..Default::default() };
-    import_in(&mut tx, 1, &[known.clone()], 1, None).unwrap();
+    import_in(&mut tx, 1, std::slice::from_ref(&known), 1, None).unwrap();
     tx.execute("insert into ext_predb_feeds(source,key,resume_page,last_ok_at) values(1,'fixture',41,1)", &[]).unwrap();
     tx.commit().unwrap();
     let mut page = (0..512)

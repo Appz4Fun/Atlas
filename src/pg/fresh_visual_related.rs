@@ -127,12 +127,12 @@ impl ReadView<'_> {
                 self.check_deadline()?;
                 let other: i64 = row.try_get(0)?;
                 if current != Some(other) {
-                    if let Some(previous) = current {
-                        if hits.count_ones() >= 2 {
-                            ids.push(previous);
-                            if ids.len() == SHOWN {
-                                break;
-                            }
+                    if let Some(previous) = current
+                        && hits.count_ones() >= 2
+                    {
+                        ids.push(previous);
+                        if ids.len() == SHOWN {
+                            break;
                         }
                     }
                     current = Some(other);
@@ -151,10 +151,11 @@ impl ReadView<'_> {
                     }
                 }
             }
-            if ids.len() < SHOWN && hits.count_ones() >= 2 {
-                if let Some(last) = current {
-                    ids.push(last);
-                }
+            if ids.len() < SHOWN
+                && hits.count_ones() >= 2
+                && let Some(last) = current
+            {
+                ids.push(last);
             }
         }
         let mut found = std::collections::HashMap::new();

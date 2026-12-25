@@ -325,10 +325,8 @@ pub(super) fn actual_work(plan: &[String]) -> (f64, f64) {
                 join_work += rows * loops;
             }
         }
-        if accepted {
-            if let Some(capture) = removed.captures(line) {
-                join_work += capture[1].parse::<f64>().unwrap() * loops;
-            }
+        if accepted && let Some(capture) = removed.captures(line) {
+            join_work += capture[1].parse::<f64>().unwrap() * loops;
         }
     }
     assert!(saw_accepted && saw_scan, "real writer plan must expose accepted CTE and stage scan work");

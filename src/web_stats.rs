@@ -944,7 +944,7 @@ pub(crate) fn native_live_from_facts(facts: &crate::pg::fresh_statistics::Native
         ),
         tile(
             "Titles to look at",
-            &facts.predb.behind.map(|n| thousands(n)).unwrap_or_else(|| "–".into()),
+            &facts.predb.behind.map(thousands).unwrap_or_else(|| "–".into()),
             "the recorded late matcher's backlog"
         )
     );

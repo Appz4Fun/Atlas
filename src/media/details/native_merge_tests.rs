@@ -1,5 +1,6 @@
 //! Native merge policy controls; no provider, cache, or clock is mocked.
 use super::*;
+use crate::media::http::now_secs;
 use serde_json::json;
 
 fn old() -> Details {

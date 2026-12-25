@@ -1,5 +1,6 @@
 //! Real owned store/barrier controls for canceled capture ownership. No PG,
 //! provider, flag-mirror or hand-created durability acknowledgment is involved.
+#![allow(clippy::await_holding_lock, clippy::readonly_write_lock)] // each test blocks recording on purpose
 use super::*;
 use crate::nxv_store::live::Fetch;
 fn owned(root: &Path, bytes: usize) -> Arc<Store> {

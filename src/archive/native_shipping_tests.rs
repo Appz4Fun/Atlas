@@ -20,6 +20,7 @@
 //!   it tested only the once-per-shard pp_par2_from_volumes SQLite upgrade repair. Fresh native catalogs
 //!   retain Par2Step's real volume fallback and inventory paths; explicit queue redo/receipt coverage stays
 //!   in pg::stage_queue::walk_tests::native_walk_future_queue_is_skipped_but_explicit_redo_keeps_its_owned_visit.
+//!
 //! Pure wanted/size/article/clock/rename/name/counter assertions remain in their original modules.
 
 use super::*;

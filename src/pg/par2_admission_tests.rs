@@ -49,7 +49,7 @@ fn native_par2_preadmission_resumes_actual_accounting_and_preserves_all_cache_fa
     let before = facts(&runtime);
     assert!(matches!(finish_pages(&runtime), Admission::Ready));
     assert_eq!(facts(&runtime), before);
-    let after = runtime.owner.with(|c| usage(c)).unwrap();
+    let after = runtime.owner.with(usage).unwrap();
     assert_eq!(after.phase, Phase::Ready);
     assert_eq!(after.retained_rows, 2500);
     assert_eq!((after.evicted_rows, after.evicted_bytes, after.pending_eviction_rows), (0, 0, 0));
@@ -88,7 +88,7 @@ fn native_par2_preadmission_over_cap_preserves_originals_and_keeps_header_owner_
     for _ in 0..3 {
         assert!(matches!(admission_page(&runtime.owner).unwrap(), Admission::MaintenanceRequired(_)));
     }
-    assert_eq!(runtime.owner.with(|c| usage(c)).unwrap(), blocked, "parked accounting must stop growing its ledger");
+    assert_eq!(runtime.owner.with(usage).unwrap(), blocked, "parked accounting must stop growing its ledger");
     assert_eq!(facts(&runtime), before);
     crate::pg::stage_queue_tests::push(&runtime);
     runtime
@@ -144,9 +144,9 @@ fn native_par2_preadmission_refuses_active_eviction_without_deleting_or_claiming
             Ok(())
         })
         .unwrap();
-    let before = runtime.owner.with(|c| usage(c)).unwrap();
+    let before = runtime.owner.with(usage).unwrap();
     assert!(matches!(admission_page(&runtime.owner).unwrap(), Admission::MaintenanceRequired(_)));
-    assert_eq!(runtime.owner.with(|c| usage(c)).unwrap(), before);
+    assert_eq!(runtime.owner.with(usage).unwrap(), before);
     runtime
         .owner
         .with(|c| {

@@ -155,10 +155,11 @@ mod tests {
                     "{}",
                     serde_json::json!({"case":"repeatable_registration_race","state":state,"operation":operation,"waited":waited,"admitted":outcome.is_ok(),"entered":entered.load(SeqCst),"native_rows":rows,"error":outcome.as_ref().err()})
                 );
-                if outcome.is_ok() || entered.load(SeqCst) || rows != 0 {
+                let admitted = outcome.is_ok();
+                if admitted || entered.load(SeqCst) || rows != 0 {
                     failures.push(format!(
                         "{state}/{operation}: admitted={},entered={},rows={rows}",
-                        outcome.is_ok(),
+                        admitted,
                         entered.load(SeqCst)
                     ));
                 } else {

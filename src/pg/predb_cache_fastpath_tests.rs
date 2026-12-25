@@ -121,7 +121,7 @@ fn unchanged_chunk_avoids_per_entry_title_update_statements() {
     let Some(schema) = fixture() else { return };
     let mut client = schema.pool.get().unwrap();
     let seeded = Entry { size_bytes: Some(123), files: Some(4), pre_at: Some(10), ..entry(TITLE) };
-    let (seed_counts, _) = import(&mut client, 1, &[seeded.clone()], 5, None);
+    let (seed_counts, _) = import(&mut client, 1, std::slice::from_ref(&seeded), 5, None);
     assert_eq!(seed_counts, Counts { inserted: 1, ..Default::default() });
     let known = id(&mut *client, TITLE);
     // Maximum-width success must be covered independently of the duplicate-key
@@ -139,7 +139,7 @@ fn unchanged_chunk_avoids_per_entry_title_update_statements() {
     install_observer(&mut client);
     // A positive affected-row control makes a broken observer fail before the cost assertion.
     let changed = Entry { category: Some("TV".into()), ..seeded };
-    let (positive, _) = import(&mut client, 9, &[changed.clone()], 6, None);
+    let (positive, _) = import(&mut client, 9, std::slice::from_ref(&changed), 6, None);
     assert_eq!(positive, Counts { updated: 1, min_known_id: Some(known), ..Default::default() });
     assert_eq!(observed(&mut *client), (1, 1));
     reset_observer(&mut client); // Only QA observation rows are cleared.
@@ -316,7 +316,7 @@ fn multichunk_noop_tail_preserves_changed_revision_and_page_cursor() {
     let Some(schema) = fixture() else { return };
     let mut client = schema.pool.get().unwrap();
     let known_entry = entry(TITLE);
-    import(&mut client, 1, &[known_entry.clone()], 5, None);
+    import(&mut client, 1, std::slice::from_ref(&known_entry), 5, None);
     let known = id(&mut *client, TITLE);
     install_observer(&mut client);
     for (reverse, name, cursor) in [(false, "Earlier.Chunk.New.Title-GRP", 42), (true, "Final.Chunk.New.Title-GRP", 43)]

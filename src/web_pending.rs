@@ -3,7 +3,6 @@
 //! lanes went over the last minutes (the indexer's `stats.json`). A lazy fragment: it reads one shard, and every
 //! count of what is ahead stops at `AHEAD_CAP`.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 #[cfg(test)]
 use std::sync::OnceLock;

@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn native_still_error_defers_only_typed_admission_and_retains_os_causes() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::nzb_spool::private_tempdir();
         let pool = crate::nzb_spool::Pool::new(
             root.path().into(),
             crate::nzb_spool::Limits { requests: 1, per_request_bytes: 4, total_bytes: 4, free_bytes: 0 },

@@ -324,7 +324,11 @@ fn native_spot_owned_nntp_publishes_real_nzb_and_preserves_comment_originals() {
     let (schema, runtime, _dir) = fixture();
     let peer = Peer::new(Mode::Good);
     let handle = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let service = service(&runtime, Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])), handle.handle().clone());
+    let service = service(
+        &runtime,
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
+        handle.handle().clone(),
+    );
     assert!(sign::verify(TITLE, FROM, ID).verified, "fixture uses actual crypto");
     let before_spot = service.comments_tick(1793000000).unwrap();
     assert_eq!(
@@ -373,8 +377,11 @@ fn native_spot_forged_header_never_fetches_and_absent_body_never_publishes() {
         let (schema, runtime, _dir) = fixture();
         let peer = Peer::new(mode);
         let handle = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let service =
-            service(&runtime, Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])), handle.handle().clone());
+        let service = service(
+            &runtime,
+            Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
+            handle.handle().clone(),
+        );
         let pass = service.spots_tick(1793000000).unwrap();
         assert_eq!(pass.saved, 0);
         let mut observer = schema.pool.get().unwrap();
@@ -406,7 +413,11 @@ fn native_spot_tag_failure_rolls_back_real_writer_parts_and_seen_publication() {
     let mut observer = schema.pool.get().unwrap();
     observer.batch_execute("create function reject_spot_tag() returns trigger language plpgsql as $$begin raise exception 'controlled spot tag failure';end$$;create trigger reject_spot_tag before insert on spots for each row execute function reject_spot_tag()").unwrap();
     let handle = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let service = service(&runtime, Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])), handle.handle().clone());
+    let service = service(
+        &runtime,
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
+        handle.handle().clone(),
+    );
     assert!(service.spots_tick(1793000000).is_err());
     assert_eq!(runtime.owner.failure(), Some(crate::pg::outage::Failure::Fatal));
     assert!(peer.count("BODY") > 0, "failure follows a real NNTP/parse/save attempt");
@@ -431,7 +442,11 @@ fn native_spot_stop_joins_held_body_without_publication_or_another_request() {
     let (schema, runtime, _dir) = fixture();
     let peer = Peer::new(Mode::Held);
     let handle = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let service = service(&runtime, Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])), handle.handle().clone());
+    let service = service(
+        &runtime,
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
+        handle.handle().clone(),
+    );
     std::thread::scope(|scope| {
         let child = scope.spawn(|| service.spots_tick(1793000000));
         peer.wait_body();
@@ -454,7 +469,11 @@ fn native_spot_pg_loss_after_body_stops_original_owner_and_further_provider_work
     let pid =
         runtime.owner.with(|client| Ok(client.query_one("select pg_backend_pid()", &[])?.get::<_, i32>(0))).unwrap();
     let handle = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let service = service(&runtime, Arc::new(crate::nntp::Pool::new(&[peer.server.clone()])), handle.handle().clone());
+    let service = service(
+        &runtime,
+        Arc::new(crate::nntp::Pool::new(std::slice::from_ref(&peer.server))),
+        handle.handle().clone(),
+    );
     std::thread::scope(|scope| {
         let child = scope.spawn(|| service.spots_tick(1793000000));
         peer.wait_body();

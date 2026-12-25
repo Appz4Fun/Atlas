@@ -165,7 +165,7 @@ mod tests {
         };
         assert_eq!(measured.net_visits, 21.0);
         assert_eq!(measured.queue_taken, 21.0);
-        assert!(matches!(pace(&[current.clone()]).unwrap(), NativePace::Warming { .. }));
+        assert!(matches!(pace(std::slice::from_ref(&current)).unwrap(), NativePace::Warming { .. }));
         let mut replaced = current.clone();
         replaced.instance = Some([3; 32]);
         assert!(matches!(pace(&[replaced, first.clone()]).unwrap(), NativePace::Warming { .. }));

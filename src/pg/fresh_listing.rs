@@ -115,16 +115,16 @@ impl ReadView<'_> {
                     .flatten()
             }
         };
-        if let Some(tmdb) = tmdb {
-            if let Some(details) = self.kept_details(kind, tmdb)? {
-                return Ok(Some(details));
-            }
+        if let Some(tmdb) = tmdb
+            && let Some(details) = self.kept_details(kind, tmdb)?
+        {
+            return Ok(Some(details));
         }
-        if kind == crate::media::title::Kind::Tv as i64 {
-            if let Some(tvdb) = ids.tvdb {
-                let key = tvdb.checked_neg().context("native TVDB cache key is out of range")?;
-                return self.kept_details(kind, key);
-            }
+        if kind == crate::media::title::Kind::Tv as i64
+            && let Some(tvdb) = ids.tvdb
+        {
+            let key = tvdb.checked_neg().context("native TVDB cache key is out of range")?;
+            return self.kept_details(kind, key);
         }
         Ok(None)
     }

@@ -367,10 +367,9 @@ fn recent_wrap_reconsiders_small_posts_that_grow_without_fabricating_tried_rows(
             f.runtime
                 .owner
                 .with(|c| {
-                    assert_eq!(
+                    assert!(
                         c.query_one("select value is null from meta where key='native_repair_recent_before'", &[])?
-                            .get::<_, bool>(0),
-                        true
+                            .get::<_, bool>(0)
                     );
                     Ok(())
                 })

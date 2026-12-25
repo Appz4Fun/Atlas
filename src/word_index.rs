@@ -261,9 +261,6 @@ impl WordIndex {
         doc
     }
 
-    /// A page of what matches `words` in `filter` with every tag in `tags`, sorted `by`, and how many match.
-    #[allow(clippy::too_many_arguments)]
-
     /// the native keeper waits here between steps: `every`, or until a search asks.
     fn pause(&self, every: Duration) {
         let pulse = lock(&self.pulse);

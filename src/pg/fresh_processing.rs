@@ -100,9 +100,8 @@ impl ReadView<'_> {
         let bytes = extents.iter().try_fold(4096u64, |sum, row| -> Result<u64> {
             let n: i64 = row.try_get(1)?;
             ensure!(n >= 0, "negative native walk extent");
-            Ok(sum
-                .checked_add((n as u64).checked_mul(3).context("native walk extent overflow")? + 256)
-                .context("native walk extent overflow")?)
+            sum.checked_add((n as u64).checked_mul(3).context("native walk extent overflow")? + 256)
+                .context("native walk extent overflow")
         })?;
         self.admit_owned(bytes)?;
         self.before_query()?;

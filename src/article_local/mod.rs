@@ -586,7 +586,7 @@ impl Shard {
         let mut idle = self.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self
             .idle_readers
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < READERS_KEPT).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < READERS_KEPT).then_some(n + 1))
             .is_ok()
         {
             idle.push(conn);
@@ -767,13 +767,9 @@ impl Shard {
                 Ok(conn) => conn,
                 Err(error) => {
                     // no save of this file can be written: every one queued fails with it
-                    let failed: Vec<Pending> = self
-                        .queue
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .pending
-                        .drain(..)
-                        .collect();
+                    let failed: Vec<Pending> = std::mem::take(
+                        &mut self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending,
+                    );
                     for pending in &failed {
                         pending.done.finish(Err(format!("{error:#}")));
                     }
@@ -1209,7 +1205,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn decode_hex(text: &str) -> Result<Vec<u8>> {
-    ensure!(text.len() % 2 == 0, "odd hex length");
+    ensure!(text.len().is_multiple_of(2), "odd hex length");
     (0..text.len()).step_by(2).map(|i| Ok(u8::from_str_radix(&text[i..i + 2], 16)?)).collect()
 }
 

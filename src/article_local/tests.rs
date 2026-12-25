@@ -158,7 +158,7 @@ fn a_big_has_split_over_connections_answers_in_the_order_asked() {
     for (key, known) in keys.iter().zip(&answers) {
         let n: usize =
             std::str::from_utf8(key.1).unwrap().trim_start_matches('<').split('@').next().unwrap().parse().unwrap();
-        assert_eq!(*known, n % 3 == 0, "article {n}");
+        assert_eq!(*known, n.is_multiple_of(3), "article {n}");
     }
 }
 
@@ -358,7 +358,7 @@ fn a_reader_refuses_a_store_not_split_yet_and_a_shard_of_another_split() {
     let another = Store::open_writer(other.path(), "test").unwrap();
     another.add("1", &[row(2, 20, b"<b>", Some(1))], 100).unwrap();
     drop(another);
-    let shard = store::shard_file(2 % 8);
+    let shard = store::shard_file(2);
     for suffix in ["", "-wal", "-shm"] {
         let from = other.path().join(format!("{shard}{suffix}"));
         if from.exists() {
@@ -747,7 +747,7 @@ fn many_saves_at_once(store: &Store, threads: i64, per: i64, rows_each: i64) -> 
         }
     });
     let took = started.elapsed();
-    assert_eq!(store.segment_count().unwrap() as i64, threads * per * rows_each);
+    assert_eq!(store.segment_count().unwrap(), threads * per * rows_each);
     took
 }
 
