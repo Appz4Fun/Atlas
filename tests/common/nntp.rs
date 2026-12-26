@@ -248,11 +248,19 @@ pub fn handle(stream: TcpStream, state: Arc<Server>) {
 }
 
 pub fn serve(stream: TcpStream, state: &Server, over_limit: bool) {
+    let _ = stream.set_nodelay(true);
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut out = stream;
-    let send = |out: &mut TcpStream, s: &[u8]| {
-        let _ = out.write_all(s);
-        let _ = out.write_all(b"\r\n");
+    let mut line_buf = Vec::with_capacity(256);
+    let mut send = |out: &mut TcpStream, s: &[u8]| {
+        line_buf.clear();
+        line_buf.extend_from_slice(s);
+        line_buf.extend_from_slice(b"\r\n");
+        let _ = out.write_all(&line_buf);
+        if line_buf.capacity() > 4096 {
+            line_buf.clear();
+            line_buf.shrink_to(256);
+        }
     };
 
     send(&mut out, b"200 mock news server ready");
@@ -395,23 +403,23 @@ pub fn serve(stream: TcpStream, state: &Server, over_limit: bool) {
                     let _ = out.write_all(&z.finish().unwrap());
                     state.compressed_sent.fetch_add(1, Ordering::SeqCst);
                 } else if state.buffer_listing {
-                    let mut listing = Vec::new();
+                    let mut listing = b"224 overview follows\r\n".to_vec();
                     for p in hits() {
                         listing.extend_from_slice(row(p).as_bytes());
                     }
                     listing.extend_from_slice(b".\r\n");
                     drop(posts);
-                    send(&mut out, b"224 overview follows");
                     if out.write_all(&listing).is_err() {
                         return;
                     }
                 } else {
                     // row by row, soo a huge listing isnt built in memory first
                     // (a client that hangs up part way just stops it)
-                    send(&mut out, b"224 overview follows");
                     let mut w = std::io::BufWriter::new(&mut out);
-                    let sent =
-                        hits().try_for_each(|p| w.write_all(row(p).as_bytes())).and_then(|_| w.write_all(b".\r\n"));
+                    let sent = w
+                        .write_all(b"224 overview follows\r\n")
+                        .and_then(|_| hits().try_for_each(|p| w.write_all(row(p).as_bytes())))
+                        .and_then(|_| w.write_all(b".\r\n"));
                     if sent.and_then(|_| w.flush()).is_err() {
                         return;
                     }
