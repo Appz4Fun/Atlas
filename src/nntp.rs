@@ -5194,17 +5194,10 @@ fn decode_payload<const CHECK: bool>(lines: &[Vec<u8>], decoder: &mut LineDecode
     let mut out = Vec::with_capacity(lines.iter().map(Vec::len).sum());
     for line in lines {
         if !line.starts_with(b"=ypart ") && !line.starts_with(b"=yend") {
-            append_payload(decoder, line, &mut out);
+            decoder.append_line(line, &mut out);
         }
     }
     out
-}
-
-fn append_payload<const CHECK: bool>(decoder: &mut LineDecoder<CHECK>, line: &[u8], out: &mut Vec<u8>) {
-    let base = out.len();
-    out.resize(base + line.len(), 0);
-    let written = decoder.decode_line(line, &mut out[base..]);
-    out.truncate(base + written);
 }
 
 /// Returns `true` for Highwinds / Omicron backends (e.g. `news.eweka.nl`,
