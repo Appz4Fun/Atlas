@@ -41,7 +41,7 @@ Atlas reads headers from Usenet providers, groups posts into releases and stores
 
 ## Installation
 
-For a source build, install [Rust](https://rustup.rs) with the pinned 1.100.0 toolchain and arrange read access to the Git dependencies listed in [Cargo.toml](Cargo.toml). You need PostgreSQL for the catalogue and an NNTP account for indexing.
+For a source build, install [Rust](https://rustup.rs) with the pinned 1.100.0 toolchain and arrange read access to the Git dependencies listed in [Cargo.toml](Cargo.toml). The NNTP client and [overview engine](https://github.com/Appz4Fun/nntp-rs/tree/main/nntp-xover-engine) share one pinned revision of nntp-rs. You need PostgreSQL for the catalogue and an NNTP account for indexing.
 
 ```bash
 git clone https://github.com/Appz4Fun/Atlas

@@ -18,7 +18,6 @@ ARG CI_CACHE_URL=""
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo ./.cargo
 COPY sealed-log ./sealed-log
-COPY nntp-xover-engine ./nntp-xover-engine
 COPY vendor ./vendor
 RUN mkdir -p src && printf 'fn main() {}\n' > src/main.rs && touch src/lib.rs
 # With deps_keys, the keys live in a temp dir only for `cargo fetch` and are removed before exiting.
