@@ -257,15 +257,18 @@ fn isolated(name: &str, body: fn()) {
         return;
     }
     let home = tempfile::tempdir().unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
         .env_clear()
         .env(CHILD, name)
         .env("ATLAS_HOME", home.path())
         .env("HOME", home.path())
-        .env("ATLAS_PG_TEST_URL", std::env::var("ATLAS_PG_TEST_URL").expect("explicit isolated PostgreSQL required"))
-        .spawn()
-        .unwrap();
+        .env("ATLAS_PG_TEST_URL", std::env::var("ATLAS_PG_TEST_URL").expect("explicit isolated PostgreSQL required"));
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    let mut child = command.spawn().unwrap();
     let until = Instant::now() + Duration::from_secs(40);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -447,7 +450,7 @@ fn ended_original_owner_cannot_probe_or_mark_a_native_repair() {
     });
 }
 #[test]
-#[ignore = "explicit isolated PG/NXV; observed source then real concurrent deletion"]
+#[ignore = "explicit isolated PG/NXV; observed source then committed owner deletion"]
 fn deleted_observed_source_defers_without_marking_or_poisoning_the_owner() {
     isolated("repair::native::tests::deleted_observed_source_defers_without_marking_or_poisoning_the_owner", || {
         let f = Fixture::new();
@@ -457,12 +460,18 @@ fn deleted_observed_source_defers_without_marking_or_poisoning_the_owner() {
         let sources = plan.sources.values().cloned().collect::<Vec<_>>();
         let ids = sources.iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(ids.len(), 1);
-        let mut concurrent = postgres::Client::connect(&f._schema.url, postgres::NoTls).unwrap();
-        concurrent.batch_execute(&format!("set search_path to {}", f._schema.name)).unwrap();
-        let mut tx = concurrent.build_transaction().isolation_level(IsolationLevel::ReadCommitted).start().unwrap();
-        crate::pg::guard_native_transaction(&mut tx).unwrap();
-        assert_eq!(tx.execute("delete from releases where id=$1", &[&ids[0]]).unwrap(), 1);
-        tx.commit().unwrap();
+        // A foreign writer would wait for the live owner fence. Commit the
+        // deletion through that owner between the plan and its revalidation.
+        f.runtime
+            .owner
+            .with(|client| {
+                let mut tx = client.build_transaction().isolation_level(IsolationLevel::ReadCommitted).start()?;
+                crate::pg::guard_native_transaction(&mut tx)?;
+                assert_eq!(tx.execute("delete from releases where id=$1", &[&ids[0]])?, 1);
+                tx.commit()?;
+                Ok(())
+            })
+            .unwrap();
         let error = service.current_sources(&ids, &plan.sources).err().expect("deleted observation must be stale");
         assert!(error.is::<SourceChanged>(), "{error:#}");
         let error = service.mark(&sources, f.now, &[], &[(ids[0], 900)], &[]).unwrap_err();

@@ -88,13 +88,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo test --locked --lib pg::worker_assets::tests:: -- --ignored --test-threads=1
-      - name: Test PostgreSQL catalogue reads and NZB generation
+      - name: Test PostgreSQL catalogue, NZB, archive, indexing, repair, Spotnet and web paths
         if: runner.os == 'Linux'
         run: |
           : "${ATLAS_PG_TEST_URL:?expected disposable PostgreSQL database}"
+          # indexer::tests:: includes bg_indexer. Keep resource and outage qualification opt-in.
           cargo test --locked --lib -- --ignored --test-threads=1 \
             pg::fresh_contents:: pg::fresh_files:: pg::fresh_nzb:: pg::fresh_nzb_tools:: \
-            pg::fresh_query:: pg::fresh_reader:: pg::fresh_related:: pg::fresh_words::
+            pg::fresh_query:: pg::fresh_reader:: pg::fresh_related:: pg::fresh_words:: pg::fresh_spots:: \
+            archive::steps::tests:: indexer::tests:: inferred::native::tests:: repair::native:: \
+            spotnet::comments:: spotnet::native:: spotnet::native_tests:: spotnet::store::native_tests:: \
+            web::fresh::advanced_native_ web::fresh::drawer_tests:: web::fresh::field_reader_tests:: \
+            web::fresh::kept_details_tests:: web::fresh::native_ web::fresh::relationship_reader_tests:: \
+            web::fresh::stored_stats_reader_tests:: web::fresh::visual_related_tests::
       # the overview engine is its own crate (like sealed-log), with its own lock file
       - run: cargo fmt --check
         working-directory: nntp-xover-engine
