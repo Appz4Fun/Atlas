@@ -241,3 +241,114 @@ fn compressed_raw_reader_uses_the_same_before_growth_line_boundary() {
         server.await.unwrap();
     });
 }
+
+/// Time the complete request over a warm loopback connection, including
+/// framing and allocation. ARTICLE also splits headers and checks part CRC.
+/// cargo test --release --lib yenc_loopback_speed -- --ignored --nocapture
+#[test]
+#[ignore = "loopback benchmark"]
+fn yenc_loopback_speed() {
+    run(async {
+        let mut plain = Vec::new();
+        let mut data = Vec::new();
+        let mut state = 0x3977u32;
+        for row in 0..8192 {
+            let mut line = Vec::new();
+            while line.len() < 128 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let mut b = if row % 101 == 0 && line.is_empty() { b'.' } else { state as u8 };
+                if matches!(b, 0 | 9 | 10 | 13 | 61) {
+                    if line.len() == 127 {
+                        continue;
+                    }
+                    line.push(b'=');
+                    b = b.wrapping_add(64);
+                    plain.push(b.wrapping_sub(106));
+                } else {
+                    plain.push(b.wrapping_sub(42));
+                }
+                line.push(b);
+            }
+            if line[0] == b'.' {
+                data.push(b'.');
+            }
+            data.extend(line);
+            data.extend(b"\r\n");
+        }
+        let size = plain.len();
+        let crc = crate::archive::crc32(&plain);
+        let mut wire =
+            format!("=ybegin part=1 total=2 line=128 size={} name=test.bin\r\n=ypart begin=1 end={size}\r\n", size * 2)
+                .into_bytes();
+        wire.extend(data);
+        wire.extend(format!("=yend size={size} part=1 pcrc32={crc:08x}\r\n.\r\n").bytes());
+        let wire_len = wire.len();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        socket.set_nodelay(true).unwrap();
+        let (peer, _) = listener.accept().await.unwrap();
+        peer.set_nodelay(true).unwrap();
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            let mut line = String::new();
+            while peer.read_line(&mut line).await.unwrap() != 0 {
+                let reply: &[u8] = if line.starts_with("BODY ") {
+                    b"222 body\r\n"
+                } else {
+                    assert!(line.starts_with("ARTICLE "));
+                    b"220 article\r\nSubject: test\r\n\r\n"
+                };
+                peer.get_mut().write_all(reply).await.unwrap();
+                peer.get_mut().write_all(&wire).await.unwrap();
+                line.clear();
+            }
+        });
+        let mut conn = Conn::over(Box::new(socket), Duration::from_secs(15));
+        for command in ["BODY", "ARTICLE"] {
+            let mut samples = Vec::new();
+            for _ in 0..34 {
+                let start = std::time::Instant::now();
+                let bytes = if command == "BODY" {
+                    conn.body("<owned@test>").await.unwrap()
+                } else {
+                    let raw = conn.article_raw("<owned@test>", wire_len + 256).await.unwrap().unwrap();
+                    let article = crate::probe::yenc::split_article(&raw);
+                    let expected = crate::probe::yenc::parse(&article.lines).unwrap().pcrc32.unwrap();
+                    let (bytes, actual) = yenc_decode_checked(&article.lines).unwrap();
+                    assert_eq!(expected, actual);
+                    bytes
+                };
+                samples.push(start.elapsed());
+                assert_eq!(bytes, plain);
+            }
+            let samples = &mut samples[3..];
+            samples.sort();
+            let median = samples[samples.len() / 2];
+            println!(
+                "{command} wire={wire_len} decoded={size} crc={crc:08x} median={median:?} decoded={:.2} MiB/s",
+                size as f64 / 1048576. / median.as_secs_f64()
+            );
+        }
+        drop(conn);
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn yenc_wire_keeps_line_boundaries_and_the_next_reply() {
+    run(async {
+        let mut wire = b"222 body\r\n=ybegin line=128 size=999 name=x\r\n=ypart begin=1 end=999\r\n".to_vec();
+        wire.extend([b'k'; 63]);
+        wire.extend(b"===X=\r\n..\r\n=yend size=66\r\nignored\r\n.\r\n223 next\r\n");
+        let (mut conn, server) = response(wire).await;
+        let mut expected = vec![b'A'; 63];
+        expected.extend([0xd3, b'X'.wrapping_sub(106), b'.' - 42]);
+        assert_eq!(conn.body("<owned@test>").await.unwrap(), expected);
+        assert_eq!(conn.read_status().await.unwrap(), (223, "next".to_string()));
+        assert!(!conn.poisoned);
+        drop(conn);
+        server.await.unwrap();
+    });
+}

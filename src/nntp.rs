@@ -1086,7 +1086,7 @@ impl Conn {
                 if chunk.is_empty() {
                     return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
                 }
-                let ended = chunk.iter().position(|b| *b == b'\n');
+                let ended = nntp_rs::bytes::find_byte(chunk, b'\n');
                 let used = ended.map_or(chunk.len(), |n| n + 1);
                 if used > max.saturating_add(2).saturating_sub(buf.len()) {
                     self.poisoned = true;
@@ -5151,51 +5151,42 @@ pub fn wildmatch(name: &str, pattern: &str) -> bool {
 
 /// Decode a yEnc article body. None when there is no `=ybegin` line.
 pub fn yenc_decode(lines: &[Vec<u8>]) -> Option<Vec<u8>> {
-    let start = lines.iter().position(|l| l.starts_with(b"=ybegin "))?;
-    let body = &lines[start + 1..];
-    let mut payload = Vec::with_capacity(body.iter().map(|l| l.len() + 1).sum());
-
-    for line in body {
-        if line.starts_with(b"=ypart ") {
-            continue;
-        }
-
-        if line.starts_with(b"=yend") {
-            break;
-        }
-
-        push_yenc_line(&mut payload, line);
-    }
-
-    Some(nntmux_yenc::decoder::decode(&payload))
+    Some(decode_payload(yenc_lines(lines)?, &mut LineDecoder::<false>::default()))
 }
 
-/// One line's bytes for the shared decoder, which sees the lines as one buffer and drops CR and LF
-/// even after an escape. Here an escape never reaches past its line, and an escaped CR or LF is a byte.
-fn push_yenc_line(payload: &mut Vec<u8>, line: &[u8]) {
-    let trailing = line.iter().rev().take_while(|&&b| b == b'=').count();
-    let line = &line[..line.len() - trailing % 2];
+use nntp_rs::yenc_simd::LineDecoder;
 
-    if !line.iter().any(|&b| b == b'\r' || b == b'\n') {
-        payload.extend_from_slice(line);
-        return;
-    }
+/// The probe checks the part checksum only when its trailer supplies one.
+pub(crate) fn yenc_decode_checked(lines: &[Vec<u8>]) -> Option<(Vec<u8>, u32)> {
+    let mut decoder = LineDecoder::<true>::default();
+    let body = decode_payload(yenc_lines(lines)?, &mut decoder);
+    Some((body, decoder.checksum()))
+}
 
-    let mut escaped = false;
-    for &b in line {
-        if escaped {
-            if b == b'\r' || b == b'\n' {
-                payload.push(b.wrapping_sub(64));
-            } else {
-                payload.extend_from_slice(&[b'=', b]);
-            }
-            escaped = false;
-        } else if b == b'=' {
-            escaped = true;
-        } else {
-            payload.push(b);
+fn yenc_lines(lines: &[Vec<u8>]) -> Option<&[Vec<u8>]> {
+    let start = lines.iter().position(|l| l.starts_with(b"=ybegin "))?;
+    let data = &lines[start + 1..];
+    let end = data.iter().position(|l| l.starts_with(b"=yend")).unwrap_or(data.len());
+    Some(&data[..end])
+}
+
+// The input is already dot-unstuffed. Headerless XZVER skips all =yend
+// lines. Normal articles are sliced at the first one by yenc_lines.
+fn decode_payload<const CHECK: bool>(lines: &[Vec<u8>], decoder: &mut LineDecoder<CHECK>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(lines.iter().map(Vec::len).sum());
+    for line in lines {
+        if !line.starts_with(b"=ypart ") && !line.starts_with(b"=yend") {
+            append_payload(decoder, line, &mut out);
         }
     }
+    out
+}
+
+fn append_payload<const CHECK: bool>(decoder: &mut LineDecoder<CHECK>, line: &[u8], out: &mut Vec<u8>) {
+    let base = out.len();
+    out.resize(base + line.len(), 0);
+    let written = decoder.decode_line(line, &mut out[base..]);
+    out.truncate(base + written);
 }
 
 /// Returns `true` for Highwinds / Omicron backends (e.g. `news.eweka.nl`,
@@ -5252,14 +5243,7 @@ fn inflate_xzver_in(lines: &[Vec<u8>], max: usize) -> Result<Vec<u8>> {
     let compressed = if let Some(decoded) = yenc_decode(lines) {
         decoded
     } else {
-        let mut payload = Vec::with_capacity(lines.iter().map(|l| l.len()).sum());
-        for line in lines {
-            if line.starts_with(b"=ypart ") || line.starts_with(b"=yend") {
-                continue;
-            }
-            push_yenc_line(&mut payload, line);
-        }
-        nntmux_yenc::decoder::decode(&payload)
+        decode_payload(lines, &mut LineDecoder::<false>::default())
     };
     let mut inflater = Inflater::default();
     let mut inflated = Vec::new();
@@ -5312,7 +5296,16 @@ mod yenc_decode_tests {
     }
 
     fn same(lines: &[Vec<u8>]) {
-        assert_eq!(yenc_decode(lines), scalar(lines), "{lines:?}");
+        let expected = scalar(lines);
+        assert_eq!(yenc_decode(lines), expected, "{lines:?}");
+        assert_eq!(
+            super::yenc_decode_checked(lines),
+            expected.map(|body| {
+                let crc = crate::archive::crc32(&body);
+                (body, crc)
+            }),
+            "{lines:?}"
+        );
     }
 
     #[test]
