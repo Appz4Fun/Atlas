@@ -41,6 +41,7 @@ routes = {
     "storage-and-backups": "storage.html",
     "web-ui": "web-ui.html",
     "newznab-api": "api.html",
+    "recent-overview-lookup": "api.html",
     "metrics": "metrics.html",
     "environment-variables": "environment.html",
     "tv-and-movie-ids": "metadata.html",
@@ -58,7 +59,7 @@ for block in source["blocks"]:
         and block["c"][1][0] in routes
     ):
         page = routes[block["c"][1][0]]
-        sections[page] = []
+        sections.setdefault(page, [])
     sections[page].append(block)
 
 nav = {

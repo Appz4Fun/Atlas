@@ -96,6 +96,9 @@ for path in dashboards:
     legacy = root / path.name
     if not legacy.is_file() or legacy.read_bytes() != path.read_bytes():
         errors.append(f"{path.relative_to(root)}: missing or stale legacy download")
+for anchor in ("newznab-api", "recent-overview-lookup"):
+    if root / "api.html" in docs and anchor not in docs[root / "api.html"].ids:
+        errors.append(f"Missing API section: {anchor}")
 if errors:
     raise SystemExit("\n".join(errors))
 print(f"Validated {len(docs)} HTML files and {len(dashboards)} Grafana exports")
