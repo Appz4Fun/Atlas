@@ -2042,7 +2042,7 @@ dependencies = [
 [[package]]
 name = "nntp-rs"
 version = "0.4.4"
-source = "git+https://github.com/Appz4Fun/nntp-rs?rev=af2797a47d986ee8d995e7c36edd21d56c802ffa#af2797a47d986ee8d995e7c36edd21d56c802ffa"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=8fe8433cef292affd1f83f7aebb7f03ed2dcfae3#8fe8433cef292affd1f83f7aebb7f03ed2dcfae3"
 dependencies = [
  "crc32fast",
  "memchr",
@@ -2051,7 +2051,7 @@ dependencies = [
 [[package]]
 name = "nntp-xover-engine"
 version = "0.1.0"
-source = "git+https://github.com/Appz4Fun/nntp-rs?rev=af2797a47d986ee8d995e7c36edd21d56c802ffa#af2797a47d986ee8d995e7c36edd21d56c802ffa"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=8fe8433cef292affd1f83f7aebb7f03ed2dcfae3#8fe8433cef292affd1f83f7aebb7f03ed2dcfae3"
 dependencies = [
  "anyhow",
  "fsst-rs",
