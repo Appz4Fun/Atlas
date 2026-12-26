@@ -53,7 +53,7 @@ The Rust version replaces the original Python version. This PostgreSQL cutover b
 | Database | Native PostgreSQL catalog and cache ports; legacy SQLite code remains pending build-graph cleanup |
 | Web UI & Newznab API | [`tiny_http`](https://github.com/tiny-http/tiny-http) + embedded [`htmx`](https://htmx.org) and Oxide CSS |
 | Compression & archives | [`zstd`](https://github.com/gyscos/zstd-rs), [`flate2`](https://github.com/rust-lang/flate2-rs), [`lzma-rs`](https://github.com/gendx/lzma-rs), and native RAR/7z/ZIP/PPMd/bzip2/lz4 decoders |
-| yEnc decoding | [`nntmux-yenc`](https://github.com/xbmc4lyfe/newznab-tmux) shared with `newznab-tmux` |
+| yEnc decoding | [`nntp-rs`](https://github.com/Appz4Fun/nntp-rs) decodes framed lines using AVX-512 or automatic scalar fallback and computes part CRC during probe decoding |
 | Audio fingerprints | [`rusty-chromaprint`](https://github.com/darksv/rusty-chromaprint) and [`symphonia`](https://github.com/pdeljanov/Symphonia), plus the external [`filmcraft-ac3`](https://crates.io/crates/filmcraft-ac3) for AC-3 and E-AC-3 (optional, see below) |
 | System stats | [`sysinfo`](https://github.com/GuillaumeGomez/sysinfo) |
 
@@ -1124,7 +1124,7 @@ CI (`.github/workflows/ci.yml`) checks formatting, runs clippy, and runs the tes
 
 - **Original Author:** [Eraxty](https://github.com/Eraxty) built the original Python version of Atlas over 60 days and more than 100 hours, thanking the Hack Club community for the push to build it.
 - **Rust Port & Continued Development:** Forked and ported to Rust by [xbmc4lyfe](https://github.com/xbmc4lyfe) in the [Appz4Fun/Atlas](https://github.com/Appz4Fun/Atlas) repository, introducing the multi-server async NNTP engine, 8-shard compact SQLite storage, Oxide Web UI, 10-layer archive and media stream probing, pure-Rust H.264/HEVC keyframe still decoders, `pHash` same-film matching, twin/alt duplicate clustering, 6-page stats dashboard, Prometheus/Grafana observability, and extended Newznab API.
-- **Upstream Ports & Libraries:** The rule for articles obfuscated per article, collection regexes and cleaner, release rules, naming regexes and name fixing, PreDB feeds and matching rules, category rules, title parsing, candidate scoring, ID provider ordering, and `nntmux-yenc` are ported/shared from [newznab-tmux](https://github.com/xbmc4lyfe/newznab-tmux) / [NNTmux](https://github.com/NNTmux/newznab-tmux), GPLv3. 7z headers are decoded with [lzma-rs](https://github.com/gendx/lzma-rs), MIT.
+- **Upstream Ports & Libraries:** The rule for articles obfuscated per article, collection regexes and cleaner, release rules, naming regexes and name fixing, PreDB feeds and matching rules, category rules, title parsing, candidate scoring, and ID provider ordering are ported/shared from [newznab-tmux](https://github.com/xbmc4lyfe/newznab-tmux) / [NNTmux](https://github.com/NNTmux/newznab-tmux), GPLv3. 7z headers are decoded with [lzma-rs](https://github.com/gendx/lzma-rs), MIT.
 - **Media Metadata:** This product uses the TMDB API but is not endorsed or certified by TMDB. TV data comes from [TVMaze](https://www.tvmaze.com) (CC BY-SA), [Wikidata](https://www.wikidata.org) (CC0), [AlloCiné](https://www.allocine.fr), [Trakt](https://trakt.tv), and [TheTVDB](https://thetvdb.com) (please consider adding missing information or subscribing).
 
 ## License
