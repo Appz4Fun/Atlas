@@ -979,7 +979,11 @@ mod relationship_reader_tests {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        assert_eq!(pg::release_writer::save(&mut client, &releases, 1).unwrap().releases, 4);
+        // Batch saves group by shard. Create each release in order so the
+        // names and the expected newest-first IDs agree across shards.
+        for release in releases {
+            assert_eq!(pg::release_writer::save(&mut client, &[release], 1).unwrap().releases, 1);
+        }
         let ids = client
             .query("select id from releases order by id", &[])
             .unwrap()
@@ -2032,7 +2036,7 @@ mod native_asset_route_tests {
         let runtime = pg::stage_queue_tests::runtime(&schema);
         let home = tempfile::tempdir().unwrap();
         let evidence = tempfile::tempdir().unwrap();
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = crate::nzb_spool::private_tempdir();
         let original = [&[0xff, 0xd8, 0xff, 0xe0][..], b"original poster", &[0xff, 0xd9]].concat();
         std::fs::create_dir(home.path().join("posters")).unwrap();
         std::fs::write(home.path().join("posters/retained.jpg"), &original).unwrap();
