@@ -182,8 +182,7 @@ fn test_tc_t1_f28_4_commit_signatures_verified() {
 }
 
 /// TC-T1-F28-5: Tracked Files Privacy Audit
-/// Scans all repository tracked files in src/, tests/, and docs/
-/// (excluding vendor translations) for zero occurrences of barred patterns.
+/// Scans tracked text files for barred patterns.
 #[test]
 fn test_tc_t1_f28_5_tracked_files_privacy_scan() {
     let files_list = run_git(&["ls-files"]).expect("git ls-files failed");
@@ -192,16 +191,9 @@ fn test_tc_t1_f28_5_tracked_files_privacy_scan() {
     let path_re = barred_path_regex();
     let home_re = barred_home_regex();
 
-    let excluded_dirs = ["SABnzbd-5.0.4/"];
-
     for file_path in files_list.lines() {
         let file_path = file_path.trim();
         if file_path.is_empty() {
-            continue;
-        }
-
-        // Skip third-party vendor code or translation catalogs
-        if excluded_dirs.iter().any(|d| file_path.starts_with(d)) {
             continue;
         }
 

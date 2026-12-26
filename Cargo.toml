@@ -7,7 +7,7 @@ description = "A self-hosted Usenet indexer with a web interface and Newznab API
 license = "GPL-3.0-only"
 repository = "https://github.com/Appz4Fun/Atlas"
 readme = "README.md"
-exclude = ["SABnzbd-5.0.4/", "docs/images/"]
+exclude = ["docs/images/"]
 
 [[bin]]
 name = "atlas"

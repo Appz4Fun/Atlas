@@ -1,4 +1,4 @@
-//! Driving the bundled SABnzbd (still python) for downloads.
+//! Hand off downloads to a separate SABnzbd installation.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -13,10 +13,8 @@ use serde_json::Value;
 
 use crate::atomic::write_atomic;
 use crate::config::{UsenetServer, load_config as load_atlas_config};
-use crate::paths::{self, app_dir, exe_dir, home_dir};
+use crate::paths::{self, home_dir};
 use crate::ui;
-
-pub const SAB_DIR_NAME: &str = "SABnzbd-5.0.4";
 
 static PROCESS: LazyLock<Mutex<Option<Child>>> = LazyLock::new(|| Mutex::new(None));
 
@@ -33,22 +31,10 @@ fn default_watched_dir() -> PathBuf {
     config_dir().join("watched")
 }
 
-/// `ATLAS_SAB_DIR`, else SABnzbd-5.0.4 next to the data dir, the binary or the cwd
+/// Directory of the local SABnzbd installation Atlas may launch.
 pub fn sab_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("ATLAS_SAB_DIR").filter(|v| !v.is_empty()) {
-        let dir = PathBuf::from(dir);
-        return dir.join("SABnzbd.py").is_file().then_some(dir);
-    }
-
-    let mut candidates = vec![app_dir().join(SAB_DIR_NAME)];
-    if let Some(d) = exe_dir() {
-        candidates.push(d.join(SAB_DIR_NAME));
-    }
-    if let Ok(cwd) = env::current_dir() {
-        candidates.push(cwd.join(SAB_DIR_NAME));
-    }
-
-    candidates.into_iter().find(|d| d.join("SABnzbd.py").is_file())
+    let dir = PathBuf::from(env::var_os("ATLAS_SAB_DIR").filter(|v| !v.is_empty())?);
+    dir.join("SABnzbd.py").is_file().then_some(dir)
 }
 
 /// every `name` executable on PATH, in PATH order
