@@ -881,3 +881,140 @@ fn probe3_concurrent_reader_vs_retention_sweep_enoent_race() {
     let errs = errors.into_inner().unwrap();
     assert!(errs.is_empty(), "Concurrent reader failed: {errs:?}");
 }
+
+#[test]
+fn reader_incremental_refresh_and_visibility_update_share_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts =
+        StoreOptions { retention: Some(Duration::from_secs(8 * 3600)), bucket_secs: 3600, sweep_interval_secs: 0 };
+    let writer = Store::open_writer_with_options(dir.path(), "test", opts).unwrap();
+    let t10 = 1_766_656_800i64;
+    let t11 = t10 + 3600;
+    let k10 = format::bucket_key(t10, 3600);
+    let k11 = format::bucket_key(t11, 3600);
+
+    writer.set_test_now(t10);
+    writer.add("s10", &[row(1, 10, b"<t10-a>", Some(1)), row(1, 10, b"<t10-b>", Some(2))], 100).unwrap();
+    writer.confirm("s10").unwrap();
+
+    // Seed 10 blocks in t11 so appending 1 block does not trigger a merge with the base chunk.
+    writer.set_test_now(t11);
+    for i in 0..10i64 {
+        let mid = format!("<t11-base-{i}>").into_bytes();
+        writer.add(&format!("b{i}"), &[row(2, 20, &mid, Some(i + 1))], 100).unwrap();
+        writer.confirm(&format!("b{i}")).unwrap();
+    }
+
+    let reader = Store::open_reader(dir.path()).unwrap();
+    assert_eq!(reader.segment_count().unwrap(), 12);
+    let (t10_seg_before, t10_chunk0_before) = reader.reader_segment_ptrs(k10).unwrap();
+    let (t11_seg_before, t11_chunk0_before) = reader.reader_segment_ptrs(k11).unwrap();
+    assert!(t10_chunk0_before.is_some() && t11_chunk0_before.is_some());
+
+    // Append 1 small block to t11: t10 segment Arc and t11's base chunk Arc remain shared.
+    writer.add("tail1", &[row(2, 20, b"<t11-tail-1>", Some(11))], 100).unwrap();
+    writer.confirm("tail1").unwrap();
+    assert_eq!(reader.has(&[(2, b"<t11-tail-1>"), (1, b"<t10-a>")]).unwrap(), vec![true, true]);
+
+    let (t10_seg_after_tail, t10_chunk0_after_tail) = reader.reader_segment_ptrs(k10).unwrap();
+    let (t11_seg_after_tail, t11_chunk0_after_tail) = reader.reader_segment_ptrs(k11).unwrap();
+    assert_eq!(t10_seg_before, t10_seg_after_tail, "unchanged segment should share Arc<ReaderSegment>");
+    assert_eq!(t10_chunk0_before, t10_chunk0_after_tail);
+    assert_ne!(t11_seg_before, t11_seg_after_tail, "appended segment produces new ReaderSegment");
+    assert_eq!(t11_chunk0_before, t11_chunk0_after_tail, "appended segment must share base Arc<IndexChunk>");
+
+    // Append an unsettled block to t11 and observe it in the reader before pure visibility updates.
+    writer.add("ab1", &[row(3, 30, b"<aborted>", Some(1))], 100).unwrap();
+    assert_eq!(reader.has(&[(3, b"<aborted>")]).unwrap(), vec![true]);
+    let (t10_seg_mid, t10_chunk0_mid) = reader.reader_segment_ptrs(k10).unwrap();
+    let (t11_seg_mid, t11_chunk0_mid) = reader.reader_segment_ptrs(k11).unwrap();
+    assert_eq!(t10_seg_after_tail, t10_seg_mid);
+    assert_eq!(t11_chunk0_before, t11_chunk0_mid);
+
+    // Settle as rolled back and retract release 1 (pure tx/visibility.bin updates, no segment file writes).
+    writer.settle(|xid| Ok(if xid == "ab1" { Ended::RolledBack } else { Ended::Committed })).unwrap();
+    writer.retract("ret1", &[1]).unwrap();
+    writer.confirm("ret1").unwrap();
+
+    assert_eq!(
+        reader.has(&[(1, b"<t10-a>"), (2, b"<t11-tail-1>"), (3, b"<aborted>")]).unwrap(),
+        vec![false, true, false]
+    );
+    assert!(reader.get(1, b"<t10-b>").unwrap().is_none());
+    assert_eq!(reader.nzb_file_articles(1, 10).unwrap(), 0);
+    assert_eq!(reader.segment_count().unwrap(), 11);
+    assert!(!reader.holds_nothing().unwrap());
+
+    let (t10_seg_after_vis, t10_chunk0_after_vis) = reader.reader_segment_ptrs(k10).unwrap();
+    let (t11_seg_after_vis, t11_chunk0_after_vis) = reader.reader_segment_ptrs(k11).unwrap();
+    assert_eq!(t10_seg_mid, t10_seg_after_vis, "visibility change must reuse t10 Arc<ReaderSegment>");
+    assert_eq!(t10_chunk0_mid, t10_chunk0_after_vis);
+    assert_eq!(t11_seg_mid, t11_seg_after_vis, "visibility change must reuse t11 Arc<ReaderSegment>");
+    assert_eq!(t11_chunk0_mid, t11_chunk0_after_vis);
+
+    writer.retract("ret2", &[2]).unwrap();
+    writer.confirm("ret2").unwrap();
+    assert!(reader.holds_nothing().unwrap());
+    assert_eq!(reader.segment_count().unwrap(), 0);
+}
+
+#[test]
+fn segment_index_geometric_compaction_bounds_chunks_and_preserves_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Store::open_writer(dir.path(), "test").unwrap();
+    let t10 = 1_766_656_800i64;
+    let k10 = format::bucket_key(t10, 3600);
+    writer.set_test_now(t10);
+
+    for i in 0..250i64 {
+        let rel = 1 + (i % 25);
+        let file = 100 + (i % 10);
+        let mid = format!("<geo-{i}>").into_bytes();
+        writer.add(&format!("g{i}"), &[row(rel, file, &mid, Some(i))], 1000).unwrap();
+        writer.confirm(&format!("g{i}")).unwrap();
+    }
+
+    let reader = Store::open_reader(dir.path()).unwrap();
+    for (label, store) in [("writer", &writer), ("reader", &reader)] {
+        let counts = store.segment_chunk_counts();
+        assert_eq!(counts.len(), 1, "{label} should have 1 segment");
+        assert!(counts[0].1 >= 1 && counts[0].1 <= 14, "{label} chunk count {} out of bounds", counts[0].1);
+        assert_eq!(store.segment_count().unwrap(), 250, "{label} segment_count");
+        assert_eq!(
+            store.has(&[(1, b"<geo-0>"), (25, b"<geo-249>"), (1, b"<geo-1>")]).unwrap(),
+            vec![true, true, false]
+        );
+        assert_eq!(store.file_counts(&[(1, 100, 100), (2, 101, 100)]).unwrap(), vec![25, 25]);
+        let page = store.nzb_page(1, 100, None, 100, usize::MAX).unwrap();
+        assert_eq!(page.len(), 5);
+        assert_eq!(
+            page.iter().map(|s| s.part).collect::<Vec<_>>(),
+            vec![Some(0), Some(50), Some(100), Some(150), Some(200)]
+        );
+
+        let (rel_targets, _, _) = store.snapshot_release_targets(&HashSet::from([1])).unwrap();
+        let seqs: Vec<(format::SegmentKey, u32)> = rel_targets[&1].iter().map(|t| (t.file.key, t.entry.seq)).collect();
+        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{label} release targets not sorted: {seqs:?}");
+        assert_eq!(seqs.len(), 10);
+
+        let (file_targets, _, _) = store.snapshot_file_targets(&[100]).unwrap();
+        let fseqs: Vec<(format::SegmentKey, u32)> =
+            file_targets[&100].iter().map(|t| (t.file.key, t.entry.seq)).collect();
+        assert!(fseqs.windows(2).all(|w| w[0] < w[1]), "{label} file targets not sorted: {fseqs:?}");
+        assert_eq!(fseqs.len(), 25);
+    }
+
+    // Also append incrementally to the open reader so geometric compaction runs on reader side too.
+    for i in 250..275i64 {
+        let rel = 1 + (i % 25);
+        let file = 100 + (i % 10);
+        let mid = format!("<geo-{i}>").into_bytes();
+        writer.add(&format!("g{i}"), &[row(rel, file, &mid, Some(i))], 1000).unwrap();
+        writer.confirm(&format!("g{i}")).unwrap();
+        assert_eq!(reader.has(&[(rel, mid.as_slice())]).unwrap(), vec![true]);
+    }
+    let reader_counts = reader.segment_chunk_counts();
+    assert_eq!(reader_counts[0].0, k10);
+    assert!(reader_counts[0].1 <= 14, "reader chunk count {} exceeded 14", reader_counts[0].1);
+    assert_eq!(reader.segment_count().unwrap(), 275);
+}
