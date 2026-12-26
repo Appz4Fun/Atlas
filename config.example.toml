@@ -1,5 +1,8 @@
 group = "alt.binaries.boneless"
 groups = ["alt.binaries.boneless"]
+# Set true for tier 1 and 2 movie/TV remuxes. Adds groups and caps local
+# header and article retention at 8 hours, even if unlimited. Restart Atlas.
+remux_tiers_only = false
 index_mode = "backfill"
 auto_run_compact = false
 max_unsaved_headers = 500000

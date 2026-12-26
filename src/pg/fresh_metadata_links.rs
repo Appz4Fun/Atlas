@@ -44,8 +44,8 @@ impl ReadView<'_> {
             let mut ids = Vec::new();
             {
                 let mut tx = self.tx.borrow_mut();
-                let mut rows=tx.query_raw("select id,group_name from releases where original_name_key=$1 and original_name=$2 and id<>$3
-                    and octet_length(group_name)<=$4 and(display_name is not null or(not is_obfuscated and(length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]'))) order by id",[&key.as_slice() as &(dyn postgres::types::ToSql+Sync),&name.as_bytes(),&inputs.release.id,&(crate::filters::MAX_GROUP_NAME as i32)])?;
+                let mut rows=tx.query_raw(&format!("select id,group_name from releases r where original_name_key=$1 and original_name=$2 and id<>$3
+                    and octet_length(group_name)<=$4 and {} order by id",self.visibility()),[&key.as_slice() as &(dyn postgres::types::ToSql+Sync),&name.as_bytes(),&inputs.release.id,&(crate::filters::MAX_GROUP_NAME as i32)])?;
                 let mut rejected = 0usize;
                 while let Some(row) = rows.next()? {
                     self.check_deadline()?;
