@@ -57,6 +57,15 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
+      - name: Check sealed-log
+        working-directory: sealed-log
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          # Reclaim preallocated log segments even when a test fails.
+          test_tmp=$(mktemp -d)
+          trap 'rm -rf "$test_tmp"' EXIT
+          TMPDIR="$test_tmp" cargo test --locked
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
       # here
       - name: Start Postgres
@@ -79,6 +88,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo test --locked --lib pg::worker_assets::tests:: -- --ignored --test-threads=1
+      - name: Test PostgreSQL catalogue reads and NZB generation
+        if: runner.os == 'Linux'
+        run: |
+          : "${ATLAS_PG_TEST_URL:?expected disposable PostgreSQL database}"
+          cargo test --locked --lib -- --ignored --test-threads=1 \
+            pg::fresh_contents:: pg::fresh_files:: pg::fresh_nzb:: pg::fresh_nzb_tools:: \
+            pg::fresh_query:: pg::fresh_reader:: pg::fresh_related:: pg::fresh_words::
       # the overview engine is its own crate (like sealed-log), with its own lock file
       - run: cargo fmt --check
         working-directory: nntp-xover-engine
