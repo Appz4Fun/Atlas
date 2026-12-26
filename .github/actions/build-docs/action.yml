@@ -1,0 +1,16 @@
+name: Build Atlas documentation
+description: Render and check the manual and dashboard downloads
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      with:
+        python-version: '3.12'
+    - shell: bash
+      run: |
+        python -m venv "$RUNNER_TEMP/docs-venv"
+        source "$RUNNER_TEMP/docs-venv/bin/activate"
+        python -m pip install --no-deps --only-binary=:all: --require-hashes -r site/requirements.lock
+        export PATH="$(python -c 'import pathlib,pypandoc;print(pathlib.Path(pypandoc.__file__).parent / "files")'):$PATH"
+        python site/build.py . HEAD
+        python site/check.py site/dist
