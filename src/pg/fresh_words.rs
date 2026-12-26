@@ -5,7 +5,7 @@ use crate::word_index::native::{self, Budget, BuildSource, Record, SearchSource}
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-const VISIBLE: &str = "(r.display_name is not null or (not r.is_obfuscated and (length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))";
+pub(super) const VISIBLE: &str = "(r.display_name is not null or (not r.is_obfuscated and (length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))";
 const JOINS: &str = "from releases r left join release_category c on c.release_id=r.id
     left join media_release m on m.release_id=r.id
     left join ext_media_titles t on t.title_key=m.title_key
@@ -142,6 +142,10 @@ impl<'view, 'client> Search<'view, 'client> {
     }
 }
 impl SearchSource for Search<'_, '_> {
+    fn remux_tiers_only(&self) -> bool {
+        self.view.remux_tiers_only
+    }
+
     fn stamp(&mut self) -> Result<[u8; 32]> {
         Ok(self.stamp)
     }
@@ -210,6 +214,7 @@ mod group_search_tests {
             .enumerate()
             .map(|(n, group)| Release {
                 name: "Alpha.Movie.2020.1080p".into(),
+                display_name: (n == 0).then(|| "Alpha.Movie.2020.1080p.REMUX-TEPES".into()),
                 group: group.into(),
                 poster: "poster".into(),
                 date: "Wed, 01 Jan 2020 00:00:00 +0000".into(),
@@ -229,7 +234,7 @@ mod group_search_tests {
         let actual: i64 =
             client.query_one("select id from releases where group_name='alt.binaries.a'", &[]).unwrap().get(0);
         let directory = epoch.catalog().word_index_root(&headers).unwrap();
-        let view = ReadView::open(
+        let mut view = ReadView::open(
             &mut client,
             &schema.name,
             super::super::fresh_reader::Budget { rows: 100, ..Default::default() },
@@ -283,6 +288,23 @@ mod group_search_tests {
             assert_eq!(scoped.total, 0);
             assert!(scoped.rows.is_empty());
         }
+
+        // Switch the read scope over the same index and snapshot. Only the
+        // first release acquired a qualifying display name.
+        view.remux_tiers_only = true;
+        assert_eq!(view.visible_count().unwrap(), 1);
+        assert_eq!(view.recent(0, 1).unwrap()[0].id, actual);
+        assert!(view.recent(1, 1).unwrap().is_empty());
+        assert!(view.visible(actual).unwrap());
+        let other = all.rows.iter().find(|r| r.id != actual).unwrap().id;
+        assert!(!view.visible(other).unwrap());
+        assert!(view.download_head(other).unwrap().is_none());
+        let mut source = Search::open(&view).unwrap();
+        let scoped =
+            reader.search_native(&mut source, "alpha", None, &[], By::Newest, true, 0, 1, Budget::default()).unwrap();
+        assert_eq!(scoped.total, 1);
+        assert_eq!(scoped.rows[0].id, actual);
+        assert_eq!(reader.count_native(&mut source, "alpha", None, &[]).unwrap(), 1);
     }
 }
 

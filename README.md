@@ -220,6 +220,7 @@ compress = false
 | Key | Default | Meaning |
 |---|---|---|
 | `usenet_servers` | | List of servers. See [Server fields](#server-fields-usenet_servers). |
+| `remux_tiers_only` | `false` | [Index tier 1 and 2 remuxes](#tier-1-and-2-remuxes) and limit local storage age. |
 | `groups` | `[]` | Newsgroups to index. Add them from the Groups menu or edit the list. |
 | `group` | | The current group, used by the menu's current-group search. |
 | `index_mode` | `dynamic` | `dynamic` alternates backfill and live passes, `backfill` indexes older posts only, and `live` indexes new posts only. |
@@ -242,6 +243,17 @@ compress = false
 | `max_unsaved_headers` | `500000` | Headers the indexer fetches ahead of saving them, over all groups at once. This bounds its memory: 500,000 headers take about 0.3 GB. A header request waits for room before it goes out, and its room comes back once its slice is saved. One group holds room for at most 8 requests at a time, so a single group can't take the whole budget. Raise it if the Bottleneck page shows it full while the database writers and connections have time to spare. Set below `request_size`, header requests are cut down to it, which makes them small and slow. |
 
 Atlas keeps any other keys you add to the file when it saves it.
+
+### Tier 1 and 2 remuxes
+
+Set `remux_tiers_only = true` at the top of `config.toml`, before the first table. Restart the indexer and web/API processes with the same configuration. Atlas adds [82 newsgroups](src/remux_groups.txt) to your configured groups for as long as the option is on. It skips blocked groups and duplicates. The preset includes groups that frequently carry separate files of the same upload. It does not rewrite your group list.
+
+Atlas skips named releases outside the selected tiers before saving. It still reads headers and keeps obfuscated candidates for name recovery. Search, browsing and NZB downloads require a matching name, including for existing releases. A name must have a REMUX or BDRemux marker and a recognized release group suffix. Season and episode markers select the TV list. The [built-in lists](src/remux.rs) follow TRaSH Guides for [movies](https://github.com/TRaSH-Guides/Guides/tree/master/docs/json/radarr/cf) and [TV](https://github.com/TRaSH-Guides/Guides/tree/master/docs/json/sonarr/cf). This checks naming conventions only. Unmarked or misnamed releases can be missed.
+
+> [!WARNING]
+> Enabling this option caps the rolling retention window for local articles and headers at **eight hours**, even if you configured unlimited retention. Shorter windows stay in effect. Segments span at most one hour and are reclaimed by the background sweeps, so actual disk use depends on traffic and sweep timing. Expired data cannot be recovered by disabling the option. PostgreSQL catalogue cleanup remains controlled separately by `[retention]`.
+
+This upgrade rebuilds the word index once, even with the option off. Switching the option later reuses the index.
 
 ### Post-processing keys
 

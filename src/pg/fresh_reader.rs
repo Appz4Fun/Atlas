@@ -24,6 +24,7 @@ pub(crate) struct ReadView<'client> {
     pub(super) tx: RefCell<Transaction<'client>>,
     pub(super) budget: Budget,
     until: Instant,
+    pub(crate) remux_tiers_only: bool,
     owned: Cell<u64>,
     /// The local article store of this schema, when its articles are kept there and not in PostgreSQL.
     pub(crate) local: Option<std::sync::Arc<crate::article_local::Store>>,
@@ -65,6 +66,7 @@ impl<'client> ReadView<'client> {
             budget,
             until,
             owned: Cell::new(0),
+            remux_tiers_only: crate::config::remux_tiers_only(),
             local,
             #[cfg(test)]
             guard_queries: Cell::new(0),
@@ -101,10 +103,25 @@ impl<'client> ReadView<'client> {
         self.owned.set(total);
         Ok(())
     }
+    // The word index retains every normally visible document so switching
+    // acquisition scope does not require rewriting the catalogue.
+    pub(super) fn visibility(&self) -> &'static str {
+        use super::fresh_words::VISIBLE;
+        static FILTERED: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!("({VISIBLE} and {})", crate::remux::predicate()));
+        if self.remux_tiers_only { &FILTERED } else { VISIBLE }
+    }
+
     pub(crate) fn visible(&self, id: i64) -> Result<bool> {
         self.before_query()?;
-        let row=self.tx.borrow_mut().query_opt("select group_name from releases where id=$1 and octet_length(group_name)<=$2
-            and (display_name is not null or (not is_obfuscated and (length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]')))",&[&id,&(crate::filters::MAX_GROUP_NAME as i32)])?;
+        let row = self.tx.borrow_mut().query_opt(
+            &format!(
+                "select group_name from releases r where id=$1 and octet_length(group_name)<=$2
+            and {}",
+                self.visibility()
+            ),
+            &[&id, &(crate::filters::MAX_GROUP_NAME as i32)],
+        )?;
         Ok(match row {
             Some(row) => !crate::filters::group_blocked(&row.try_get::<_, String>(0)?),
             None => false,
@@ -170,9 +187,15 @@ impl<'client> ReadView<'client> {
         use postgres::fallible_iterator::FallibleIterator;
         self.before_query()?;
         let mut tx = self.tx.borrow_mut();
-        let mut rows=tx.query_raw("select group_name,count(*) from releases where octet_length(group_name)<=$1
-            and (display_name is not null or (not is_obfuscated and (length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]')))
-            group by group_name",[&(crate::filters::MAX_GROUP_NAME as i32)])?;
+        let mut rows = tx.query_raw(
+            &format!(
+                "select group_name,count(*) from releases r where octet_length(group_name)<=$1
+            and {}
+            group by group_name",
+                self.visibility()
+            ),
+            [&(crate::filters::MAX_GROUP_NAME as i32)],
+        )?;
         let mut total = 0u64;
         while let Some(row) = rows.next()? {
             self.check_deadline()?;
@@ -201,9 +224,15 @@ impl<'client> ReadView<'client> {
             return Ok(Vec::new());
         }
         self.before_query()?;
-        let extents = self.tx.borrow_mut().query("select id,octet_length(coalesce(display_name,name))::bigint,
+        let extents = self.tx.borrow_mut().query(
+            &format!(
+                "select id,octet_length(coalesce(display_name,name))::bigint,
             octet_length(group_name)::bigint,octet_length(poster)::bigint,octet_length(posted_date)::bigint
-            from releases where id=any($1) and (display_name is not null or (not is_obfuscated and (length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]'))) order by id", &[&ids])?;
+            from releases r where id=any($1) and {} order by id",
+                self.visibility()
+            ),
+            &[&ids],
+        )?;
         let mut expected = std::collections::HashMap::new();
         let mut owned = 65_536u64 + ids.len() as u64 * 2048;
         for row in &extents {
@@ -220,8 +249,14 @@ impl<'client> ReadView<'client> {
         }
         self.admit_owned(owned)?;
         self.before_query()?;
-        let rows = self.tx.borrow_mut().query("select id,coalesce(display_name,name),group_name,poster,posted_date,size,complete,parts
-            from releases where id=any($1) and (display_name is not null or (not is_obfuscated and (length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]'))) order by id", &[&ids])?;
+        let rows = self.tx.borrow_mut().query(
+            &format!(
+                "select id,coalesce(display_name,name),group_name,poster,posted_date,size,complete,parts
+            from releases r where id=any($1) and {} order by id",
+                self.visibility()
+            ),
+            &[&ids],
+        )?;
         ensure!(rows.len() == expected.len(), "native read changed within snapshot");
         let mut found = std::collections::HashMap::new();
         for row in rows {
@@ -275,9 +310,15 @@ impl<'client> ReadView<'client> {
         let mut ids = Vec::with_capacity(limit);
         'pages: loop {
             self.before_query()?;
-            let descriptors=self.tx.borrow_mut().query("select id,case when octet_length(group_name)<=$3 then group_name else null::text end
-                from releases where (display_name is not null or(not is_obfuscated and(length(name)<16 or name collate \"C\" ~ '[^A-Za-z0-9]')))
-                and($1::bigint is null or id<$1) order by id desc limit $2",&[&before,&i64::try_from(page_size)?,&(crate::filters::MAX_GROUP_NAME as i32)])?;
+            let descriptors = self.tx.borrow_mut().query(
+                &format!(
+                    "select id,case when octet_length(group_name)<=$3 then group_name else null::text end
+                from releases r where {}
+                and($1::bigint is null or id<$1) order by id desc limit $2",
+                    self.visibility()
+                ),
+                &[&before, &i64::try_from(page_size)?, &(crate::filters::MAX_GROUP_NAME as i32)],
+            )?;
             let count = descriptors.len();
             if count == 0 {
                 break;
