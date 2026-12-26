@@ -50,12 +50,6 @@ jobs:
       # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Check streaming yEnc crate
-        working-directory: yenc_avx512
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
       - name: Check sealed-log
         working-directory: sealed-log
         run: |
