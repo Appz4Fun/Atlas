@@ -57,10 +57,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # Each test migrates a schema of its own, and together they hold more locks than the default allows.
+          # Mount RAM-backed tmpfs and disable crash durability on this disposable CI database to avoid DinD fsync stalls.
           docker rm -f postgres 2>/dev/null || true
           docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            --tmpfs /var/lib/postgresql:rw,size=2g \
             -e POSTGRES_USER=atlas -e POSTGRES_PASSWORD=atlas -e POSTGRES_DB=atlas_test \
-            postgres:18 -c max_locks_per_transaction=1024 -c max_connections=300
+            postgres:18 -c max_locks_per_transaction=1024 -c max_connections=300 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c max_wal_size=512MB
           # over TCP: the server that sets the database up first only listens on its socket
           timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U atlas -d atlas_test; do sleep 1; done'
           echo "ATLAS_PG_TEST_URL=host=127.0.0.1 port=5432 user=atlas password=atlas dbname=atlas_test" >> "$GITHUB_ENV"
