@@ -200,3 +200,28 @@ fn queued_scheduler_reads_stop_without_running_or_poisoning_original_owner() {
     assert_eq!(fixture.runtime.owner.failure(), None);
     fixture.runtime.owner.close();
 }
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for scheduler retention state"]
+fn replacing_a_retired_provider_discards_its_runner_up_without_network_io() {
+    let fixture = Fixture::new();
+    let db = &fixture.runtime.db;
+    let ctx = &fixture.ctx;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        on_db(db, |sql| {
+            crate::chunks::set_deepest(sql, CACHED, "retired.invalid", 10)?;
+            crate::chunks::set_runner_up(sql, CACHED, 100)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let result = goes_back_furthest(ctx, db, CACHED, 0, (200, true)).await.unwrap();
+        assert_eq!(result, (true, None, false));
+        let saved = scheduler_reads::deepest_and_runner_up(db, CACHED.into()).await.unwrap();
+        assert_eq!(saved, (Some(ctx.pool.host(0)), None));
+    });
+    fixture.no_provider_io();
+    assert_eq!(fixture.runtime.owner.failure(), None);
+    fixture.runtime.owner.close();
+}

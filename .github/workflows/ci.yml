@@ -95,6 +95,7 @@ jobs:
           cargo test --locked --lib -- --ignored --test-threads=1 \
             pg::fresh_contents:: pg::fresh_files:: pg::fresh_nzb:: pg::fresh_nzb_tools:: \
             pg::fresh_query:: pg::fresh_reader:: pg::fresh_related:: pg::fresh_words:: pg::fresh_spots:: \
+            indexer::scheduler_read_selection_tests:: probe::step::buffered_tags_tests:: \
             archive::steps::tests:: indexer::tests:: inferred::native::tests:: repair::native:: \
             spotnet::comments:: spotnet::native:: spotnet::native_tests:: spotnet::store::native_tests:: \
             web::fresh::advanced_native_ web::fresh::drawer_tests:: web::fresh::field_reader_tests:: \
