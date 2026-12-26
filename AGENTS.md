@@ -22,7 +22,9 @@ startup and retired commands. Follow the path affected by your change.
 
 Use Git and rustup. Run `rustup toolchain install` from the root for Rust 1.100.0, edition 2024,
 rustfmt and Clippy. Use authorized read access to the pinned private Git dependencies (`nntp-rs`,
-`par-rs` and `zipfast`). Run `cargo fetch --locked` at the root and in `nntp-xover-engine/`.
+`par-rs` and `zipfast`). Run `cargo fetch --locked` at the root.
+Pin `nntp-rs` and `nntp-xover-engine` to the same commit in Appz4Fun/nntp-rs.
+The standalone overview engine checks run in that repository.
 Keep revisions and each crate's lockfile in sync on deliberate dependency updates. Preserve the
 `vendor/tiny_http` request-drain and response patch.
 
@@ -37,8 +39,8 @@ production data changes, restores, replay, destructive maintenance, releases and
   Verify the expected tests actually ran.
 - **Full CI** — follow `.github/workflows/ci.yml` on Linux and macOS. Run `cargo fmt --check`,
   `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-fail-fast`
-  at the root. Repeat formatting, lint and `cargo test --locked` separately in `yenc_avx512/`,
-  `sealed-log/` and `nntp-xover-engine/`. Give sealed-log a fresh temporary directory and reclaim
+  at the root. Repeat formatting, lint and `cargo test --locked` separately in `yenc_avx512/`
+  and `sealed-log/`. Give sealed-log a fresh temporary directory and reclaim
   its preallocated segments after testing.
 - **PostgreSQL integration** — before the root suite, set `ATLAS_PG_TEST_URL` to a disposable
   PostgreSQL 18 database with schema creation rights. Follow the Linux job's lock and connection
