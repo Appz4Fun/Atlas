@@ -387,3 +387,53 @@ fn adjacent_days_on_two_servers_leave_no_article_between_them() {
     let lost = lost(atlas::indexer::CHUNK_SAFETY);
     assert!(lost.is_empty(), "{} lost, from {:?}", lost.len(), lost.first());
 }
+
+#[test]
+fn mock_server_enables_tcp_nodelay_and_serves_xover() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    for buffer_listing in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = Server::new(vec![common::post(1, r#""p1.bin" yEnc (1/1)"#, 10, vec![])]);
+        Arc::get_mut(&mut server).unwrap().buffer_listing = buffer_listing;
+
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (server_stream, _) = listener.accept().unwrap();
+        let probe = server_stream.try_clone().unwrap();
+        let server_thread = std::thread::spawn(move || common::serve(server_stream, &server, false));
+
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut writer = client;
+        let mut read_line = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            line
+        };
+
+        assert_eq!(read_line(), "200 mock news server ready\r\n");
+        assert!(probe.nodelay().unwrap(), "expected TCP_NODELAY on accepted mock socket");
+
+        writer.write_all(b"GROUP alt.binaries.test\r\n").unwrap();
+        assert!(read_line().starts_with("211 "));
+
+        writer.write_all(b"XOVER 1-1\r\n").unwrap();
+        assert_eq!(read_line(), "224 overview follows\r\n");
+        assert!(read_line().starts_with("1\t"));
+        assert_eq!(read_line(), ".\r\n");
+
+        writer.write_all(b"XOVER 2-2\r\n").unwrap();
+        assert!(read_line().starts_with("423 "));
+
+        writer.write_all(b"QUIT\r\n").unwrap();
+        assert!(read_line().starts_with("205 "));
+
+        drop(writer);
+        drop(reader);
+        server_thread.join().unwrap();
+    }
+}
