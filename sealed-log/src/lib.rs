@@ -643,7 +643,7 @@ fn handle_unmeasured(log: &Log, op: u8, body: &[u8]) -> io::Result<Vec<u8>> {
                 return Err(invalid("read request is not whole locators"));
             }
             let mut response = 0usize;
-            for bytes in body.chunks_exact(REF_BYTES) {
+            for bytes in body.as_chunks::<REF_BYTES>().0 {
                 let at = Locator::from_ref(bytes).ok_or_else(|| invalid("not a place"))?;
                 response = response
                     .checked_add(4)

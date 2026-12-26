@@ -178,7 +178,7 @@ fn corrupt_record_with_valid_suffix_is_not_a_writable_tail() {
     middle[HEADER] ^= 1;
     let bytes = [first.clone(), middle, record(3, b"last")].concat();
     for checkpoint in [None, Some(first.len() as u64)] {
-        let fixture = Fixture::new(&[bytes.clone()]);
+        let fixture = Fixture::new(std::slice::from_ref(&bytes));
         if let Some(offset) = checkpoint {
             fixture.checkpoint(offset);
         }
@@ -218,7 +218,7 @@ fn verified_zero_reservation_keeps_the_valid_record_boundary() {
     let valid = record(1, b"keep");
     let mut bytes = valid.clone();
     bytes.resize(64 << 10, 0);
-    let fixture = Fixture::new(&[bytes.clone()]);
+    let fixture = Fixture::new(std::slice::from_ref(&bytes));
     let log = fixture.open().unwrap();
     assert_eq!(log.tail().0, 0);
     assert_eq!(log.tail().1, valid.len() as u64);
@@ -240,7 +240,7 @@ fn a_checkpoint_cannot_hide_corruption_before_its_offset() {
 fn invalid_checkpoint_offsets_never_become_the_writable_tail() {
     let bytes = record(1, b"keep");
     for offset in [1, bytes.len() as u64 + 17, u64::MAX] {
-        let fixture = Fixture::new(&[bytes.clone()]);
+        let fixture = Fixture::new(std::slice::from_ref(&bytes));
         fixture.checkpoint(offset);
         let opened = catch_unwind(AssertUnwindSafe(|| fixture.open()));
         assert!(opened.is_ok(), "invalid checkpoint arithmetic must not panic: {offset}");
@@ -359,7 +359,7 @@ impl Drop for Writer {
 
 fn failure_fences_writer(fault: test_io::Fault) {
     let committed = record(1, b"ack");
-    let fixture = Fixture::new(&[committed.clone()]);
+    let fixture = Fixture::new(std::slice::from_ref(&committed));
     fixture.checkpoint(committed.len() as u64);
     let checkpoint = fs::read(fixture.dir.join("tail")).unwrap();
     let mut writer = Writer::start(&fixture, fault);
@@ -401,7 +401,7 @@ fn a_rollover_open_failure_permanently_fences_the_writer() {
 fn public_append_keeps_prior_acknowledgements_and_original_failure_for_future_callers() {
     for fault in [test_io::Fault::FinalWrite, test_io::Fault::FinalSync, test_io::Fault::RolloverOpen] {
         let committed = record(1, b"ack");
-        let fixture = Fixture::new(&[committed.clone()]);
+        let fixture = Fixture::new(std::slice::from_ref(&committed));
         fixture.checkpoint(committed.len() as u64);
         let checkpoint = fs::read(fixture.dir.join("tail")).unwrap();
         let _scope = test_io::Scope::enter(&fixture.dir, Some(fault));

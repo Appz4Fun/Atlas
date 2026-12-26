@@ -739,6 +739,68 @@ mod tests {
     }
 
     #[test]
+    fn native_descriptors_preserve_record_boundaries_and_reject_truncation() {
+        let sparse = SparseHeader { key: [7; 32], subject_bytes: 12, poster_bytes: 3, timestamp: 42 };
+        let mut plan = Vec::new();
+        FileDescriptor { file: 5, expected: Some(0), name_bytes: 9, count: 2, sparse: None }.write(&mut plan).unwrap();
+        let boundary = plan.len();
+        FileDescriptor { file: 6, expected: None, name_bytes: 0, count: 1, sparse: Some(sparse) }
+            .write(&mut plan)
+            .unwrap();
+
+        let mut input = plan.as_slice();
+        let first = FileDescriptor::read(&mut input).unwrap();
+        assert_eq!((first.file, first.expected, first.name_bytes, first.count), (5, Some(0), 9, 2));
+        assert!(first.sparse.is_none());
+        assert_eq!(input, &plan[boundary..]);
+        let second = FileDescriptor::read(&mut input).unwrap();
+        assert_eq!((second.file, second.expected, second.name_bytes, second.count), (6, None, 0, 1));
+        let header = second.sparse.unwrap();
+        assert_eq!(header.key, sparse.key);
+        assert_eq!((header.subject_bytes, header.poster_bytes, header.timestamp), (12, 3, 42));
+        assert!(input.is_empty());
+
+        for end in boundary..plan.len() {
+            assert!(FileDescriptor::read(&mut &plan[boundary..end]).is_err(), "accepted prefix ending at {end}");
+        }
+    }
+
+    #[test]
+    fn sparse_descriptors_require_one_unnamed_file_and_nonnegative_extents() {
+        for (name_bytes, count, subject_bytes, poster_bytes) in
+            [(1, 1, 0, 0), (0, 2, 0, 0), (0, 1, -1, 0), (0, 1, 0, -1)]
+        {
+            let sparse = Some(SparseHeader { key: [1; 32], subject_bytes, poster_bytes, timestamp: 0 });
+            let mut plan = Vec::new();
+            FileDescriptor { file: 1, expected: None, name_bytes, count, sparse }.write(&mut plan).unwrap();
+            assert!(FileDescriptor::read(&mut plan.as_slice()).is_err());
+        }
+    }
+
+    #[test]
+    fn local_segments_keep_raw_ids_and_distinguish_missing_parts_from_zero() {
+        let large = vec![b'a'; INLINE_MESSAGE_BYTES + 1];
+        for (message_id, part, trimmed) in [
+            (b"<><>".to_vec(), None, b"".as_slice()),
+            (b"<<a<b>c>>".to_vec(), Some(0), b"a<b>c".as_slice()),
+            (large.clone(), Some(17), large.as_slice()),
+        ] {
+            let record = crate::article_local::Segment { release_id: 1, file_id: 2, message_id, part, bytes: 57 };
+            let mut plan = Vec::new();
+            put_local(&mut plan, &record).unwrap();
+            let mut input = plan.as_slice();
+            let (key, decoded_part, bytes, len) = segment(&mut input).unwrap();
+            assert_eq!(key, crate::article_local::message_key(&record.message_id));
+            assert_eq!((decoded_part, bytes, len), (part, 57, record.message_id.len() as i64));
+            assert!(held_message(&mut &input[..input.len() - 1], len).is_err());
+            let raw = held_message(&mut input, len).unwrap();
+            assert_eq!(raw, record.message_id);
+            assert_eq!(trim_held(raw), trimmed);
+            assert!(input.is_empty());
+        }
+    }
+
+    #[test]
     #[ignore = "requires explicit isolated PostgreSQL and bounded NZB spool admission"]
     fn inline_and_large_message_ids_preserve_raw_xml_and_invalid_utf8_refusal() {
         use crate::search::{ArticleRow, ReleaseRow};
