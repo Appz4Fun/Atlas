@@ -191,7 +191,7 @@ Limits per release: depth 10, about 16 MiB of decoded bytes in total, and a rati
 - Whether WinRAR also repeats the same -hp salt in every volume (shown only for rars output).
 - RAR per-version default dictionaries and the 7-Zip per-level table: rarlab.com and 7-zip.org were blocked by the proxy.
 - MultiPar and QuickPar creator strings; the RAR4 recovery-percent formula; the RAR5 ACL and quick-open entry flag layouts.
-- None of the prototypes has seen a real Usenet post yet. The next step is a run over a sample of first articles from the sealed log.
+- None of the prototypes has seen a real Usenet post yet. The next step is a run over a sample of first articles from an authorized test corpus.
 
 ## Files
 

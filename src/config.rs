@@ -209,7 +209,6 @@ pub struct Config {
     pub category: CategoryConfig,
     pub media: MediaConfig,
     pub metrics: MetricsConfig,
-    pub sealed_log: SealedLogConfig,
     pub overview_archive: OverviewArchiveConfig,
     pub freeze: FreezeConfig,
     pub shared_catalog: SharedCatalogConfig,
@@ -663,40 +662,6 @@ impl SpotsConfig {
         }
         if let Some(url) = v.get("blacklist_url").and_then(|u| u.as_str()) {
             c.blacklist_url = url.trim().to_string();
-        }
-        c
-    }
-}
-
-/// The `sealed_log` object of config.toml, see the README. Off unless it has an address.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SealedLogConfig {
-    /// host:port of the `sealed-log` service, empty for none
-    pub addr: String,
-    /// move sealed articles there while indexing
-    pub offload: bool,
-    /// the most the move sends a second
-    pub offload_mb_per_second: u64,
-}
-
-impl Default for SealedLogConfig {
-    fn default() -> Self {
-        SealedLogConfig { addr: String::new(), offload: false, offload_mb_per_second: 50 }
-    }
-}
-
-impl SealedLogConfig {
-    fn from_value(v: Option<&Value>) -> SealedLogConfig {
-        let mut c = SealedLogConfig::default();
-        let Some(v) = v else { return c };
-        if let Some(a) = v.get("addr").and_then(Value::as_str) {
-            c.addr = a.to_string();
-        }
-        if let Some(b) = v.get("offload").and_then(as_bool) {
-            c.offload = b;
-        }
-        if let Some(n) = v.get("offload_mb_per_second").and_then(as_int).and_then(|n| u64::try_from(n).ok()) {
-            c.offload_mb_per_second = n.max(1);
         }
         c
     }
@@ -1214,11 +1179,6 @@ pub fn shared_catalog_config() -> SharedCatalogConfig {
     read_file().map_or_else(SharedCatalogConfig::default, |v| SharedCatalogConfig::from_value(v.get("shared_catalog")))
 }
 
-/// The file's `sealed_log` object, for anything that reads articles: no keyring.
-pub fn sealed_log_config() -> SealedLogConfig {
-    read_file().map_or_else(SealedLogConfig::default, |v| SealedLogConfig::from_value(v.get("sealed_log")))
-}
-
 /// The file's `metrics` object, for the web ui's stats page: no keyring.
 pub fn metrics_config() -> MetricsConfig {
     read_file().map_or_else(MetricsConfig::default, |v| MetricsConfig::from_value(v.get("metrics")))
@@ -1498,7 +1458,6 @@ impl Default for Config {
             archive: ArchiveConfig::default(),
             naming: NamingConfig::default(),
             metrics: MetricsConfig::default(),
-            sealed_log: SealedLogConfig::default(),
             overview_archive: OverviewArchiveConfig::default(),
             shared_catalog: SharedCatalogConfig::default(),
             retention: RetentionConfig::default(),
@@ -1712,7 +1671,6 @@ impl Config {
             archive: ArchiveConfig::from_value(v.get("archive")),
             naming: NamingConfig::from_value(v.get("naming")),
             metrics: MetricsConfig::from_value(v.get("metrics")),
-            sealed_log: SealedLogConfig::from_value(v.get("sealed_log")),
             overview_archive: OverviewArchiveConfig::from_value(v.get("overview_archive")),
             shared_catalog: SharedCatalogConfig::from_value(v.get("shared_catalog")),
             retention: RetentionConfig::from_value(v.get("retention")),

@@ -50,15 +50,6 @@ jobs:
       # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Check sealed-log
-        working-directory: sealed-log
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          # Reclaim preallocated log segments even when a test fails.
-          test_tmp=$(mktemp -d)
-          trap 'rm -rf "$test_tmp"' EXIT
-          TMPDIR="$test_tmp" cargo test --locked
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
       # here
       - name: Start Postgres

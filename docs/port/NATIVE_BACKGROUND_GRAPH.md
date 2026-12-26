@@ -2,7 +2,7 @@
 
 The background entrypoint has one checked PostgreSQL runtime. The old SQLite
 bootstrap/conversion, shard compaction timer, arbitrary StageWork services,
-shard checkpointer, sealed offload, mirrored catalog and legacy worker branches
+shard checkpointer, mirrored catalog and legacy worker branches
 are removed. `run_until` selects the same checked native startup. Existing
 native provider admission, original Owner/session, cursor preflight, overdue
 monitor, outage classification, real drain and word Keeper remain.

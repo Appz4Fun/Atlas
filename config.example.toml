@@ -154,13 +154,6 @@ indexer_port = 9092
 api_port = 9093
 catalog_every_secs = 1800
 
-[sealed_log]
-# host:port of the sealed-log service (sealed-log/compose.yml). Empty keeps every article here.
-addr = ""
-# move sealed articles there while indexing
-offload = false
-offload_mb_per_second = 50
-
 [article_store]
 # keep each release's articles (message ids, parts, sizes) in append-only rolling sub-day .nxv segments so
 # PostgreSQL keeps only releases, files, and counts.
