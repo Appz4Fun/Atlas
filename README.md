@@ -98,6 +98,8 @@ Atlas keeps any other keys you add to the file when it saves it.
 
 ### Tier 1 and 2 remuxes
 
+The standalone `release-name` crate in `src/release-name` cleans filenames, detects obfuscation and recovers scene titles from counted `-AsRequested` posts. Atlas keeps the quoted payload filename and checks the recovered title against the same tier rules.
+
 Set `remux_tiers_only = true` at the top of `config.toml`, before the first table. Restart the indexer and web/API processes with the same configuration. Atlas adds [82 newsgroups](src/remux_groups.txt) to your configured groups for as long as the option is on. It skips blocked groups and duplicates. The preset includes groups that frequently carry separate files of the same upload. It does not rewrite your group list.
 
 Atlas skips named releases outside the selected tiers before saving. It still reads headers and keeps obfuscated candidates for name recovery. To keep the recovery queue manageable, tier mode skips isolated obfuscated alphanumeric `.bin` posts with 12–20 character stems and either a lone `(1/1)` or a large file counter repeated as the part counter. This heuristic can miss an upload that uses the same format. Search, browsing and NZB downloads require a matching name, including for existing releases. A name must have a REMUX or BDRemux marker and a recognized release group suffix. Season and episode markers select the TV list. The [built-in lists](src/remux.rs) follow TRaSH Guides for [movies](https://github.com/TRaSH-Guides/Guides/tree/master/docs/json/radarr/cf) and [TV](https://github.com/TRaSH-Guides/Guides/tree/master/docs/json/sonarr/cf). This checks naming conventions only. Unmarked or misnamed releases can be missed.

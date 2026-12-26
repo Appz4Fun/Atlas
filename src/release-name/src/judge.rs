@@ -52,6 +52,12 @@ pub enum Grade {
     Scene,
 }
 
+/// A placeholder cannot corroborate an independently identified title.
+pub fn says_nothing(name: &str) -> bool {
+    let text = name.trim();
+    text == "unnamed" || GENERIC.is_match(text)
+}
+
 /// "Is this a good name?"
 pub fn judge(name: &str) -> Grade {
     let t = name.trim();
