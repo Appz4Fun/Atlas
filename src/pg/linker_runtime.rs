@@ -644,6 +644,16 @@ mod tests {
                 .unwrap()
                 .get::<_, bool>(0)
         );
+        // Reuse the phase probe on the pinned owner session. Kind 2 sorts
+        // files before chaining and kind 0 sorts articles before output.
+        let probe = owner_client
+            .prepare(
+                "select e.phase, e.emitted, s.complete from linker_epochs e
+                 left join linker_sort_state s on s.epoch=e.id
+                   and s.kind=case e.phase when 'chain' then 2 when 'plan' then 0 end
+                 where e.id=$1",
+            )
+            .unwrap();
         let owner = Arc::new(crate::pg::indexer_runtime::Owner::new(owner_client));
         let db = crate::indexer::owned_postgres_db(
             db,
@@ -657,25 +667,46 @@ mod tests {
             let epoch = on_native_db(&db, |c| super::super::linker_epoch::open(c, 250000)).await.unwrap();
             let _pin = store.pin_linker_retention();
             let mut cache = super::super::linker_source::Cache::default();
+            let mut page_sizes = [false; 4];
             for turn in 0..3000 {
                 assert!(turn < 2999, "golden fixture stopped making progress");
-                let page = on_native_db(&db, move |c| {
-                    if c.query_one("select phase from linker_epochs where id=$1", &[&epoch])?.get::<_, String>(0)
-                        == "emit"
-                    {
-                        super::super::linker_emit::test_page(c, epoch, Budget { rows: 3, bytes: 1024 })
-                    } else {
-                        Ok(Vec::new())
+                let probe = probe.clone();
+                let (budget, page) = on_native_db(&db, move |c| {
+                    let state = c.query_one(&probe, &[&epoch])?;
+                    let phase: &str = state.get(0);
+                    let mut budget = Budget { rows: 3, bytes: 1024 };
+                    match (phase, state.get::<_, Option<bool>>(2)) {
+                        // Once file sorting finishes, each chain microstep still
+                        // commits separately even when dispatched together.
+                        ("chain", Some(true)) => budget.rows = Budget::default().rows,
+                        // Resume the article merge with six moves per checkpoint
+                        // within the 13-mutation cap (insert + delete per move).
+                        ("plan", Some(false)) => budget.rows = 6,
+                        // Hit the byte cutoff first, then fill three-row pages.
+                        // Oversized posters still force short pages.
+                        ("emit", _) if state.get::<_, i64>(1) > 0 => budget.bytes = 2048,
+                        _ => {}
                     }
+                    let page = if phase == "emit" {
+                        super::super::linker_emit::test_page(c, epoch, budget)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((budget, page))
                 })
                 .await
                 .unwrap();
                 assert!(page.len() <= 3);
+                page_sizes[page.len()] = true;
                 actual.extend(page);
-                if step(&db, &store, epoch, Budget { rows: 3, bytes: 1024 }, &mut cache).await.unwrap() {
+                if step(&db, &store, epoch, budget, &mut cache).await.unwrap() {
                     break;
                 }
             }
+            assert!(
+                page_sizes[1..].iter().all(|&seen| seen),
+                "expected one-, two- and three-row pages: {page_sizes:?}"
+            );
             assert_eq!(cache.verifications, 6);
         });
         let mut audit = schema.pool.get().unwrap();
