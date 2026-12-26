@@ -121,7 +121,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 
 /// One slice: its group and its overview lines.
 type Slice = (String, Vec<Vec<u8>>);
-type MappedBlock = (Arc<memmap2::Mmap>, Entry);
+type MappedBlock = (Arc<memmap2::Mmap>, i64, i64, Entry);
 type GroupCursor = (String, Vec<MappedBlock>, usize);
 
 struct HeaderArchive {
@@ -134,7 +134,7 @@ struct HeaderArchive {
 
 impl HeaderArchive {
     fn push(&mut self, group: &str, block: &MappedBlock) -> Result<()> {
-        self.bytes += block.1.len as usize;
+        self.bytes += block.3.len as usize;
         self.blocks.push((group.to_owned(), block.clone()));
         if self.bytes >= 8 * 1024 * 1024 {
             self.flush()?;
@@ -148,12 +148,13 @@ impl HeaderArchive {
         }
         let mut blocks = Vec::with_capacity(self.blocks.len());
         let mut rows = 0;
-        for (group, (map, entry)) in &self.blocks {
+        for (group, (map, start_ts, span_secs, entry)) in &self.blocks {
             let start = usize::try_from(entry.offset)?;
             let end = start.checked_add(entry.len as usize).context("header block end offset overflows")?;
             let bytes = map.get(start..end).context("header block extends past its segment")?;
-            let day = entry.min_ts.div_euclid(86_400);
-            blocks.push(header_blocks::Block::new(group, day, *entry, bytes)?);
+            let seg_span = i32::try_from(*span_secs)?;
+            let bucket = start_ts.div_euclid(*span_secs);
+            blocks.push(header_blocks::Block::new_bucket(group, bucket, seg_span, *entry, bytes)?);
             rows += u64::from(entry.rows);
         }
         let mut conn = self.pool.get()?;
@@ -175,17 +176,18 @@ fn read_slices(
     stop: &AtomicBool,
     mut visit_block: impl FnMut(&str, &MappedBlock) -> Result<()>,
 ) -> Result<()> {
-    let mut groups = store.group_names();
-    groups.sort();
+    let mut by_group: std::collections::BTreeMap<String, Vec<MappedBlock>> = std::collections::BTreeMap::new();
+    for (g, start_ts, span_secs, _) in store.bucket_segments() {
+        let (map, entries) = store.segment_blocks(&g, start_ts, span_secs);
+        let Some(map) = map else { continue };
+        let list = by_group.entry(g).or_default();
+        for e in entries {
+            list.push((Arc::clone(&map), start_ts, span_secs, e));
+        }
+    }
     // each group's blocks, read one after another
-    let mut cursors: Vec<GroupCursor> = groups
-        .into_iter()
-        .map(|g| {
-            let blocks = store.blocks(&g, i64::MIN / 4, i64::MAX / 4);
-            (g, blocks, 0)
-        })
-        .filter(|(_, b, _)| !b.is_empty())
-        .collect();
+    let mut cursors: Vec<GroupCursor> =
+        by_group.into_iter().filter(|(_, b)| !b.is_empty()).map(|(g, b)| (g, b, 0)).collect();
     let mut sent = 0u64;
     let mut scratch = XoverStreamScratch::new();
     while !cursors.is_empty() && sent < rows && !stop.load(Ordering::Relaxed) {
@@ -197,7 +199,7 @@ fn read_slices(
             let mut lines = Vec::with_capacity(target);
             while lines.len() < target && *at < blocks.len() && !stop.load(Ordering::Relaxed) {
                 let block = &blocks[*at];
-                let (map, e) = block;
+                let (map, _, _, e) = block;
                 *at += 1;
                 let Ok(view) = NxvBlockView::from_mmap_slice(&map[e.offset as usize..]) else { continue };
                 let Ok(mut cur) = NxvRangeCursor::new_for_art_range(view, 0, u64::MAX) else { continue };
@@ -465,7 +467,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let mut archived_rows = 0;
-        read_slices(&store, 20_000, 1, &tx, &AtomicBool::new(false), |_, (_, entry)| {
+        read_slices(&store, 20_000, 1, &tx, &AtomicBool::new(false), |_, (_, _, _, entry)| {
             archived_rows += entry.rows;
             Ok(())
         })

@@ -67,8 +67,11 @@ fn dir_bytes(dir: &Path) -> u64 {
 fn stats(args: &[String]) -> Result<()> {
     let dir = PathBuf::from(arg(args, "--store").context("--store DIR")?);
     let (store, opened) = Store::open(StoreConfig::new(&dir), keep_all())?;
+    let bucket_segs = store.bucket_segments();
+    let subday = bucket_segs.iter().filter(|(_, _, span, _)| *span < DAY).count();
+    let legacy = bucket_segs.len() - subday;
     println!(
-        "{}: {} groups, {} segments, {} blocks, {:.2} GB",
+        "{}: {} groups, {} segments ({subday} sub-day, {legacy} day), {} blocks, {:.2} GB",
         dir.display(),
         store.group_names().len(),
         opened.segments,
@@ -252,17 +255,21 @@ fn link_day(args: &[String]) -> Result<()> {
     // every hour but the day's linked already, every block read already: the passes take that day alone
     let now = (day + 40) * DAY;
     let mut state = State::default();
-    let segs = store.segments();
-    let (first_day, last_day) =
-        (segs.iter().map(|s| s.1).min().unwrap_or(day), segs.iter().map(|s| s.1).max().unwrap_or(day));
+    let segs = store.bucket_segments();
+    let first_day = segs.iter().map(|s| s.1.div_euclid(DAY)).min().unwrap_or(day);
+    let last_day = segs.iter().map(|s| (s.1 + s.2 - 1).div_euclid(DAY)).max().unwrap_or(day);
     for h in (first_day - 2) * 24..(last_day + 3) * 24 {
         if h < first_hour || h > last_hour {
             state.linked.insert(h);
         }
     }
-    for (g, d, n) in &segs {
-        state.counts.insert((g.clone(), *d), *n as u32);
-        state.seen.insert(*d, now - 2 * DAY);
+    for (g, start_ts, span_secs, n) in &segs {
+        state.counts.insert((g.clone(), (*start_ts, *span_secs)), *n as u32);
+        let first = start_ts.div_euclid(DAY);
+        let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
+        for d in first..=last {
+            state.seen.insert(d, now - 2 * DAY);
+        }
     }
     state.save(&state_dir)?;
     let mut linker = Linker::open_in(&state_dir, now)?;

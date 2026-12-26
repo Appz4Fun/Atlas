@@ -117,11 +117,12 @@ fn save_claimed(path: &Path, last: &str) -> std::io::Result<String> {
 pub fn keep_now() -> KeepSet {
     let now = now();
     let in_grace = STARTED.get().is_none_or(|t| t.elapsed() < START_GRACE);
-    KeepSet {
-        live_from: if in_grace { i64::MIN / 2 } else { (now - 2 * DAY).div_euclid(DAY) },
-        claimed: claimed_days(now).into_iter().collect(),
-        unlinked: super::linker::unlinked_days(),
-    }
+    let bucket_secs = store().map_or_else(crate::config::header_store_segment_secs, |s| s.bucket_secs());
+    let live_window_secs =
+        crate::config::header_store_retention().map_or(2 * DAY, |d| (d.as_secs() as i64).max(bucket_secs));
+    let live_from =
+        if in_grace || live_window_secs >= now - 10_000_000 { i64::MIN / 2 } else { now - live_window_secs };
+    KeepSet { live_from, claimed: claimed_days(now).into_iter().collect(), unlinked: super::linker::unlinked_days() }
 }
 
 /// Opens bounded live capture when enabled. Call once, before the native linker.
@@ -138,6 +139,7 @@ pub fn spawn(cfg: &crate::config::HeaderStoreConfig) -> anyhow::Result<()> {
     let (store, opened) = Store::open(
         StoreConfig {
             bounded_maps: true,
+            bucket_secs: crate::config::header_store_segment_secs(),
             retention: crate::config::header_store_retention(),
             ..StoreConfig::new(&root)
         },
@@ -426,7 +428,11 @@ pub(crate) mod tests {
         });
         assert_eq!(back, lines, "the indexer gets every row it fetched");
         store.close().unwrap();
-        assert_eq!(store.segment_snapshot("group.example", 1).unwrap().unwrap().count, 1, "one block");
+        assert_eq!(
+            store.bucket_snapshot("group.example", DAY + 3 * 3600, 3600).unwrap().unwrap().count,
+            1,
+            "one block"
+        );
         let rows: u64 =
             store.blocks("group.example", i64::MIN / 4, i64::MAX / 4).iter().map(|(_, e)| e.rows as u64).sum();
         assert_eq!(rows, 2, "only the obfuscated rows stored");
@@ -472,10 +478,7 @@ pub(crate) mod tests {
         });
         store.close().unwrap();
         let rows_on = |day: i64| -> u64 {
-            store
-                .segment_snapshot("group.example", day)
-                .unwrap()
-                .map_or(0, |s| s.entries(0, 64).iter().map(|e| e.rows as u64).sum())
+            store.blocks("group.example", day * DAY, day * DAY + DAY - 1).iter().map(|(_, e)| e.rows as u64).sum()
         };
         let day = noon.div_euclid(DAY);
         assert_eq!(rows_on(day), 1, "the good row keeps its own day");
@@ -551,7 +554,7 @@ pub(crate) mod tests {
             .to_vec();
         store.record("server.example", "group.example", &[row], Clamp::Unknown { now: 100000 }).unwrap();
         store.close().unwrap();
-        assert_eq!(store.segment_snapshot("group.example", 1).unwrap().unwrap().count, 1);
+        assert_eq!(store.bucket_snapshot("group.example", DAY + 3 * 3600, 3600).unwrap().unwrap().count, 1);
     }
 
     #[test]
@@ -572,12 +575,12 @@ pub(crate) mod tests {
             // Remove grace/claims as possible explanations for retention. No
             // healthy PostgreSQL coverage has been established for this input.
             store.set_keep_source(Arc::new(|| KeepSet { live_from: i64::MAX / 2, ..KeepSet::default() }));
-            assert_eq!(store.segment_snapshot("group.example", 1).unwrap().unwrap().count, 1);
+            assert_eq!(store.bucket_snapshot("group.example", DAY + 3 * 3600, 3600).unwrap().unwrap().count, 1);
             for _ in 0..3 {
                 store.housekeeping();
             }
             assert_eq!(
-                store.segment_snapshot("group.example", 1).unwrap().unwrap().count,
+                store.bucket_snapshot("group.example", DAY + 3 * 3600, 3600).unwrap().unwrap().count,
                 1,
                 "uncertain linker state cannot authorize deletion after the keep window"
             );

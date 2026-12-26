@@ -751,8 +751,8 @@ impl OverviewArchiveConfig {
     }
 }
 
-/// The `header_store` object of config.toml (`crate::nxv_store`): the day-segment header store that keeps the
-/// overview lines obfuscated per article for a while, and the linker that reads them to tie their uploads back
+/// The `header_store` object of config.toml (`crate::nxv_store`): the rolling sub-day segment header store that
+/// keeps overview lines obfuscated per article for a while, and the linker that reads them to tie uploads back
 /// together across groups. Off unless enabled. (A `linker` key from when the old SQLite linker was the other choice is ignored.)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeaderStoreConfig {
@@ -786,36 +786,62 @@ impl HeaderStoreConfig {
     }
 }
 
-/// The `article_store` object of config.toml (`crate::article_local`): the local file that holds each release's
-/// articles (message ids, parts, sizes) so PostgreSQL keeps only releases and files. Off unless enabled. The
-/// catalogue's counts are of the articles in it: once on, it stays on, and losing the file means a new catalogue.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Default rolling retention window (hours) shared by `[article_store]` and `[header_store]`,
+/// calibrated with safety margin above single-release P95/P99 article posting spans.
+pub const DEFAULT_ROLLING_RETENTION_HOURS: f64 = 8.0;
+pub const DEFAULT_HEADER_STORE_RETENTION_HOURS: f64 = DEFAULT_ROLLING_RETENTION_HOURS;
+pub const DEFAULT_ARTICLE_STORE_RETENTION_HOURS: f64 = DEFAULT_ROLLING_RETENTION_HOURS;
+pub const DEFAULT_SEGMENT_HOURS: f64 = 1.0;
+pub const DEFAULT_SEGMENT_SECS: i64 = 3600;
+pub const MIN_SEGMENT_SECS: i64 = 300;
+pub const MAX_SEGMENT_SECS: i64 = 43_200;
+pub const DEFAULT_SWEEP_INTERVAL_SECS: u64 = 60;
+
+fn as_f64(v: &Value) -> Option<f64> {
+    let n = match v {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().parse().ok()?,
+        _ => return None,
+    };
+    n.is_finite().then_some(n)
+}
+
+fn segment_secs_from(v: Option<&Value>) -> i64 {
+    let Some(hours) = v.and_then(|v| v.get("segment_hours")).and_then(as_f64) else {
+        return DEFAULT_SEGMENT_SECS;
+    };
+    if hours <= 0.0 {
+        return DEFAULT_SEGMENT_SECS;
+    }
+    (hours * 3600.0).round().clamp(MIN_SEGMENT_SECS as f64, MAX_SEGMENT_SECS as f64) as i64
+}
+
+/// The `article_store` object of config.toml (`crate::article_local`): the local segmented `.nxv` store that holds
+/// each release's articles (message ids, parts, sizes) so PostgreSQL keeps only releases and files. Off unless enabled.
+/// The catalogue's counts are of the articles in it: once on, it stays on, and losing the store means a new catalogue.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArticleStoreConfig {
     pub enabled: bool,
     /// where it lives, `article-store` next to the databases unless set (a relative path is taken from there too)
     pub dir: String,
-    /// enable SQLite `auto_vacuum = INCREMENTAL` on newly created shards (default true)
-    pub auto_vacuum: bool,
-    /// opt-in one-time startup `VACUUM` to convert pre-existing `auto_vacuum = 0` shards to incremental (default false)
-    pub convert_legacy_vacuum: bool,
-    /// how often the checkpointer inspects shard `freelist_count`, in seconds; 0 disables periodic vacuum checks
-    pub vacuum_interval_secs: u64,
-    /// max freelist pages reclaimed per incremental vacuum pass (clamped 64..=65536, default 4096)
-    pub vacuum_pages_per_pass: i64,
-    /// minimum freelist pages before scheduling incremental vacuum (clamped 1..=1048576, default 4096)
-    pub vacuum_min_free_pages: i64,
+    /// calibrated rolling retention window in hours (default 8.0; 0 or less disables age expiry)
+    pub retention_hours: f64,
+    /// sub-day segment bucket duration in hours (default 1.0, clamped 5m..=12h -> 300..=43_200 seconds)
+    pub segment_hours: f64,
+    /// rolling expiry check interval in seconds (default 60, clamped 10..=86_400)
+    pub sweep_interval_secs: u64,
 }
+
+impl Eq for ArticleStoreConfig {}
 
 impl Default for ArticleStoreConfig {
     fn default() -> Self {
         ArticleStoreConfig {
             enabled: false,
             dir: String::new(),
-            auto_vacuum: true,
-            convert_legacy_vacuum: false,
-            vacuum_interval_secs: 300,
-            vacuum_pages_per_pass: 4096,
-            vacuum_min_free_pages: 4096,
+            retention_hours: DEFAULT_ARTICLE_STORE_RETENTION_HOURS,
+            segment_hours: DEFAULT_SEGMENT_HOURS,
+            sweep_interval_secs: DEFAULT_SWEEP_INTERVAL_SECS,
         }
     }
 }
@@ -830,22 +856,32 @@ impl ArticleStoreConfig {
         if let Some(d) = v.get("dir").and_then(Value::as_str) {
             c.dir = d.trim().to_string();
         }
-        if let Some(b) = v.get("auto_vacuum").and_then(as_bool) {
-            c.auto_vacuum = b;
+        if let Some(hours) = v.get("retention_hours").and_then(as_f64) {
+            c.retention_hours = hours.max(0.0);
         }
-        if let Some(b) = v.get("convert_legacy_vacuum").and_then(as_bool) {
-            c.convert_legacy_vacuum = b;
+        if let Some(hours) = v.get("segment_hours").and_then(as_f64)
+            && hours > 0.0
+        {
+            c.segment_hours = hours.clamp(MIN_SEGMENT_SECS as f64 / 3600.0, MAX_SEGMENT_SECS as f64 / 3600.0);
         }
-        if let Some(n) = v.get("vacuum_interval_secs").and_then(as_int) {
-            c.vacuum_interval_secs = u64::try_from(n.max(0)).unwrap_or(0);
+        if let Some(n) = v.get("sweep_interval_secs").and_then(as_int) {
+            c.sweep_interval_secs = u64::try_from(n.clamp(10, 86_400)).unwrap_or(DEFAULT_SWEEP_INTERVAL_SECS);
         }
-        if let Some(n) = v.get("vacuum_pages_per_pass").and_then(as_int) {
-            c.vacuum_pages_per_pass = n.clamp(64, 65_536);
-        }
-        if let Some(n) = v.get("vacuum_min_free_pages").and_then(as_int) {
-            c.vacuum_min_free_pages = n.clamp(1, 1_048_576);
-        }
+        // Legacy SQLite vacuum keys (`auto_vacuum`, `convert_legacy_vacuum`, `vacuum_interval_secs`,
+        // `vacuum_pages_per_pass`, `vacuum_min_free_pages`) are ignored cleanly if present in old config.toml files.
         c
+    }
+
+    pub fn retention(&self) -> Option<std::time::Duration> {
+        (self.retention_hours.is_finite() && self.retention_hours > 0.0)
+            .then(|| std::time::Duration::from_secs_f64(self.retention_hours * 3600.0))
+    }
+
+    pub fn segment_secs(&self) -> i64 {
+        if !self.segment_hours.is_finite() || self.segment_hours <= 0.0 {
+            return DEFAULT_SEGMENT_SECS;
+        }
+        (self.segment_hours * 3600.0).round().clamp(MIN_SEGMENT_SECS as f64, MAX_SEGMENT_SECS as f64) as i64
     }
 
     pub fn root(&self) -> std::path::PathBuf {
@@ -866,12 +902,7 @@ pub fn article_store_config() -> ArticleStoreConfig {
 }
 
 fn parse_positive_hours(v: Option<&Value>) -> Option<f64> {
-    let n = match v {
-        Some(Value::Number(n)) => n.as_f64()?,
-        Some(Value::String(s)) => s.trim().parse().ok()?,
-        _ => return None,
-    };
-    (n.is_finite() && n > 0.0).then_some(n)
+    as_f64(v?).filter(|&n| n > 0.0)
 }
 
 /// Background catalog retention (`[retention]` in config.toml): all age windows default to `None` (disabled).
@@ -942,8 +973,8 @@ pub fn retention_config() -> RetentionConfig {
     read_file().map_or_else(RetentionConfig::default, |v| RetentionConfig::from_value(v.get("retention")))
 }
 
-/// How long the header store keeps a day file after its last write (`header_store.retention_hours`, default 24; 0 or
-/// less keeps everything). Read apart from `HeaderStoreConfig` so a change doesn't restart the indexer's store.
+/// How long the header store keeps a segment file after its last write (`header_store.retention_hours`, default 8;
+/// 0 or less keeps everything). Read apart from `HeaderStoreConfig` so a change doesn't restart the indexer's store.
 pub fn header_store_retention() -> Option<std::time::Duration> {
     header_store_retention_from(read_file().as_ref().and_then(|v| v.get("header_store")))
 }
@@ -951,14 +982,20 @@ pub fn header_store_retention() -> Option<std::time::Duration> {
 fn header_store_retention_from(v: Option<&Value>) -> Option<std::time::Duration> {
     let hours = match v.and_then(|v| v.get("retention_hours")) {
         None | Some(Value::Null) => DEFAULT_HEADER_STORE_RETENTION_HOURS,
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(DEFAULT_HEADER_STORE_RETENTION_HOURS),
-        Some(Value::String(s)) => s.trim().parse().unwrap_or(DEFAULT_HEADER_STORE_RETENTION_HOURS),
-        Some(_) => DEFAULT_HEADER_STORE_RETENTION_HOURS,
+        Some(v) => as_f64(v).unwrap_or(DEFAULT_HEADER_STORE_RETENTION_HOURS),
     };
     (hours.is_finite() && hours > 0.0).then(|| std::time::Duration::from_secs_f64(hours * 3600.0))
 }
 
-pub const DEFAULT_HEADER_STORE_RETENTION_HOURS: f64 = 24.0;
+/// Sub-day segment bucket duration in seconds for the header store (`header_store.segment_hours`, default 1.0h,
+/// clamped 5m..=12h). Read apart from `HeaderStoreConfig` so its shape remains invariant.
+pub fn header_store_segment_secs() -> i64 {
+    header_store_segment_secs_from(read_file().as_ref().and_then(|v| v.get("header_store")))
+}
+
+fn header_store_segment_secs_from(v: Option<&Value>) -> i64 {
+    segment_secs_from(v)
+}
 
 /// The file's `header_store` object: no keyring.
 pub fn header_store_config() -> HeaderStoreConfig {
@@ -2881,10 +2918,14 @@ mod tests {
     }
 
     #[test]
-    fn header_store_retention_defaults_to_a_day_and_zero_turns_it_off() {
-        let day = Some(std::time::Duration::from_secs(24 * 3600));
-        assert_eq!(header_store_retention_from(None), day);
-        assert_eq!(header_store_retention_from(Some(&json!({"enabled": true}))), day);
+    fn header_store_retention_and_segment_secs_defaults_and_clamping() {
+        assert_eq!(DEFAULT_ROLLING_RETENTION_HOURS, 8.0);
+        assert_eq!(DEFAULT_HEADER_STORE_RETENTION_HOURS, DEFAULT_ROLLING_RETENTION_HOURS);
+        assert_eq!(DEFAULT_ARTICLE_STORE_RETENTION_HOURS, DEFAULT_ROLLING_RETENTION_HOURS);
+
+        let default_window = Some(std::time::Duration::from_secs(8 * 3600));
+        assert_eq!(header_store_retention_from(None), default_window);
+        assert_eq!(header_store_retention_from(Some(&json!({"enabled": true}))), default_window);
         assert_eq!(
             header_store_retention_from(Some(&json!({"retention_hours": 6}))),
             Some(std::time::Duration::from_secs(6 * 3600))
@@ -2895,33 +2936,68 @@ mod tests {
         );
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": 0}))), None);
         assert_eq!(header_store_retention_from(Some(&json!({"retention_hours": -3}))), None);
+
+        assert_eq!(header_store_segment_secs_from(None), 3600);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": 0.5}))), 1800);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": "2.0"}))), 7200);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": 0.01}))), 300);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": 48}))), 43_200);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": 0}))), 3600);
+        assert_eq!(header_store_segment_secs_from(Some(&json!({"segment_hours": -1}))), 3600);
     }
 
     #[test]
-    fn article_store_vacuum_and_retention_defaults_and_round_trip() {
+    fn article_store_and_retention_defaults_and_round_trip() {
         let as_def = ArticleStoreConfig::default();
         assert!(!as_def.enabled);
-        assert!(as_def.auto_vacuum);
-        assert!(!as_def.convert_legacy_vacuum);
-        assert_eq!(
-            (as_def.vacuum_interval_secs, as_def.vacuum_pages_per_pass, as_def.vacuum_min_free_pages),
-            (300, 4096, 4096)
-        );
+        assert!(as_def.dir.is_empty());
+        assert_eq!(as_def.retention_hours, 8.0);
+        assert_eq!(as_def.retention(), Some(std::time::Duration::from_secs(8 * 3600)));
+        assert_eq!(as_def.segment_hours, 1.0);
+        assert_eq!(as_def.segment_secs(), 3600);
+        assert_eq!(as_def.sweep_interval_secs, 60);
 
         let as_parsed = ArticleStoreConfig::from_value(Some(&json!({
             "enabled": true,
             "dir": "articles",
+            "retention_hours": 12.5,
+            "segment_hours": 0.5,
+            "sweep_interval_secs": 120
+        })));
+        assert!(as_parsed.enabled);
+        assert_eq!(as_parsed.dir, "articles");
+        assert_eq!(as_parsed.retention(), Some(std::time::Duration::from_secs(45_000)));
+        assert_eq!(as_parsed.segment_secs(), 1800);
+        assert_eq!(as_parsed.sweep_interval_secs, 120);
+
+        let as_clamped = ArticleStoreConfig::from_value(Some(&json!({
+            "retention_hours": 0,
+            "segment_hours": 0.01,
+            "sweep_interval_secs": 2,
             "auto_vacuum": false,
             "convert_legacy_vacuum": true,
             "vacuum_interval_secs": 0,
             "vacuum_pages_per_pass": 999_999,
             "vacuum_min_free_pages": 0
         })));
-        assert!(as_parsed.enabled && !as_parsed.auto_vacuum && as_parsed.convert_legacy_vacuum);
+        assert_eq!(as_clamped.retention(), None);
+        assert_eq!(as_clamped.segment_secs(), 300);
+        assert_eq!(as_clamped.sweep_interval_secs, 10);
+
+        let as_upper = ArticleStoreConfig::from_value(Some(&json!({
+            "segment_hours": 48,
+            "sweep_interval_secs": 999_999
+        })));
+        assert_eq!(as_upper.segment_secs(), 43_200);
+        assert_eq!(as_upper.sweep_interval_secs, 86_400);
+
+        let example = parse_config(Path::new("config.toml"), include_str!("../config.example.toml")).unwrap();
+        assert_eq!(ArticleStoreConfig::from_value(example.get("article_store")), ArticleStoreConfig::default());
         assert_eq!(
-            (as_parsed.vacuum_interval_secs, as_parsed.vacuum_pages_per_pass, as_parsed.vacuum_min_free_pages),
-            (0, 65_536, 1)
+            header_store_retention_from(example.get("header_store")),
+            Some(std::time::Duration::from_secs(8 * 3600))
         );
+        assert_eq!(header_store_segment_secs_from(example.get("header_store")), 3600);
 
         let r_def = RetentionConfig::default();
         assert!(!r_def.enabled());

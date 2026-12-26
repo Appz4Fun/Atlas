@@ -58,11 +58,12 @@ pub(crate) fn stage_block(
     entry: &Entry,
     budget: Budget,
 ) -> Result<Progress> {
-    stage_verified(client, &VerifiedBlock::new(snapshot, *entry)?, group, day, budget)
+    stage_verified_bucket(client, &VerifiedBlock::new(snapshot, *entry)?, group, day, 86_400, budget)
 }
 
 /// Stage one bounded page from a verified immutable block. A row checkpoint
 /// limits numeric prefix decoding independently of the durable row offset.
+#[cfg(test)]
 pub(crate) fn stage_verified(
     client: &mut Client,
     block: &VerifiedBlock,
@@ -70,17 +71,30 @@ pub(crate) fn stage_verified(
     day: i64,
     budget: Budget,
 ) -> Result<Progress> {
+    stage_verified_bucket(client, block, group, day, 86_400, budget)
+}
+
+pub(crate) fn stage_verified_bucket(
+    client: &mut Client,
+    block: &VerifiedBlock,
+    group: &str,
+    day: i64,
+    seg_span: i32,
+    budget: Budget,
+) -> Result<Progress> {
     ensure!(budget.rows > 0 && budget.bytes > 0, "native linker staging budget must be positive");
+    ensure!(seg_span > 0, "native linker segment span must be positive");
     let entry = &block.entry;
     let view = NxvBlockView::from_mmap_slice(&block.map).context("reading verified native source block")?;
     let mut tx = super::linker::durable_transaction(client)?;
     let source = tx.query_one(
-        "insert into linker_source_blocks(group_name,day,generation,seq,digest,rows,manifest)
-         values($1,$2,$3,$4,$5,$6,$7) on conflict(group_name,day,generation,seq,digest)
+        "insert into linker_source_blocks(group_name,day,seg_span,generation,seq,digest,rows,manifest)
+         values($1,$2,$3,$4,$5,$6,$7,$8) on conflict(group_name,day,seg_span,generation,seq,digest)
          do update set rows=linker_source_blocks.rows,manifest=excluded.manifest returning id,scanned,complete,rows",
         &[
             &group,
             &day,
+            &seg_span,
             &&block.identity[..],
             &(entry.seq as i64),
             &&block.digest[..],
@@ -207,8 +221,9 @@ struct StagedRows {
     lines: Vec<i64>,
 }
 
-/// A durable contiguous prefix avoids COUNT/DISTINCT over an arbitrary day.
+/// A durable contiguous prefix avoids COUNT/DISTINCT over an arbitrary segment.
 /// Normal sequential staging advances it with two fixed-key mutations.
+#[cfg(test)]
 pub(crate) fn record_coverage(
     tx: &mut postgres::Transaction<'_>,
     group: &str,
@@ -216,24 +231,61 @@ pub(crate) fn record_coverage(
     identity: [u8; 32],
     seq: i64,
 ) -> Result<()> {
+    record_coverage_bucket(tx, group, day, 86_400, identity, seq)
+}
+
+pub(crate) fn record_coverage_bucket(
+    tx: &mut postgres::Transaction<'_>,
+    group: &str,
+    day: i64,
+    seg_span: i32,
+    identity: [u8; 32],
+    seq: i64,
+) -> Result<()> {
     tx.execute(
-        "insert into linker_coverage values($1,$2,$3,0) on conflict do nothing",
-        &[&group, &day, &&identity[..]],
+        "insert into linker_coverage(group_name,day,seg_span,generation,through) values($1,$2,$3,$4,0) on conflict do nothing",
+        &[&group, &day, &seg_span, &&identity[..]],
     )?;
     tx.execute(
-        "update linker_coverage set through=$4+1 where group_name=$1 and day=$2 and generation=$3 and through=$4",
-        &[&group, &day, &&identity[..], &seq],
+        "update linker_coverage set through=$5+1 where group_name=$1 and day=$2 and seg_span=$3 and generation=$4 and through=$5",
+        &[&group, &day, &seg_span, &&identity[..], &seq],
     )?;
     Ok(())
 }
 
 /// Missing/out-of-order coverage repairs at most 32 sequence keys per callback.
 /// Until that cursor catches up, expiry fails closed and the next sweep resumes.
+#[cfg(test)]
 pub(crate) fn covered(client: &mut Client, group: &str, day: i64, identity: [u8; 32], count: usize) -> Result<bool> {
+    covered_bucket(client, group, day, 86_400, identity, count)
+}
+
+pub(crate) fn covered_span(
+    client: &mut Client,
+    group: &str,
+    start_ts: i64,
+    span_secs: i64,
+    identity: [u8; 32],
+    count: usize,
+) -> Result<bool> {
+    let seg_span = i32::try_from(span_secs)?;
+    ensure!(seg_span > 0, "native linker segment span must be positive");
+    let bucket_id = start_ts.div_euclid(span_secs);
+    covered_bucket(client, group, bucket_id, seg_span, identity, count)
+}
+
+pub(crate) fn covered_bucket(
+    client: &mut Client,
+    group: &str,
+    day: i64,
+    seg_span: i32,
+    identity: [u8; 32],
+    count: usize,
+) -> Result<bool> {
     let count = i64::try_from(count)?;
     let prior = client.query_opt(
-        "select through from linker_coverage where group_name=$1 and day=$2 and generation=$3",
-        &[&group, &day, &&identity[..]],
+        "select through from linker_coverage where group_name=$1 and day=$2 and seg_span=$3 and generation=$4",
+        &[&group, &day, &seg_span, &&identity[..]],
     )?;
     let mut through = prior.map_or(0, |row| row.get::<_, i64>(0));
     if through >= count {
@@ -244,13 +296,22 @@ pub(crate) fn covered(client: &mut Client, group: &str, day: i64, identity: [u8;
         if through >= count {
             break;
         }
-        let complete:bool=tx.query_one("select exists(select 1 from linker_source_blocks where group_name=$1 and day=$2 and generation=$3 and seq=$4 and complete)", &[&group,&day,&&identity[..],&through])?.get(0);
+        let complete: bool = tx
+            .query_one(
+                "select exists(select 1 from linker_source_blocks where group_name=$1 and day=$2 and seg_span=$3 and generation=$4 and seq=$5 and complete)",
+                &[&group, &day, &seg_span, &&identity[..], &through],
+            )?
+            .get(0);
         if !complete {
             break;
         }
         through += 1;
     }
-    tx.execute("insert into linker_coverage values($1,$2,$3,$4) on conflict(group_name,day,generation) do update set through=greatest(linker_coverage.through,excluded.through)", &[&group,&day,&&identity[..],&through])?;
+    tx.execute(
+        "insert into linker_coverage(group_name,day,seg_span,generation,through) values($1,$2,$3,$4,$5)
+         on conflict(group_name,day,seg_span,generation) do update set through=greatest(linker_coverage.through,excluded.through)",
+        &[&group, &day, &seg_span, &&identity[..], &through],
+    )?;
     tx.commit()?;
     Ok(through >= count)
 }
@@ -296,7 +357,7 @@ mod tests {
         assert!(!covered(&mut c, "group.example", 1, identity, 1001).unwrap());
         assert!(covered(&mut c, "group.example", 1, identity, 1000).unwrap());
         c.batch_execute("analyze linker_source_blocks").unwrap();
-        let plans=c.query("explain (analyze,format text) select exists(select 1 from linker_source_blocks where group_name=$1 and day=$2 and generation=$3 and seq=$4 and complete)", &[&"group.example",&1i64,&&identity[..],&998i64]).unwrap();
+        let plans=c.query("explain (analyze,format text) select exists(select 1 from linker_source_blocks where group_name=$1 and day=$2 and seg_span=86400 and generation=$3 and seq=$4 and complete)", &[&"group.example",&1i64,&&identity[..],&998i64]).unwrap();
         let text = plans.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>().join("\n");
         assert!(text.contains("Index"), "{text}");
         assert!(!text.contains("Seq Scan"), "{text}");
@@ -355,5 +416,21 @@ mod tests {
             .unwrap()
             .get(0);
         assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn subday_coverage_tracks_distinct_spans_without_colliding() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let mut c = schema.pool.get().unwrap();
+        let id1 = [1u8; 32];
+        let id2 = [2u8; 32];
+        let start_ts = 100 * 3600;
+        let mut tx = super::super::linker::durable_transaction(&mut c).unwrap();
+        record_coverage_bucket(&mut tx, "group.example", start_ts / 3600, 3600, id1, 0).unwrap();
+        record_coverage_bucket(&mut tx, "group.example", start_ts / 1800, 1800, id2, 0).unwrap();
+        tx.commit().unwrap();
+        assert!(covered_span(&mut c, "group.example", start_ts, 3600, id1, 1).unwrap());
+        assert!(covered_span(&mut c, "group.example", start_ts, 1800, id2, 1).unwrap());
+        assert!(!covered_span(&mut c, "group.example", start_ts, 3600, id1, 2).unwrap());
     }
 }

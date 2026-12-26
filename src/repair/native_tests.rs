@@ -333,6 +333,8 @@ fn owned_alternate_overview_fills_actual_timing_hole_without_advancing_frontiers
             );
             drop(service);
             f.store.close().unwrap();
+            assert!(f.store.bucket_segments().is_empty());
+            assert!(f.store.blocks(GROUP, i64::MIN / 4, i64::MAX / 4).is_empty());
             for at in [f.now, f.now - 3 * 3600] {
                 assert!(f.store.segment_snapshot(GROUP, at.div_euclid(86400)).unwrap().is_none());
             }

@@ -278,6 +278,7 @@ impl WordIndex {
             pulse: Mutex::new(Pulse::default()),
             pulsed: Condvar::new(),
             counts: Mutex::new(HashMap::new()),
+            reclaim: Mutex::new(ReclaimState::default()),
         };
         ensure!(marker(&result, stamp)?, "native word index has no authenticated completed input");
         result.ready.store(true, Ordering::Release);
@@ -292,7 +293,12 @@ impl WordIndex {
     fn native_writer(&self) -> Result<()> {
         let mut writer = lock(&self.writer);
         if writer.is_none() {
-            *writer = Some(self.index.writer_with_num_threads(1, WRITER_HEAP)?);
+            let w = self.index.writer_with_num_threads(1, WRITER_HEAP)?;
+            let mut policy = tantivy::indexer::LogMergePolicy::default();
+            policy.set_del_docs_ratio_before_merge(0.2);
+            policy.set_min_num_segments(4);
+            w.set_merge_policy(Box::new(policy));
+            *writer = Some(w);
         }
         Ok(())
     }
@@ -391,6 +397,22 @@ impl WordIndex {
         row_bytes(&changes.rows, changes.receipts.len(), budget)?;
         if changes.receipts.is_empty() {
             ensure!(changes.rows.is_empty(), "native word-index rows have no queue receipts");
+            let post_merge_gc = {
+                let reclaim = lock(&self.reclaim);
+                reclaim.pending_after_merge
+                    && reclaim.last_delete_commit.is_some_and(|t| t.elapsed() >= GC_POST_MERGE_SETTLE)
+            };
+            if post_merge_gc {
+                let mut guard = lock(&self.writer);
+                if let Some(writer) = guard.as_mut() {
+                    self.reader.reload()?;
+                    let _ = writer.garbage_collect_files().wait();
+                    let mut reclaim = lock(&self.reclaim);
+                    reclaim.pending_after_merge = false;
+                    reclaim.deletes_since_gc = 0;
+                    reclaim.last_gc = Some(Instant::now());
+                }
+            }
             return Ok(0);
         }
         let mut versions = HashMap::new();
@@ -408,6 +430,14 @@ impl WordIndex {
             );
         }
         let batch = batch_digest(stamp, &changes.receipts, &changes.rows)?;
+        let delete_only = changes.receipts.len().saturating_sub(seen.len()) as u64;
+        let replaced = if seen.is_empty() {
+            0
+        } else {
+            let terms = seen.iter().map(|&id| Term::from_field_u64(self.fields.id, id as u64));
+            self.reader.searcher().search(&TermSetQuery::new(terms), &Count)? as u64
+        };
+        let deleted_docs = delete_only.saturating_add(replaced);
         self.native_writer()?;
         let mut guard = lock(&self.writer);
         let writer = guard.as_mut().context("native word-index writer missing")?;
@@ -424,6 +454,22 @@ impl WordIndex {
         let opstamp = commit.commit()?;
         let receipt = IndexCommitReceipt { stamp, batch, opstamp };
         self.reader.reload()?;
+        if deleted_docs > 0 {
+            let should_gc = {
+                let mut reclaim = lock(&self.reclaim);
+                reclaim.deletes_since_gc = reclaim.deletes_since_gc.saturating_add(deleted_docs);
+                reclaim.last_delete_commit = Some(Instant::now());
+                reclaim.pending_after_merge = true;
+                reclaim.deletes_since_gc >= GC_DELETE_THRESHOLD
+                    || reclaim.last_gc.is_none_or(|t| t.elapsed() >= GC_INTERVAL)
+            };
+            if should_gc {
+                let _ = writer.garbage_collect_files().wait();
+                let mut reclaim = lock(&self.reclaim);
+                reclaim.deletes_since_gc = 0;
+                reclaim.last_gc = Some(Instant::now());
+            }
+        }
         // An update queued since the source snapshot remains queued because its
         // version differs. ACK failure leaves committed idempotent replay.
         source.acknowledge(&receipt, &changes.receipts)?;

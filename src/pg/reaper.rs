@@ -18,7 +18,6 @@ pub(crate) struct ReaperStats {
     pub dead_incomplete: u64,
     pub unnamed: u64,
     pub processed_complete: u64,
-    pub vacuum_pages: u64,
 }
 
 impl ReaperStats {

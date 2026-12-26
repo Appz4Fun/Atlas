@@ -38,7 +38,7 @@ pub(crate) fn select_step(client: &mut Client, epoch: i64, budget: usize) -> Res
     for _ in 0..budget {
         if !state.ordered {
             let next = tx.query_opt(
-                "select e.source,e.old_block,e.new_block,b.group_name,b.day,b.seq
+                "select e.source,e.old_block,e.new_block,b.group_name,b.day,b.seg_span,b.seq
                 from linker_epoch_sources e join linker_source_blocks b on b.id=e.source
                 where e.epoch=$1 and e.source>$2 order by e.source limit 1",
                 &[&epoch, &state.copied],
@@ -46,17 +46,22 @@ pub(crate) fn select_step(client: &mut Client, epoch: i64, budget: usize) -> Res
             if let Some(row) = next {
                 let source: i64 = row.get(0);
                 let old: bool = row.get(1);
+                let day: i64 = row.get(4);
+                let seg_span: i32 = row.get(5);
+                let start_ts = day * i64::from(seg_span);
                 tx.execute(
-                    "insert into linker_selection_sources(epoch,source,priority,new_block,group_name,day,seq)
-                    values($1,$2,$3,$4,$5,$6,$7)",
+                    "insert into linker_selection_sources(epoch,source,priority,new_block,group_name,day,start_ts,seg_span,seq)
+                    values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                     &[
                         &epoch,
                         &source,
                         &i16::from(!old),
                         &row.get::<_, bool>(2),
                         &row.get::<_, String>(3),
-                        &row.get::<_, i64>(4),
-                        &row.get::<_, i64>(5),
+                        &day,
+                        &start_ts,
+                        &seg_span,
+                        &row.get::<_, i64>(6),
                     ],
                 )?;
                 state.copied = source;
@@ -68,7 +73,7 @@ pub(crate) fn select_step(client: &mut Client, epoch: i64, budget: usize) -> Res
         if state.source.is_none() {
             let next = tx.query_opt(
                 "select source from linker_selection_sources where epoch=$1 and not consumed
-                order by priority,group_name collate \"C\",day,seq,source limit 1",
+                order by priority,group_name collate \"C\",start_ts,seg_span,seq,source limit 1",
                 &[&epoch],
             )?;
             if let Some(row) = next {

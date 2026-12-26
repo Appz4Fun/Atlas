@@ -1,5 +1,5 @@
-//! One group's headers of one UTC day: `<day>.nxv`, `.nxv` blocks back to back on 64-byte boundaries, and
-//! `<day>.nxvi`, a 64-byte entry per block in commit order. Blocks are only ever appended, by the store's single
+//! One group's headers of one time bucket: `<seg>.nxv`, `.nxv` blocks back to back on 64-byte boundaries, and
+//! `<seg>.nxvi`, a 64-byte entry per block in commit order. Blocks are only ever appended, by the store's single
 //! committer, which reserves each block's space under the segment's writer lock before writing it, soo two blocks
 //! never overlap and a crash never leaves a hole. Readers map the arena and see a block once its entry is published.
 
@@ -19,6 +19,8 @@ use super::sync::{fsync_only, full_flush};
 
 pub const ENTRY_LEN: usize = 64;
 const DAY: i64 = 86_400;
+
+pub type SegmentKey = (i64, i64);
 
 /// A block's manifest entry. Laid out by hand, little-endian:
 /// `offset u64 | len u32 | rows u32 | min_art i64 | max_art i64 | min_ts i64 | max_ts i64 | seq u32 | slab_gen u32 |
@@ -78,13 +80,14 @@ impl Entry {
     }
 
     /// The entry for a block found at `offset` of a mapped arena, if a whole, intact block is there. Its time range is
-    /// the block's clamped into `day`: a stray date stays in the row (lossless), and readers clamp a row's time into its
-    /// entry's range.
+    /// the block's clamped into `[start_ts, start_ts + span_secs - 1]`: a stray date stays in the row (lossless), and
+    /// readers clamp a row's time into its entry's range.
     fn of_block(
         map: &[u8],
         offset: u64,
         seq: u32,
-        day: i64,
+        start_ts: i64,
+        span_secs: i64,
         mut pacer: Option<&mut RecoveryReadPacer>,
     ) -> Option<Entry> {
         let at = usize::try_from(offset).ok()?;
@@ -111,20 +114,21 @@ impl Entry {
         if !intact {
             return None;
         }
-        Some(Self::from_view(view, offset, seq, day))
+        Some(Self::from_view(view, offset, seq, start_ts, span_secs))
     }
 
-    fn from_view(view: NxvBlockView<'_>, offset: u64, seq: u32, day: i64) -> Entry {
+    fn from_view(view: NxvBlockView<'_>, offset: u64, seq: u32, start_ts: i64, span_secs: i64) -> Entry {
         let h = view.header;
         let meta = view.store_meta();
+        let end_ts = start_ts.saturating_add(span_secs.max(1) - 1);
         Entry {
             offset,
             len: h.total_block_bytes,
             rows: h.row_count,
             min_art: h.min_art_num,
             max_art: h.max_art_num,
-            min_ts: h.min_timestamp.clamp(day * DAY, day * DAY + DAY - 1),
-            max_ts: h.max_timestamp.clamp(day * DAY, day * DAY + DAY - 1),
+            min_ts: h.min_timestamp.clamp(start_ts, end_ts),
+            max_ts: h.max_timestamp.clamp(start_ts, end_ts),
             seq,
             slab_gen: meta.slab_gen,
             server: meta.server_id,
@@ -134,14 +138,19 @@ impl Entry {
     }
 }
 
-/// The entry a new block gets, given where it goes (`offset`, `seq`); None when it isn't a block.
+/// The entry a new block gets, given where it goes (`offset`, `seq`) in a legacy day segment; None when it isn't a block.
 pub fn entry_for(block: &[u8], offset: u64, seq: u32, day: i64) -> Option<Entry> {
+    entry_for_span(block, offset, seq, day * DAY, DAY)
+}
+
+/// The entry a new block gets, given where it goes (`offset`, `seq`) and its bucket span; None when it isn't a block.
+pub fn entry_for_span(block: &[u8], offset: u64, seq: u32, start_ts: i64, span_secs: i64) -> Option<Entry> {
     let aligned = nntp_xover_engine::container::AlignedBytes::from_slice(block);
     let view = NxvBlockView::from_mmap_slice(&aligned).ok()?;
     if !view.verify_body() || (view.is_cold() && view.verify_cold_body().is_err()) {
         return None;
     }
-    Some(Entry::from_view(view, offset, seq, day))
+    Some(Entry::from_view(view, offset, seq, start_ts, span_secs))
 }
 
 struct Writer {
@@ -166,6 +175,10 @@ pub struct View {
 }
 
 pub struct Segment {
+    /// UTC start timestamp of this segment's bucket
+    pub start_ts: i64,
+    /// Duration of this segment's bucket in seconds
+    pub span_secs: i64,
     /// days since the epoch (UTC)
     pub day: i64,
     pub arena_path: PathBuf,
@@ -273,34 +286,102 @@ pub fn parse_day_name(name: &str) -> Option<i64> {
     Some(nntp_xover_engine::date::days_from_civil(y, m, d))
 }
 
+pub fn segment_name(start_ts: i64, span_secs: i64) -> String {
+    if span_secs == DAY && start_ts.rem_euclid(DAY) == 0 {
+        return day_name(start_ts.div_euclid(DAY));
+    }
+    let day = start_ts.div_euclid(DAY);
+    let sod = start_ts.rem_euclid(DAY);
+    let (y, m, d) = nntp_xover_engine::date::civil_from_days(day);
+    let hh = sod / 3600;
+    let mm = (sod % 3600) / 60;
+    let ss = sod % 60;
+    if span_secs > 0 && span_secs % 60 == 0 && ss == 0 {
+        format!("{y:04}-{m:02}-{d:02}T{hh:02}{mm:02}p{}m", span_secs / 60)
+    } else {
+        format!("{y:04}-{m:02}-{d:02}T{hh:02}{mm:02}{ss:02}s{span_secs}")
+    }
+}
+
+pub fn parse_segment_name(stem: &str) -> Option<(i64, i64)> {
+    if !stem.contains('T') {
+        return parse_day_name(stem).map(|day| (day * DAY, DAY));
+    }
+    let (date_part, rest) = stem.split_once('T')?;
+    let day = parse_day_name(date_part)?;
+    let (time_part, span_secs) = if let Some((tp, dur)) = rest.split_once('p') {
+        let span = if let Some(mins) = dur.strip_suffix('m') {
+            mins.parse::<i64>().ok()?.checked_mul(60)?
+        } else {
+            dur.strip_suffix('s')?.parse::<i64>().ok()?
+        };
+        (tp, span)
+    } else if let Some((tp, secs)) = rest.split_once('s') {
+        (tp, secs.parse::<i64>().ok()?)
+    } else {
+        return None;
+    };
+    if !(1..=DAY).contains(&span_secs) || !time_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (hh, mm, ss): (i64, i64, i64) = match time_part.len() {
+        4 => (time_part[0..2].parse().ok()?, time_part[2..4].parse().ok()?, 0),
+        6 => (time_part[0..2].parse().ok()?, time_part[2..4].parse().ok()?, time_part[4..6].parse().ok()?),
+        _ => return None,
+    };
+    if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+        return None;
+    }
+    let sod = hh * 3600 + mm * 60 + ss;
+    Some((day * DAY + sod, span_secs))
+}
+
 impl Segment {
-    /// Opens (making if need be) the segment of `day` in `dir`, healing what a crash left: a torn manifest tail, entries
-    /// past the last intact block, intact blocks the manifest never got, and a torn arena tail.
+    /// Opens (making if need be) the legacy day segment of `day` in `dir`, healing what a crash left.
     pub fn open(dir: &Path, day: i64) -> Result<(Arc<Segment>, Healed)> {
-        Self::open_with_mapping(dir, day, false)
+        Self::open_bucket(dir, day * DAY, DAY)
     }
+
+    pub fn open_bucket(dir: &Path, start_ts: i64, span_secs: i64) -> Result<(Arc<Segment>, Healed)> {
+        Self::open_bucket_with_mapping(dir, start_ts, span_secs, false)
+    }
+
     pub(crate) fn open_with_mapping(dir: &Path, day: i64, bounded_maps: bool) -> Result<(Arc<Segment>, Healed)> {
-        Self::open_with_recovery_read(dir, day, bounded_maps, None)
+        Self::open_bucket_with_mapping(dir, day * DAY, DAY, bounded_maps)
     }
-    pub(super) fn open_with_recovery_read(
+
+    pub(crate) fn open_bucket_with_mapping(
         dir: &Path,
-        day: i64,
+        start_ts: i64,
+        span_secs: i64,
+        bounded_maps: bool,
+    ) -> Result<(Arc<Segment>, Healed)> {
+        Self::open_bucket_with_recovery_read(dir, start_ts, span_secs, bounded_maps, None)
+    }
+
+    pub(super) fn open_bucket_with_recovery_read(
+        dir: &Path,
+        start_ts: i64,
+        span_secs: i64,
         bounded_maps: bool,
         pacer: Option<&mut RecoveryReadPacer>,
     ) -> Result<(Arc<Segment>, Healed)> {
+        anyhow::ensure!((1..=DAY).contains(&span_secs), "invalid segment span_secs: {span_secs}");
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        let name = day_name(day);
+        let name = segment_name(start_ts, span_secs);
         let arena_path = dir.join(format!("{name}.nxv"));
         let index_path = dir.join(format!("{name}.nxvi"));
         let rw = |p: &Path| OpenOptions::new().create(true).read(true).write(true).truncate(false).open(p);
         let arena = rw(&arena_path).with_context(|| format!("opening {}", arena_path.display()))?;
         let index = rw(&index_path).with_context(|| format!("opening {}", index_path.display()))?;
         let identity = file_identity(&arena)?;
-        let (entries, arena_len, healed) = heal(&arena, &index, day, pacer)?;
+        let (entries, arena_len, healed) = heal(&arena, &index, start_ts, span_secs, pacer)?;
         let map = if bounded_maps { None } else { map_arena(&arena, arena_len)? };
         let committed = entries.iter().map(|e| (e.server, e.slab_gen)).collect();
         let seg = Segment {
-            day,
+            start_ts,
+            span_secs,
+            day: start_ts.div_euclid(DAY),
             arena_path,
             index_path,
             identity,
@@ -363,7 +444,8 @@ impl Segment {
         }
         let offset = w.arena_tail;
         let seq = w.next_seq;
-        let entry = entry_for(block, offset, seq, self.day).context("not an intact .nxv block")?;
+        let entry =
+            entry_for_span(block, offset, seq, self.start_ts, self.span_secs).context("not an intact .nxv block")?;
         w.arena_tail += block.len() as u64;
         w.index_tail += ENTRY_LEN as u64;
         w.next_seq += 1;
@@ -474,7 +556,8 @@ fn recovery_entry(
     arena_len: u64,
     offset: u64,
     seq: u32,
-    day: i64,
+    start_ts: i64,
+    span_secs: i64,
     mut pacer: Option<&mut RecoveryReadPacer>,
 ) -> Result<Option<Entry>> {
     if arena_len.saturating_sub(offset) < 64 {
@@ -492,7 +575,7 @@ fn recovery_entry(
     // SAFETY: recovery is exclusive, and no truncation happens until this
     // single-block mapping has been dropped by returning from this helper.
     let map = unsafe { MmapOptions::new().offset(offset).len(len).map(arena)? };
-    Ok(Entry::of_block(&map, 0, seq, day, pacer).map(|mut entry| {
+    Ok(Entry::of_block(&map, 0, seq, start_ts, span_secs, pacer).map(|mut entry| {
         entry.offset = offset;
         entry
     }))
@@ -502,7 +585,8 @@ fn recovery_entry(
 fn heal(
     arena: &File,
     index: &File,
-    day: i64,
+    start_ts: i64,
+    span_secs: i64,
     mut pacer: Option<&mut RecoveryReadPacer>,
 ) -> Result<(Vec<Entry>, u64, Healed)> {
     let arena_len = arena.metadata()?.len();
@@ -545,7 +629,7 @@ fn heal(
     // Recovery faults in at most one block, then unmaps it before inspecting
     // the next tail block. A large roll-forward cannot retain arena-wide RSS.
     if let Some(last) = entries.last().copied()
-        && recovery_entry(arena, arena_len, last.offset, last.seq, day, pacer.as_deref_mut())?.is_none()
+        && recovery_entry(arena, arena_len, last.offset, last.seq, start_ts, span_secs, pacer.as_deref_mut())?.is_none()
     {
         entries.pop();
         healed.dropped_entries += 1;
@@ -553,7 +637,7 @@ fn heal(
         end = last.offset;
     }
     while end < arena_len {
-        match recovery_entry(arena, arena_len, end, entries.len() as u32, day, pacer.as_deref_mut())? {
+        match recovery_entry(arena, arena_len, end, entries.len() as u32, start_ts, span_secs, pacer.as_deref_mut())? {
             Some(entry) => {
                 end += u64::from(entry.len);
                 entries.push(entry);
@@ -678,6 +762,26 @@ mod tests {
         assert_eq!(day_name(d), "2026-11-08");
         assert_eq!(parse_day_name("2026-13-01"), None);
         assert_eq!(parse_day_name("x"), None);
+    }
+
+    #[test]
+    fn subday_segment_names_round_trip() {
+        let d = parse_day_name("2026-11-08").unwrap();
+        assert_eq!(segment_name(d * DAY, DAY), "2026-11-08");
+        assert_eq!(parse_segment_name("2026-11-08"), Some((d * DAY, DAY)));
+
+        let ts = d * DAY + 14 * 3600;
+        let name = segment_name(ts, 3600);
+        assert_eq!(name, "2026-11-08T1400p60m");
+        assert_eq!(parse_segment_name(&name), Some((ts, 3600)));
+
+        let ts_sec = d * DAY + 14 * 3600 + 30;
+        let name_sec = segment_name(ts_sec, 305);
+        assert_eq!(name_sec, "2026-11-08T140030s305");
+        assert_eq!(parse_segment_name(&name_sec), Some((ts_sec, 305)));
+
+        assert_eq!(parse_segment_name("2026-11-08T2400p60m"), None);
+        assert_eq!(parse_segment_name("2026-11-08T1400p0m"), None);
     }
 
     #[test]

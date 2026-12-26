@@ -1334,31 +1334,34 @@ async fn native_release_reaper(
             let sweep_schema = schema.clone();
             let res = tokio::task::spawn_blocking(move || {
                 let mut c = cursor;
+                let now = chrono::Utc::now().timestamp();
                 let out = sweep_owner.with(|client| {
-                    let now = chrono::Utc::now().timestamp();
                     crate::pg::reaper::sweep_once(client, &retention, settle_secs, now, &mut c, &sweep_owner.stop)
                 });
-                let out = out.map(|mut stats| {
-                    if !sweep_owner.stop.load(Ordering::Acquire)
+                let out = out.map(|stats| {
+                    let article_report = if !sweep_owner.stop.load(Ordering::Acquire)
                         && let Some(store) = crate::article_local::of_schema(&sweep_schema)
                     {
-                        match store.vacuum_if_wanted() {
-                            Ok(pages) => stats.vacuum_pages += pages,
-                            Err(error) => eprintln!("[REAPER] article_local incremental vacuum failed: {error}"),
-                        }
-                    }
-                    stats
+                        store.retention_sweep(now)
+                    } else {
+                        Default::default()
+                    };
+                    (stats, article_report)
                 });
                 (out, c)
             })
             .await;
             match res {
-                Ok((Ok(stats), next_cursor)) => {
+                Ok((Ok((stats, article_report)), next_cursor)) => {
                     cursor = next_cursor;
-                    if stats.deleted() > 0 || stats.vacuum_pages > 0 {
+                    if stats.deleted() > 0 || article_report.expired_segments > 0 {
                         println!(
-                            "[REAPER] pruned dead_incomplete={} unnamed={} processed_complete={} vacuum_pages={}",
-                            stats.dead_incomplete, stats.unnamed, stats.processed_complete, stats.vacuum_pages,
+                            "[REAPER] pruned dead_incomplete={} unnamed={} processed_complete={} article_expired_segments={} article_freed_bytes={}",
+                            stats.dead_incomplete,
+                            stats.unnamed,
+                            stats.processed_complete,
+                            article_report.expired_segments,
+                            article_report.freed_bytes,
                         );
                     }
                 }

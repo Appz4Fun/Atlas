@@ -1,9 +1,13 @@
 //! What the inferred, repair and Spotnet services ask the local article store.
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
 use anyhow::Result;
-use rusqlite::{OptionalExtension, params};
 
 use super::Store;
+use super::format::{self, BlockView};
+use super::store::is_row_active;
 
 /// One article of a file as the inferred-parts proof reads it. A message id
 /// longer than `longest` stays in the store and only its length comes back.
@@ -15,18 +19,11 @@ pub(crate) struct ProofRow {
     pub message_id_len: i64,
 }
 
-fn proof_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProofRow> {
-    Ok(ProofRow { release_id: row.get(0)?, part: row.get(1)?, message_id: row.get(2)?, message_id_len: row.get(3)? })
-}
-
-const PROOF: &str =
-    "select release_id, part, case when length(message_id) <= ?2 then message_id end, length(message_id) from segments";
-
 impl Store {
     /// A file's articles in the order of the `(file_id, part)` index:
     /// unnumbered parts first, then by part, release and message id. `after`
     /// is the `(part, release_id, message_id)` of the last row of the page
-    /// before, so each page is one index seek however large the file is.
+    /// before, so each page seeks cleanly.
     pub(crate) fn proof_page(
         &self,
         file: i64,
@@ -34,118 +31,310 @@ impl Store {
         after: Option<(Option<i64>, i64, &[u8])>,
         limit: usize,
     ) -> Result<Vec<ProofRow>> {
-        let conn = self.home(file)?.lock()?;
-        let numbered = |limit: usize| -> Result<Vec<ProofRow>> {
-            let mut read = conn.prepare_cached(&format!(
-                "{PROOF} where file_id = ?1 and part is not null order by part, release_id, message_id limit ?3"
-            ))?;
-            Ok(read
-                .query_map(params![file, longest, limit as i64], proof_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok(Vec::new());
         };
-        match after {
-            None => {
-                let mut read = conn.prepare_cached(&format!(
-                    "{PROOF} where file_id = ?1 order by part, release_id, message_id limit ?3"
-                ))?;
-                Ok(read
-                    .query_map(params![file, longest, limit as i64], proof_row)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
-            }
-            Some((None, release, id)) => {
-                let mut rows = {
-                    let mut read = conn.prepare_cached(&format!(
-                        "{PROOF} where file_id = ?1 and part is null and (release_id, message_id) > (?3, ?4)
-                         order by release_id, message_id limit ?5"
-                    ))?;
-                    read.query_map(params![file, longest, release, id, limit as i64], proof_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                if rows.len() < limit {
-                    rows.extend(numbered(limit - rows.len())?);
+        let rewrites = self.has_rewrites();
+
+        let mut raw_blocks = Vec::with_capacity(blocks.len());
+        for target in blocks {
+            raw_blocks.push((target.entry.op_id, format::read_block_bytes(&target.file.nxv_read, &target.entry)?));
+        }
+
+        if rewrites {
+            let mut rows = Vec::new();
+            for (op_id, raw) in &raw_blocks {
+                let view = BlockView::parse(raw)?;
+                for pos in view.file_order_range(file) {
+                    let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                    if !is_row_active(&aborted, &retracted, slot.release_id, *op_id) {
+                        continue;
+                    }
+                    let mid = self.effective_mid(slot.release_id, view.row_message_id(&slot)).into_owned();
+                    let ok = match after {
+                        None => true,
+                        Some((ap, ar, aid)) => (slot.part, slot.release_id, mid.as_slice()) > (ap, ar, aid),
+                    };
+                    if ok {
+                        let len = mid.len() as i64;
+                        rows.push((
+                            (slot.part, slot.release_id, mid.clone()),
+                            ProofRow {
+                                release_id: slot.release_id,
+                                part: slot.part,
+                                message_id: (len <= longest).then_some(mid),
+                                message_id_len: len,
+                            },
+                        ));
+                    }
                 }
-                Ok(rows)
             }
-            Some((Some(part), release, id)) => {
-                let mut read = conn.prepare_cached(&format!(
-                    "{PROOF} where file_id = ?1 and (part, release_id, message_id) > (?3, ?4, ?5)
-                     order by part, release_id, message_id limit ?6"
-                ))?;
-                Ok(read
-                    .query_map(params![file, longest, part, release, id, limit as i64], proof_row)?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows.dedup_by(|a, b| a.0 == b.0);
+            rows.truncate(limit);
+            return Ok(rows.into_iter().map(|(_, r)| r).collect());
+        }
+
+        let views: Vec<(u64, BlockView<'_>)> =
+            raw_blocks.iter().map(|(op_id, raw)| Ok((*op_id, BlockView::parse(raw)?))).collect::<Result<Vec<_>>>()?;
+
+        #[derive(Eq, PartialEq)]
+        struct Cursor<'a> {
+            part: Option<i64>,
+            release_id: i64,
+            mid: &'a [u8],
+            bidx: usize,
+            pos: usize,
+            end: usize,
+        }
+        impl Ord for Cursor<'_> {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                (self.part, self.release_id, self.mid)
+                    .cmp(&(other.part, other.release_id, other.mid))
+                    .then_with(|| self.bidx.cmp(&other.bidx))
             }
         }
+        impl PartialOrd for Cursor<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        let next_matching = |bidx: usize, start: usize, end: usize| -> Option<Cursor<'_>> {
+            let (op_id, view) = &views[bidx];
+            let mut pos = start;
+            while pos < end {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if is_row_active(&aborted, &retracted, slot.release_id, *op_id) {
+                    let mid = view.row_message_id(&slot);
+                    if after.is_none_or(|(ap, ar, aid)| (slot.part, slot.release_id, mid) > (ap, ar, aid)) {
+                        return Some(Cursor { part: slot.part, release_id: slot.release_id, mid, bidx, pos, end });
+                    }
+                }
+                pos += 1;
+            }
+            None
+        };
+
+        let mut heap = BinaryHeap::new();
+        for (bidx, (_op_id, view)) in views.iter().enumerate() {
+            let range = view.file_order_range(file);
+            let start = match after {
+                Some((ap, ar, aid)) => format::partition_point(range.start, range.end, |pos| {
+                    let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                    (slot.part, slot.release_id, view.row_message_id(&slot)) <= (ap, ar, aid)
+                }),
+                None => range.start,
+            };
+            if let Some(cur) = next_matching(bidx, start, range.end) {
+                heap.push(Reverse(cur));
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut last_key: Option<(Option<i64>, i64, Vec<u8>)> = None;
+        while let Some(Reverse(cur)) = heap.pop() {
+            let is_dup = last_key
+                .as_ref()
+                .is_some_and(|(p, r, m)| *p == cur.part && *r == cur.release_id && m.as_slice() == cur.mid);
+            if !is_dup {
+                last_key = Some((cur.part, cur.release_id, cur.mid.to_vec()));
+                let len = cur.mid.len() as i64;
+                out.push(ProofRow {
+                    release_id: cur.release_id,
+                    part: cur.part,
+                    message_id: (len <= longest).then(|| cur.mid.to_vec()),
+                    message_id_len: len,
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            if let Some(next) = next_matching(cur.bidx, cur.pos + 1, cur.end) {
+                heap.push(Reverse(next));
+            }
+        }
+        Ok(out)
     }
 
     /// The article size a file has most often, the larger of two equally
     /// common ones. `except` leaves out the articles of that one part number.
     pub(crate) fn common_bytes(&self, file: i64, except: Option<i64>) -> Result<Option<i64>> {
-        let conn = self.home(file)?.lock()?;
-        Ok(match except {
-            Some(part) => conn
-                .prepare_cached(
-                    "select bytes from segments where file_id = ?1 and part is not ?2
-                     group by bytes order by count(*) desc, bytes desc limit 1",
-                )?
-                .query_row(params![file, part], |row| row.get(0))
-                .optional()?,
-            None => conn
-                .prepare_cached(
-                    "select bytes from segments where file_id = ?1 group by bytes order by count(*) desc, bytes desc limit 1",
-                )?
-                .query_row(params![file], |row| row.get(0))
-                .optional()?,
-        })
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok(None);
+        };
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for target in blocks {
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for pos in view.file_order_range(file) {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if !is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    continue;
+                }
+                if except.is_some_and(|p| slot.part == Some(p)) {
+                    continue;
+                }
+                *counts.entry(slot.bytes).or_insert(0) += 1;
+            }
+        }
+        Ok(counts.into_iter().max_by_key(|&(bytes, count)| (count, bytes)).map(|(bytes, _)| bytes))
     }
 
     /// The highest and the lowest part number a file has within `0..=max_part`,
     /// the range `file_parts` kept.
     pub(crate) fn file_part_bounds(&self, file: i64, max_part: i64) -> Result<(Option<i64>, Option<i64>)> {
-        let conn = self.home(file)?.lock()?;
-        let mut read = conn
-            .prepare_cached("select max(part), min(part) from segments where file_id = ?1 and part between 0 and ?2")?;
-        Ok(read.query_row(params![file, max_part], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        if max_part < 0 {
+            return Ok((None, None));
+        }
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok((None, None));
+        };
+        let mut max_p: Option<i64> = None;
+        let mut min_p: Option<i64> = None;
+        for target in blocks {
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for pos in view.file_order_range(file) {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if !is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    continue;
+                }
+                if let Some(p) = slot.part.filter(|&p| (0..=max_part).contains(&p)) {
+                    max_p = Some(max_p.map_or(p, |cur| cur.max(p)));
+                    min_p = Some(min_p.map_or(p, |cur| cur.min(p)));
+                }
+            }
+        }
+        Ok((max_p, min_p))
     }
 
     /// The distinct part numbers a file has above `after` and within
     /// `0..=max_part`, ascending: a page of what `file_parts` kept.
     pub(crate) fn file_parts_within(&self, file: i64, after: i64, max_part: i64, limit: usize) -> Result<Vec<i64>> {
-        let conn = self.home(file)?.lock()?;
-        let mut read = conn.prepare_cached(
-            "select distinct part from segments where file_id = ?1 and part > ?2 and part between 0 and ?3
-             order by part limit ?4",
-        )?;
-        Ok(read
-            .query_map(params![file, after, max_part, limit as i64], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
+        if limit == 0 || max_part < 0 || after >= max_part {
+            return Ok(Vec::new());
+        }
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok(Vec::new());
+        };
+        let mut parts = Vec::new();
+        for target in blocks {
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for pos in view.file_order_range(file) {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if !is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    continue;
+                }
+                if let Some(p) = slot.part.filter(|&p| p > after && (0..=max_part).contains(&p)) {
+                    parts.push(p);
+                }
+            }
+        }
+        parts.sort_unstable();
+        parts.dedup();
+        parts.truncate(limit);
+        Ok(parts)
     }
 
     /// The bytes of every article one file of a release has; 0 when it has none.
     pub(crate) fn file_bytes(&self, release: i64, file: i64) -> Result<i64> {
-        let conn = self.on(release).lock()?;
-        let mut read =
-            conn.prepare_cached("select coalesce(sum(bytes), 0) from segments where file_id = ?1 and release_id = ?2")?;
-        Ok(read.query_row(params![file, release], |row| row.get(0))?)
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok(0);
+        };
+        let mut sum = 0i64;
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for pos in view.file_order_range(file) {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if slot.release_id == release
+                    && is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id)
+                {
+                    sum = sum.saturating_add(slot.bytes);
+                }
+            }
+        }
+        Ok(sum)
     }
 
     /// For each message id, the file of `release` that has that article.
     pub(crate) fn files_of(&self, release: i64, message_ids: &[Vec<u8>]) -> Result<Vec<Option<i64>>> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached("select file_id from segments where release_id = ?1 and message_id = ?2")?;
-        message_ids.iter().map(|id| Ok(read.query_row(params![release, id], |row| row.get(0)).optional()?)).collect()
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rel_set = HashSet::from([release]);
+        let (targets, aborted, retracted) = self.snapshot_release_targets(&rel_set)?;
+        let Some(blocks) = targets.get(&release) else {
+            return Ok(vec![None; message_ids.len()]);
+        };
+        let mut answers = vec![None; message_ids.len()];
+        let rewrites = self.has_rewrites();
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for (idx, id) in message_ids.iter().enumerate() {
+                if answers[idx].is_some() {
+                    continue;
+                }
+                if rewrites {
+                    for i in view.release_row_range(release) {
+                        let slot = view.row_at(i);
+                        if self.effective_mid(release, view.row_message_id(&slot)).as_ref() == id.as_slice() {
+                            answers[idx] = Some(slot.file_id);
+                            break;
+                        }
+                    }
+                } else if let Some(slot) = view.find_row(release, id) {
+                    answers[idx] = Some(slot.file_id);
+                }
+            }
+        }
+        Ok(answers)
     }
 
     /// Whether the store holds no article and no envelope at all.
     pub(crate) fn holds_nothing(&self) -> Result<bool> {
-        for shard in self.shards() {
-            let empty: bool = shard.lock()?.query_row(
-                "select not exists(select 1 from segments) and not exists(select 1 from envelopes)",
-                [],
-                |row| row.get(0),
-            )?;
-            if !empty {
+        let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
+        for (target, releases) in blocks {
+            if aborted.contains(&target.entry.op_id) {
+                continue;
+            }
+            let has_retracted =
+                releases.iter().any(|r| retracted.get(r).is_some_and(|&max_op| target.entry.op_id <= max_op));
+            if !has_retracted && (target.entry.row_count > 0 || target.entry.envelope_count > 0) {
                 return Ok(false);
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for i in 0..view.row_count() {
+                let slot = view.row_at(i);
+                if is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    return Ok(false);
+                }
+            }
+            for i in 0..view.envelope_count() {
+                let slot = view.envelope_at(i);
+                if is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id)
+                    && !self.is_envelope_forgotten(slot.release_id, view.envelope_message_id(&slot))
+                {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -153,9 +342,26 @@ impl Store {
 
     /// How many articles the store holds.
     pub(crate) fn segment_count(&self) -> Result<i64> {
-        let mut count = 0;
-        for shard in self.shards() {
-            count += shard.lock()?.query_row("select count(*) from segments", [], |row| row.get::<_, i64>(0))?;
+        let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
+        let mut count = 0i64;
+        for (target, releases) in blocks {
+            if aborted.contains(&target.entry.op_id) {
+                continue;
+            }
+            let has_retracted =
+                releases.iter().any(|r| retracted.get(r).is_some_and(|&max_op| target.entry.op_id <= max_op));
+            if !has_retracted {
+                count = count.saturating_add(i64::from(target.entry.row_count));
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for i in 0..view.row_count() {
+                let slot = view.row_at(i);
+                if is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    count += 1;
+                }
+            }
         }
         Ok(count)
     }
@@ -178,27 +384,32 @@ impl Store {
     /// id, from the local store when the schema has one and from PostgreSQL
     /// otherwise: what a fixture's `select .. from segments` asked.
     pub(crate) fn articles_for_test(client: &mut impl postgres::GenericClient) -> Vec<TestArticle> {
-        let names: std::collections::HashMap<i64, Vec<u8>> = client
+        let names: HashMap<i64, Vec<u8>> = client
             .query("select id, original_filename from files", &[])
             .unwrap()
             .into_iter()
             .map(|row| (row.get(0), row.get::<_, Option<Vec<u8>>>(1).unwrap_or_default()))
             .collect();
         let rows: Vec<(i64, i64, Vec<u8>, Option<i64>)> = match super::of(client).unwrap() {
-            // every file of the store, merged back into one order
             Some(store) => {
+                let (blocks, aborted, retracted) = store.snapshot_all_blocks().unwrap();
                 let mut rows = Vec::new();
-                for shard in store.shards() {
-                    let conn = shard.lock().unwrap();
-                    let mut read = conn.prepare("select release_id, file_id, message_id, part from segments").unwrap();
-                    rows.extend(
-                        read.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-                            .unwrap()
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                            .unwrap(),
-                    );
+                for (target, _rels) in blocks {
+                    if aborted.contains(&target.entry.op_id) {
+                        continue;
+                    }
+                    let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry).unwrap();
+                    let view = BlockView::parse(&bytes).unwrap();
+                    for i in 0..view.row_count() {
+                        let slot = view.row_at(i);
+                        if !is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                            continue;
+                        }
+                        let mid = store.effective_mid(slot.release_id, view.row_message_id(&slot)).into_owned();
+                        rows.push((slot.release_id, slot.file_id, mid, slot.part));
+                    }
                 }
-                rows.sort_by(|a: &(i64, i64, Vec<u8>, Option<i64>), b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+                rows.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
                 rows
             }
             None => client
@@ -255,7 +466,6 @@ mod tests {
         let ids: Vec<Vec<u8>> = (0..40).map(|n| format!("<{n:02}>").into_bytes()).collect();
         let mut rows =
             vec![row(1, 7, b"<none-b>", None, 1), row(1, 7, b"<none-a>", None, 1), row(1, 7, &long, Some(2), 1)];
-        // duplicate parts, and another file of the same release in between
         rows.extend(
             ids.iter().enumerate().map(|(n, id)| row(1, if n % 5 == 4 { 8 } else { 7 }, id, Some(n as i64 / 3), 1)),
         );
@@ -308,7 +518,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.common_bytes(7, None).unwrap(), Some(90));
-        // an unnumbered article is distinct from every part number, as in PostgreSQL
         assert_eq!(store.common_bytes(7, Some(3)).unwrap(), Some(700));
         assert_eq!(store.common_bytes(7, Some(9)).unwrap(), Some(90));
         assert_eq!(store.common_bytes(8, Some(4)).unwrap(), None);

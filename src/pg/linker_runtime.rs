@@ -21,7 +21,7 @@ impl Drop for Guard {
         // advisory-lock session after the background owner stops.
         // Replace atomically, with no age-retention fallback window during a
         // database outage. This callback holds no Db or ownership session.
-        self.0.set_linker_coverage(Some(Arc::new(|_, _, _, _| Ok(false))));
+        self.0.set_linker_coverage(Some(Arc::new(|_, _, _, _, _| Ok(false))));
         ACTIVE.store(false, Ordering::Release);
     }
 }
@@ -182,8 +182,10 @@ pub(crate) async fn run(db: Db, store: Arc<Store>, stopping: impl Fn() -> bool) 
     ACTIVE.store(true, Ordering::Release);
     let _guard = Guard(Arc::clone(&store));
     let coverage_db = db.clone();
-    store.set_linker_coverage(Some(Arc::new(move |group, day, generation, count| {
-        on_native_db_sync(&coverage_db, |c| super::linker_stage::covered(c, group, day, generation, count))
+    store.set_linker_coverage(Some(Arc::new(move |group, start_ts, span_secs, generation, count| {
+        on_native_db_sync(&coverage_db, |c| {
+            super::linker_stage::covered_span(c, group, start_ts, span_secs, generation, count)
+        })
     })));
     let session_now = chrono::Utc::now().timestamp();
     let mut metadata_expired = false;
@@ -463,7 +465,7 @@ mod tests {
         let proceed = std::sync::Mutex::new(proceed);
         let captured = Arc::new(());
         let token = captured.clone();
-        store.set_linker_coverage(Some(Arc::new(move |_, _, _, _| {
+        store.set_linker_coverage(Some(Arc::new(move |_, _, _, _, _| {
             let _ = &token;
             entered.send(()).unwrap();
             proceed.lock().unwrap().recv().unwrap();
@@ -482,15 +484,15 @@ mod tests {
             store.housekeeping();
         }
         assert!(
-            store.segment_snapshot("group.example", 1).unwrap().is_some(),
+            store.bucket_snapshot("group.example", 86_400 + 3 * 3600, 3600).unwrap().is_some(),
             "aged durable input expired during pause"
         );
-        store.set_linker_coverage(Some(Arc::new(|_, _, _, _| Ok(true))));
+        store.set_linker_coverage(Some(Arc::new(|_, _, _, _, _| Ok(true))));
         for _ in 0..3 {
             store.housekeeping();
         }
         assert!(
-            store.segment_snapshot("group.example", 1).unwrap().is_none(),
+            store.bucket_snapshot("group.example", 86_400 + 3 * 3600, 3600).unwrap().is_none(),
             "healthy coverage was pinned indefinitely"
         );
     }
@@ -674,7 +676,7 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(cache.verifications, 2);
+            assert_eq!(cache.verifications, 6);
         });
         let mut audit = schema.pool.get().unwrap();
         let phases =
@@ -838,7 +840,7 @@ mod tests {
             store.tick().unwrap();
             ticket.wait(Duration::from_secs(5)).unwrap();
             store.close().unwrap();
-            assert_eq!(store.segment_snapshot("a.example", 1).unwrap().unwrap().count, blocks);
+            assert_eq!(store.bucket_snapshot("a.example", 27 * 3600, 3600).unwrap().unwrap().count, blocks);
             let state = dir.path().join("_state");
             std::fs::create_dir_all(&state).unwrap();
             std::fs::write(state.join("linker.rec"), "L\t-14\t100\nC\t1\t1\ta.example\nE\n").unwrap();
@@ -1066,11 +1068,11 @@ mod tests {
                 let count = on_native_db(&db, |c| Ok(crate::pg::testing::articles(c))).await.unwrap();
                 assert_eq!(count, expected);
                 if expected == 12 {
-                    assert_eq!(source_cache.verifications, 1, "normal row pages rehashed the same raw block");
+                    assert_eq!(source_cache.verifications, 2, "normal row pages rehashed the same raw block");
                     let callback_db = db.clone();
-                    store.set_linker_coverage(Some(Arc::new(move |group, day, generation, count| {
+                    store.set_linker_coverage(Some(Arc::new(move |group, start_ts, span_secs, generation, count| {
                         on_native_db_sync(&callback_db, |c| {
-                            super::super::linker_stage::covered(c, group, day, generation, count)
+                            super::super::linker_stage::covered_span(c, group, start_ts, span_secs, generation, count)
                         })
                     })));
                     store.set_keep(KeepSet { live_from: 100, ..KeepSet::default() });
@@ -1078,7 +1080,8 @@ mod tests {
                     for _ in 0..3 {
                         store.housekeeping();
                     }
-                    assert!(store.segment_snapshot("group.example", 1).unwrap().is_none());
+                    assert!(store.bucket_snapshot("group.example", 27 * 3600, 3600).unwrap().is_none());
+                    assert!(store.bucket_snapshot("group.example", 40 * 3600, 3600).unwrap().is_none());
                     store.set_linker_coverage(None);
                     for turn in 0..2000 {
                         assert!(turn < 1999, "completed epoch cleanup did not progress");
