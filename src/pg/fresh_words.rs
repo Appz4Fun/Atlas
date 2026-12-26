@@ -190,7 +190,8 @@ mod group_search_tests {
     #[test]
     #[ignore = "requires explicit isolated fresh schema, original owner, and owned Tantivy directory"]
     fn actual_pg_group_filter_keeps_tantivy_words_tags_and_case_sensitive_scope() {
-        let schema = pg::testing::Schema::native_writer().expect("explicit fresh schema");
+        // open_epoch initializes the catalogue key and needs a pristine schema.
+        let schema = pg::testing::Schema::new().expect("explicit fresh schema");
         let mut client = schema.pool.get().unwrap();
         client.query_one("select pg_advisory_lock(hashtext('atlas.indexer'),hashtext($1))", &[&schema.name]).unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -297,7 +298,8 @@ mod shipping_cache_title_tests {
     #[test]
     #[ignore = "requires explicit isolated PostgreSQL source and original-owner admission"]
     fn native_word_rows_use_only_applicable_decoded_pg_cache_titles() {
-        let schema = pg::testing::Schema::native_writer().expect("explicit isolated native PG schema");
+        // open_epoch initializes the catalogue key and needs a pristine schema.
+        let schema = pg::testing::Schema::new().expect("explicit isolated native PG schema");
         let mut client = schema.pool.get().unwrap();
         client.query_one("select pg_advisory_lock(hashtext('atlas.indexer'),hashtext($1))", &[&schema.name]).unwrap();
         let root = tempfile::tempdir().unwrap();

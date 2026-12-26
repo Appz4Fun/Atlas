@@ -161,7 +161,7 @@ fn untrusted_client_and_wrong_server_identity_fail_with_tls_causes() {
             write_frame(&mut stream, OP_STATS, &[])?;
             read_frame(&mut stream).map(|_| ())
         });
-        let error = result.err().expect("untrusted TLS identity must not reach STATS");
+        let error = result.expect_err("untrusted TLS identity must not reach STATS");
         assert!(
             error.get_ref().is_some()
                 || matches!(
@@ -382,4 +382,34 @@ fn malformed_success_reply_fences_client_but_complete_application_error_allows_r
     assert!(client.stream.is_some());
     let at = client.append(&[(7, b"after-error")]).unwrap();
     assert_eq!(client.read(&at).unwrap(), [b"after-error".to_vec()]);
+}
+
+#[test]
+fn metrics_header_limit_includes_the_final_blank_line() {
+    let fixture = Fixture::new();
+    let log = fixture.log();
+    let prefix = "GET /metrics?format=text HTTP/1.1\r\nX-Pad: ";
+    let end = "\r\n\r\n";
+    let padding = "x".repeat(8192 - prefix.len() - end.len());
+    let request = format!("{prefix}{padding}{end}");
+    let mut stream = io::Cursor::new(request.as_bytes().to_vec());
+    crate::metrics::answer(&log, &mut stream).unwrap();
+    let response = std::str::from_utf8(&stream.get_ref()[request.len()..]).unwrap();
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(headers.lines().any(|line| line == format!("Content-Length: {}", body.len())));
+    assert!(body.contains("sealed_log_bytes "));
+
+    for invalid in [
+        format!("{prefix}{padding}x{end}"),
+        "GET /metrics HTTP/1.1\r\nHost: x\r\n".to_owned(),
+        "GET /metrics HTTP/1.1".to_owned(),
+        "x".repeat(8193),
+        String::new(),
+    ] {
+        let mut stream = io::Cursor::new(invalid.as_bytes().to_vec());
+        let error = crate::metrics::answer(&log, &mut stream).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(stream.into_inner(), invalid.as_bytes());
+    }
 }
