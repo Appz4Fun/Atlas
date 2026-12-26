@@ -658,3 +658,11 @@ Donate to my Patreon to help with AI token cost and get prioritized features and
 **[https://www.patreon.com/cw/xbmc4lyfe](https://www.patreon.com/cw/xbmc4lyfe)**
 
 </div>
+
+### Recent overview lookup
+
+Set `ATLAS_OVERVIEW_SOURCES` to a JSON object such as `{"server-a":"source1","server-b":null}` before indexing. Keys are header-store server names. Omitted servers are excluded. A null value permits metadata with redacted provenance. Use unique opaque aliases of 1–64 ASCII letters, digits, underscores or hyphens. The endpoint requires the enabled header store, unrestricted catalogue mode and a nonempty API key. Use HTTPS.
+
+Send `POST /api/v1/overviews` with `Authorization: Bearer <api-key>` and JSON `{"ids":["<a@b>"]}`. Supply 1–24 exact bracketed Message-IDs up to 254 bytes each in at most 8192 bytes. The response is at most 512 KiB. The `results` array preserves order and duplicates. Each entry includes `id`, `status` and `observations`. An observation has `subject`, `poster`, original posting `date`, optional overview `bytes`, `source` and block publication time `at` in Unix seconds. Null means unknown or withheld.
+
+The selected catalogue keeps eight rotating pointers to newly published blocks. Reads inspect at most eight hot blocks of up to 4 MiB each and never contact a provider. Coverage can rotate away in seconds. The age limit is the shorter of configured retention and eight hours. Treat `unknown` (no match) and `incomplete` (some data unreadable) as inconclusive. An `observed` header cannot establish body availability. Only use explicitly mapped, fresh, timestamped sightings as weak hints. Keep STAT and BODY measurements separate and retain every eligible fallback.
