@@ -391,8 +391,8 @@ impl Harness {
         let (store, _) = crate::nxv_store::Store::open(crate::nxv_store::StoreConfig::new(&self.headers), keep)
             .expect("reopen actually sealed NXV");
         let mut rows = 0;
-        for (group, day, _) in store.segments() {
-            let (map, entries) = store.day_blocks(&group, day);
+        for (group, start_ts, span_secs, _) in store.bucket_segments() {
+            let (map, entries) = store.segment_blocks(&group, start_ts, span_secs);
             let map = map.expect("committed NXV mapping");
             for entry in entries {
                 let view = nntp_xover_engine::container::NxvBlockView::from_mmap_slice(&map[entry.offset as usize..])

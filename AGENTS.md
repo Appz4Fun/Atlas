@@ -23,11 +23,16 @@ rest listed in `src/app.rs`) are refused. Native code paths must not create any 
 
 What the data folder still holds and Atlas still uses:
 - **`config.toml`** (and `gemini.json`): settings and logins. Never commit them.
-- **`article-store/`** (`articles.db`, `articles.s{N}.db`): the local article store (`src/article_local/`), still SQLite.
-  Don't delete it: PostgreSQL counts the articles in it.
-- **`header-store/`**: one folder per PostgreSQL catalogue, `catalogs/<id>/`, with per-day `.nxv` header files by group
-  and the Tantivy word index under `_state/words`. Don't delete it: it holds articles that aren't linked into releases
-  yet, and nothing else has them.
+- **`article-store/`** (`store.meta`, `writer.lock`, `tx/`, `segments/*.nxv`, `segments/*.nxvi`): the local
+  append-only `.nxv`-style segmented article store (`src/article_local/`), using sub-day segments (`segment_hours = 1.0`)
+  and a calibrated `8.0`h default rolling retention window (`retention_hours = 8.0`, `sweep_interval_secs = 60`).
+  Legacy SQLite `articles.db` / `articles.s{N}.db` files are retired and never opened or migrated. Don't delete the
+  active `.nxv` `article-store/`: PostgreSQL counts the articles in it.
+- **`header-store/`**: one folder per PostgreSQL catalogue, `catalogs/<id>/`, with rolling sub-day `.nxv`/`.nxvi`
+  header segments by group (`segment_hours = 1.0`, calibrated `8.0`h default rolling retention window instead of UTC
+  day-boundary cutoffs) and the Tantivy word index under `_state/words` (which compacts deletions and garbage-collects
+  obsolete segment files as releases age out). Don't delete it: it holds articles that aren't linked into releases yet,
+  and nothing else has them.
 - **`posters/`**, **`covers/`**, **`stills/`**, **`images/`**: pictures. Posters are named by title
   (`{kind}_{tmdb_id}.jpg`), the others by content hash. Don't clear them to free space: getting the pictures back
   costs Usenet and API reads.

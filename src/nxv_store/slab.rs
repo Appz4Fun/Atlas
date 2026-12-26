@@ -1,7 +1,7 @@
-//! A slab: one server's rows of one group and one day, gathered in memory until they're sealed into a block. Its rows
-//! sit in one byte arena with an offset each (no allocation per row), and every row also goes to the slab's own log
-//! as a framed record, written and synced by the store's batcher, soo a crash before the seal loses nothing that a
-//! cursor moved past.
+//! A slab: one server's rows of one group and one time bucket, gathered in memory until they're sealed into a block.
+//! Its rows sit in one byte arena with an offset each (no allocation per row), and every row also goes to the slab's
+//! own log as a framed record, written and synced by the store's batcher, soo a crash before the seal loses nothing
+//! that a cursor moved past.
 //!
 //! A record is `[len u32][crc32 u32][ts i64][line]`, little-endian, the CRC over the timestamp and the line. Replay
 //! stops at the first record that is short or fails its CRC: a torn last row is dropped, never kept cut short.
@@ -18,17 +18,31 @@ use tokio::sync::OwnedSemaphorePermit;
 pub const MAX_LINE: usize = 1 << 20;
 const RECORD_HEAD: usize = 16;
 
-/// `slab-<server>-<day>-<gen>.log`
-pub fn log_name(server: u16, day: i64, slab_gen: u32) -> String {
-    format!("slab-{server}-{}-{slab_gen}.log", super::segment::day_name(day))
+const DAY: i64 = 86_400;
+
+/// `slab-<server>-<seg_name>-<gen>.log`
+pub fn log_name_bucket(server: u16, start_ts: i64, span_secs: i64, slab_gen: u32) -> String {
+    format!("slab-{server}-{}-{slab_gen}.log", super::segment::segment_name(start_ts, span_secs))
 }
 
-/// (server, day, gen) of a log's file name.
-pub fn parse_log_name(name: &str) -> Option<(u16, i64, u32)> {
+/// `slab-<server>-<day>-<gen>.log`
+pub fn log_name(server: u16, day: i64, slab_gen: u32) -> String {
+    log_name_bucket(server, day * DAY, DAY, slab_gen)
+}
+
+/// (server, start_ts, span_secs, gen) of a log's file name.
+pub fn parse_log_name_bucket(name: &str) -> Option<(u16, i64, i64, u32)> {
     let rest = name.strip_prefix("slab-")?.strip_suffix(".log")?;
     let (server, rest) = rest.split_once('-')?;
-    let (day, slab_gen) = rest.rsplit_once('-')?;
-    Some((server.parse().ok()?, super::segment::parse_day_name(day)?, slab_gen.parse().ok()?))
+    let (seg, slab_gen) = rest.rsplit_once('-')?;
+    let (start_ts, span_secs) = super::segment::parse_segment_name(seg)?;
+    Some((server.parse().ok()?, start_ts, span_secs, slab_gen.parse().ok()?))
+}
+
+/// (server, day, gen) of a legacy day log's file name.
+pub fn parse_log_name(name: &str) -> Option<(u16, i64, u32)> {
+    let (server, start_ts, span_secs, slab_gen) = parse_log_name_bucket(name)?;
+    (span_secs == DAY && start_ts.rem_euclid(DAY) == 0).then_some((server, start_ts.div_euclid(DAY), slab_gen))
 }
 
 /// One record's bytes appended to `out`.
@@ -99,6 +113,8 @@ pub fn art_of(line: &[u8]) -> Option<u64> {
 
 pub struct Slab {
     pub server: u16,
+    pub start_ts: i64,
+    pub span_secs: i64,
     pub day: i64,
     pub slab_gen: u32,
     pub log_path: PathBuf,
@@ -117,6 +133,8 @@ pub struct Slab {
 /// A sealed slab's rows, sorted by article number with repeats dropped, ready for the block builder.
 pub struct Sealed {
     pub server: u16,
+    pub start_ts: i64,
+    pub span_secs: i64,
     pub day: i64,
     pub slab_gen: u32,
     pub log_path: PathBuf,
@@ -126,22 +144,29 @@ pub struct Sealed {
 }
 
 impl Slab {
-    /// A new slab and its log, made with `create_new` (a log is never truncated).
-    pub fn create(dir: &Path, server: u16, day: i64, slab_gen: u32) -> Result<Slab> {
-        let log_path = dir.join(log_name(server, day, slab_gen));
+    /// A new slab and its log for `(start_ts, span_secs)`, made with `create_new` (a log is never truncated).
+    pub fn create_bucket(dir: &Path, server: u16, start_ts: i64, span_secs: i64, slab_gen: u32) -> Result<Slab> {
+        let log_path = dir.join(log_name_bucket(server, start_ts, span_secs, slab_gen));
         let log = OpenOptions::new()
             .read(true)
             .append(true)
             .create_new(true)
             .open(&log_path)
             .with_context(|| format!("making {}", log_path.display()))?;
-        Ok(Self::with_log(server, day, slab_gen, log_path, log))
+        Ok(Self::with_log(server, start_ts, span_secs, slab_gen, log_path, log))
+    }
+
+    /// A new slab and its log for a legacy day, made with `create_new` (a log is never truncated).
+    pub fn create(dir: &Path, server: u16, day: i64, slab_gen: u32) -> Result<Slab> {
+        Self::create_bucket(dir, server, day * DAY, DAY, slab_gen)
     }
 
     /// Reuse the original generation and valid records. New writes go after the last complete frame.
-    pub fn reopen(
+    #[allow(clippy::too_many_arguments)]
+    pub fn reopen_bucket(
         server: u16,
-        day: i64,
+        start_ts: i64,
+        span_secs: i64,
         slab_gen: u32,
         path: PathBuf,
         valid_len: usize,
@@ -152,7 +177,7 @@ impl Slab {
         if log.metadata()?.len() != valid_len as u64 {
             log.set_len(valid_len as u64)?;
         }
-        let mut slab = Self::with_log(server, day, slab_gen, path, log);
+        let mut slab = Self::with_log(server, start_ts, span_secs, slab_gen, path, log);
         slab.charge(memory);
         for (art, ts, line) in rows {
             slab.add_row(art, ts, line);
@@ -160,11 +185,25 @@ impl Slab {
         Ok(slab)
     }
 
-    fn with_log(server: u16, day: i64, slab_gen: u32, log_path: PathBuf, log: File) -> Self {
+    pub fn reopen(
+        server: u16,
+        day: i64,
+        slab_gen: u32,
+        path: PathBuf,
+        valid_len: usize,
+        rows: Vec<(u64, i64, &[u8])>,
+        memory: OwnedSemaphorePermit,
+    ) -> Result<Self> {
+        Self::reopen_bucket(server, day * DAY, DAY, slab_gen, path, valid_len, rows, memory)
+    }
+
+    fn with_log(server: u16, start_ts: i64, span_secs: i64, slab_gen: u32, log_path: PathBuf, log: File) -> Self {
         let now = std::time::Instant::now();
         Self {
             server,
-            day,
+            start_ts,
+            span_secs,
+            day: start_ts.div_euclid(DAY),
             slab_gen,
             log_path,
             log: Arc::new(log),
@@ -244,6 +283,8 @@ impl Slab {
         }
         Sealed {
             server: self.server,
+            start_ts: self.start_ts,
+            span_secs: self.span_secs,
             day: self.day,
             slab_gen: self.slab_gen,
             log_path: self.log_path,
@@ -292,6 +333,11 @@ mod tests {
         let n = log_name(7, day, 42);
         assert_eq!(n, "slab-7-2026-11-08-42.log");
         assert_eq!(parse_log_name(&n), Some((7, day, 42)));
+        assert_eq!(parse_log_name_bucket(&n), Some((7, day * DAY, DAY, 42)));
+        let sub = log_name_bucket(7, day * DAY + 14 * 3600, 3600, 42);
+        assert_eq!(sub, "slab-7-2026-11-08T1400p60m-42.log");
+        assert_eq!(parse_log_name_bucket(&sub), Some((7, day * DAY + 14 * 3600, 3600, 42)));
+        assert_eq!(parse_log_name(&sub), None);
         assert_eq!(parse_log_name("slab-x-2026-11-08-1.log"), None);
     }
 

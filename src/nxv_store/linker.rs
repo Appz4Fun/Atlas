@@ -77,8 +77,8 @@ pub struct State {
     pub linked: BTreeSet<i64>,
     /// UTC day -> when its rows were first seen (unix seconds)
     pub seen: BTreeMap<i64, i64>,
-    /// (group, UTC day) -> blocks of its segment the linker has read
-    pub counts: BTreeMap<(String, i64), u32>,
+    /// (group, (start_ts, span_secs)) -> blocks of its segment the linker has read
+    pub counts: BTreeMap<(String, (i64, i64)), u32>,
     /// the earliest posting time of an upload that waited on an hour not linked yet: the next pass reads back to it,
     /// soo an upload longer than the margin keeps its first files though their hours were linked meanwhile
     pub waiting_from: Option<i64>,
@@ -98,8 +98,8 @@ impl State {
         for (day, at) in &self.seen {
             out.push_str(&format!("S\t{day}\t{at}\n"));
         }
-        for ((group, day), n) in &self.counts {
-            out.push_str(&format!("C\t{day}\t{n}\t{group}\n"));
+        for ((group, (start_ts, span_secs)), n) in &self.counts {
+            out.push_str(&format!("C\t{start_ts}\t{span_secs}\t{n}\t{group}\n"));
         }
         if let Some(w) = self.waiting_from {
             out.push_str(&format!("W\t{w}\n"));
@@ -113,14 +113,19 @@ impl State {
         let mut s = State::default();
         let mut ended = false;
         for line in text.lines() {
-            let f: Vec<&str> = line.splitn(4, '\t').collect();
+            let f: Vec<&str> = line.splitn(5, '\t').collect();
             match f.as_slice() {
                 ["L", a, b] => s.linked.extend(a.parse::<i64>().ok()?..=b.parse::<i64>().ok()?),
                 ["S", d, t] => {
                     s.seen.insert(d.parse().ok()?, t.parse().ok()?);
                 }
+                ["C", start_ts, span_secs, n, g] => {
+                    s.counts
+                        .insert(((*g).to_string(), (start_ts.parse().ok()?, span_secs.parse().ok()?)), n.parse().ok()?);
+                }
                 ["C", d, n, g] => {
-                    s.counts.insert(((*g).to_string(), d.parse().ok()?), n.parse().ok()?);
+                    let day: i64 = d.parse().ok()?;
+                    s.counts.insert(((*g).to_string(), (day.checked_mul(DAY)?, DAY)), n.parse().ok()?);
                 }
                 ["W", w] => s.waiting_from = Some(w.parse().ok()?),
                 ["E"] => ended = true,
@@ -148,9 +153,10 @@ impl State {
     /// Hours, seen days and counts of days the store no longer has dropped, soo the file stays small.
     fn forget_before(&mut self, oldest_day: i64) {
         let first_hour = (oldest_day - 2) * 24;
+        let oldest_ts = (oldest_day - 2) * DAY;
         self.linked = self.linked.split_off(&first_hour);
         self.seen = self.seen.split_off(&(oldest_day - 2));
-        self.counts.retain(|(_, d), _| *d >= oldest_day - 2);
+        self.counts.retain(|(_, (start_ts, span_secs)), _| start_ts.saturating_add(*span_secs - 1) >= oldest_ts);
     }
 }
 
@@ -618,13 +624,20 @@ impl Linker {
 
     /// `unlinked_days` over everything `store` holds, and the days with blocks this linker hasn't read yet (late rows).
     pub fn unlinked_in(&self, store: &Store) -> BTreeSet<i64> {
-        let segs = store.segments();
-        let mut days: BTreeSet<i64> = segs.iter().map(|x| x.1).collect();
+        let segs = store.bucket_segments();
+        let mut days: BTreeSet<i64> = BTreeSet::new();
+        for (_, start_ts, span_secs, _) in &segs {
+            let first = start_ts.div_euclid(DAY);
+            let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
+            days.extend(first..=last);
+        }
         days.extend(store.open_days());
         let mut out = self.unlinked_days(&days);
-        for (g, d, n) in &segs {
-            if *n as u32 > self.state.counts.get(&(g.clone(), *d)).copied().unwrap_or(0) {
-                out.insert(*d);
+        for (g, start_ts, span_secs, n) in &segs {
+            if *n as u32 > self.state.counts.get(&(g.clone(), (*start_ts, *span_secs))).copied().unwrap_or(0) {
+                let first = start_ts.div_euclid(DAY);
+                let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
+                out.extend(first..=last);
             }
         }
         out
@@ -640,18 +653,26 @@ impl Linker {
         stop: &dyn Fn() -> bool,
     ) -> Result<Option<Found>> {
         let started = Instant::now();
-        let segs = store.segments();
+        let segs = store.bucket_segments();
+        let open_spans = store.open_spans();
         let open_days = store.open_days();
         // when each day's rows first came, kept whether or not this pass finds anything (the day-later fallback in
         // `ready` counts from it), and saved when a day is new
         let before = self.state.seen.len();
-        for (_, day, n) in &segs {
+        let mut days: BTreeSet<i64> = BTreeSet::new();
+        for (_, start_ts, span_secs, n) in &segs {
             if *n > 0 {
-                self.state.seen.entry(*day).or_insert(now);
+                let first = start_ts.div_euclid(DAY);
+                let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
+                for day in first..=last {
+                    self.state.seen.entry(day).or_insert(now);
+                    days.insert(day);
+                }
             }
         }
         for d in &open_days {
             self.state.seen.entry(*d).or_insert(now);
+            days.insert(*d);
         }
         if self.state.seen.len() != before {
             self.state.save(&self.dir)?;
@@ -659,20 +680,25 @@ impl Linker {
         let mut state = self.state.clone();
         // a segment gone, or holding fewer blocks than were counted (expired and made again): its count starts over,
         // soo its blocks are read (what was linked before is passed over by message-id)
-        let present: HashMap<(String, i64), u32> = segs.iter().map(|(g, d, n)| ((g.clone(), *d), *n as u32)).collect();
+        let present: HashMap<(String, (i64, i64)), u32> =
+            segs.iter().map(|(g, start_ts, span_secs, n)| ((g.clone(), (*start_ts, *span_secs)), *n as u32)).collect();
         state.counts.retain(|k, c| present.get(k).is_some_and(|&n| n >= *c));
-        let late_days: BTreeSet<i64> = segs
+        let late_segs: Vec<(String, i64, i64)> = segs
             .iter()
-            .filter(|(g, d, n)| *n as u32 > state.counts.get(&(g.clone(), *d)).copied().unwrap_or(0))
-            .map(|(_, d, _)| *d)
+            .filter(|(g, start_ts, span_secs, n)| {
+                *n as u32 > state.counts.get(&(g.clone(), (*start_ts, *span_secs))).copied().unwrap_or(0)
+            })
+            .map(|(g, start_ts, span_secs, _)| (g.clone(), *start_ts, *span_secs))
             .collect();
-        // days with rows: committed, or still in slabs (which the barrier below seals)
-        let mut days: BTreeSet<i64> = segs.iter().filter(|s| s.2 > 0).map(|s| s.1).collect();
-        days.extend(open_days.iter().copied());
         // the earliest ready hours not linked, a run of them
         let mut candidates: BTreeSet<i64> = BTreeSet::new();
-        for &d in &days {
-            candidates.extend(hour_of(d * DAY - ZONE)..hour_of(d * DAY + DAY + ZONE));
+        for &(_, start_ts, span_secs, n) in &segs {
+            if n > 0 {
+                candidates.extend(hour_of(start_ts - ZONE)..=hour_of(start_ts + span_secs - 1 + ZONE));
+            }
+        }
+        for (start_ts, span_secs) in &open_spans {
+            candidates.extend(hour_of(start_ts - ZONE)..=hour_of(start_ts + span_secs - 1 + ZONE));
         }
         let mut span: Vec<i64> = Vec::new();
         for h in candidates {
@@ -690,11 +716,12 @@ impl Linker {
             }
             span.push(h);
         }
-        // late blocks of days whose hours are linked are taken on their own
-        let late_only: BTreeSet<i64> = late_days
-            .iter()
-            .copied()
-            .filter(|&d| (hour_of(d * DAY - ZONE)..hour_of(d * DAY + DAY + ZONE)).all(|h| state.linked.contains(&h)))
+        // late blocks of segments whose hours are linked are taken on their own
+        let late_only: HashSet<(String, i64, i64)> = late_segs
+            .into_iter()
+            .filter(|(_, start_ts, span_secs)| {
+                (hour_of(start_ts - ZONE)..=hour_of(start_ts + span_secs - 1 + ZONE)).all(|h| state.linked.contains(&h))
+            })
             .collect();
         if span.is_empty() && late_only.is_empty() {
             return Ok(None);
@@ -708,13 +735,18 @@ impl Linker {
             }
             _ => (i64::MAX, i64::MIN),
         };
-        let mut read_days: BTreeSet<i64> = late_only.clone();
+        let mut flush_days_set: BTreeSet<i64> = BTreeSet::new();
         if lo <= hi {
-            read_days.extend((lo - ZONE).div_euclid(DAY)..=(hi + ZONE).div_euclid(DAY));
+            flush_days_set.extend((lo - ZONE).div_euclid(DAY)..=(hi + ZONE).div_euclid(DAY));
         }
-        let read_days: Vec<i64> = read_days.into_iter().collect();
-        // the barrier: what the store still holds of those days sealed and committed
-        store.flush_days(&read_days, Duration::from_secs(300))?;
+        let late_spans: Vec<(i64, i64)> = late_only.iter().map(|(_, s, p)| (*s, *p)).collect();
+        if !late_spans.is_empty() {
+            store.flush_spans(&late_spans, Duration::from_secs(300))?;
+        }
+        if !flush_days_set.is_empty() {
+            let flush_days: Vec<i64> = flush_days_set.into_iter().collect();
+            store.flush_days(&flush_days, Duration::from_secs(300))?;
+        }
         if stop() {
             return Ok(None);
         }
@@ -726,21 +758,23 @@ impl Linker {
         let mut seen_ids: HashSet<u64> = HashSet::new();
         let mut arts: Vec<Art> = Vec::new();
         let mut group_names: HashMap<i64, String> = HashMap::new();
-        let mut new_counts: Vec<((String, i64), u32)> = Vec::new();
+        let mut new_counts: Vec<((String, (i64, i64)), u32)> = Vec::new();
         // blocks read before the last pass first, soo a repeat in a late block is the one dropped
-        // one snapshot of every (group, day) read, for both rounds and the counts: a block committed while the pass
-        // reads isn't half counted
+        // one snapshot of every (group, start_ts, span_secs) read, for both rounds and the counts: a block committed
+        // while the pass reads isn't half counted
         let mut snaps = Vec::new();
-        for g in store.group_names() {
+        for (g, start_ts, span_secs, _) in store.bucket_segments() {
+            let overlaps = lo <= hi && start_ts <= hi + ZONE && start_ts + span_secs > lo - ZONE;
+            if !overlaps && !late_only.contains(&(g.clone(), start_ts, span_secs)) {
+                continue;
+            }
             let gid = group_id(&g);
             group_names.insert(gid, g.clone());
-            for &d in &read_days {
-                let (map, entries) = store.day_blocks(&g, d);
-                let Some(map) = map else { continue };
-                let old = state.counts.get(&(g.clone(), d)).copied().unwrap_or(0) as usize;
-                new_counts.push(((g.clone(), d), entries.len() as u32));
-                snaps.push((gid, map, entries, old));
-            }
+            let (map, entries) = store.segment_blocks(&g, start_ts, span_secs);
+            let Some(map) = map else { continue };
+            let old = state.counts.get(&(g.clone(), (start_ts, span_secs))).copied().unwrap_or(0) as usize;
+            new_counts.push(((g, (start_ts, span_secs)), entries.len() as u32));
+            snaps.push((gid, map, entries, old));
         }
         for late_round in [false, true] {
             for (gid, map, entries, old) in &snaps {
@@ -1286,9 +1320,10 @@ mod tests {
         let mut s = State::default();
         s.linked.extend([5, 6, 7, 10]);
         s.seen.insert(20_000, 123);
-        s.counts.insert(("alt.binaries.x".into(), 20_000), 4);
+        s.counts.insert(("alt.binaries.x".into(), (20_000 * DAY, DAY)), 4);
         s.save(dir.path()).unwrap();
         assert_eq!(State::load(dir.path()).unwrap(), s);
+        assert_eq!(State::from_text("L\t5\t7\nL\t10\t10\nS\t20000\t123\nC\t20000\t4\talt.binaries.x\nE\n").unwrap(), s);
         assert!(State::from_text("L\t1\t2\n").is_none(), "no end line: cut short");
         let mut l = Links::open(dir.path(), 1000).unwrap();
         let place = Place {

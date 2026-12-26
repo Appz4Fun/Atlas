@@ -227,10 +227,10 @@ fn seed(root: &Path, group: &str, day: i64, blocks: &[&[u8]]) -> Vec<Entry> {
     entries
 }
 fn entries(store: &Store, group: &str, day: i64) -> Vec<Entry> {
-    store.groups.read().unwrap()[group].segments.read().unwrap()[&day].snapshot().1
+    store.groups.read().unwrap()[group].segments.read().unwrap()[&(day * DAY, DAY)].snapshot().1
 }
 fn check_block(store: &Store, group: &str, day: i64, entry: Entry, cold: bool) {
-    let segment = store.groups.read().unwrap()[group].segments.read().unwrap()[&day].clone();
+    let segment = store.groups.read().unwrap()[group].segments.read().unwrap()[&(day * DAY, DAY)].clone();
     assert!(segment.snapshot().0.is_none());
     let snapshot = segment.bounded_snapshot().unwrap();
     let map = snapshot.map_block(entry).unwrap();
@@ -321,7 +321,7 @@ fn startup_recovery_charges_manifest_header_and_slab_log_reads() {
     assert_eq!(*store.servers.lock().unwrap(), vec!["first.example".to_owned(), "second.example".to_owned()]);
     let h = store.groups.read().unwrap()["h"].clone();
     let slabs = h.slabs.lock().unwrap();
-    let reopened = &slabs.open[&(1, day())];
+    let reopened = &slabs.open[&(1, (day() * DAY, DAY))];
     assert_eq!(reopened.slab_gen, 9);
     assert_eq!(reopened.len(), 2);
     drop(slabs);

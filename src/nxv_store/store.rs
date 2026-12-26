@@ -29,7 +29,9 @@ use nntp_xover_engine::date::parse_rfc2822_to_epoch;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 use super::recovery_read::{ReadKind, RecoveryReadPacer, RecoveryReader};
-use super::segment::{ENTRY_LEN, Entry, Reserved, Segment, parse_day_name};
+#[cfg(test)]
+use super::segment::parse_day_name;
+use super::segment::{ENTRY_LEN, Entry, Reserved, Segment, SegmentKey, parse_segment_name, segment_name};
 use super::slab::{self, Sealed, Slab};
 use super::sync::sync_all_durable;
 
@@ -71,7 +73,9 @@ pub struct StoreConfig {
     pub memory_budget: usize,
     /// Native reads map only the current format-bounded block.
     pub bounded_maps: bool,
-    /// A day file not written for this long is deleted (`retention_sweep`), whatever the keep set says. None keeps
+    /// Duration of each sub-day segment bucket in seconds (default 3600, clamped 300..=43_200).
+    pub bucket_secs: i64,
+    /// A segment file not written for this long is deleted (`retention_sweep`), whatever the keep set says. None keeps
     /// files until the keep set and the linker let them go.
     pub retention: Option<Duration>,
 }
@@ -87,6 +91,7 @@ impl StoreConfig {
             sealers: std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4)),
             memory_budget: LIVE_MEMORY_BUDGET,
             bounded_maps: false,
+            bucket_secs: 3600,
             retention: None,
         }
     }
@@ -166,10 +171,44 @@ pub struct KeepSet {
 }
 
 impl KeepSet {
+    pub fn keeps_span(&self, start_ts: i64, span_secs: i64) -> bool {
+        if self.live_from <= i64::MIN / 4 {
+            return true;
+        }
+        let seg_end = start_ts.saturating_add(span_secs.max(1) - 1);
+        let live_keep = if self.live_from >= i64::MAX / 8 {
+            false
+        } else if (1..10_000_000).contains(&self.live_from) {
+            seg_end >= self.live_from.saturating_mul(DAY)
+        } else {
+            seg_end >= self.live_from
+        };
+        if live_keep {
+            return true;
+        }
+        let first_day = start_ts.div_euclid(DAY);
+        let last_day = seg_end.div_euclid(DAY);
+        if self.claimed.range(first_day.saturating_sub(1)..=last_day.saturating_add(1)).next().is_some() {
+            return true;
+        }
+        let lo_day = first_day.saturating_sub(1);
+        let hi_day = last_day.saturating_add(1).min(199_999);
+        if lo_day <= hi_day && self.unlinked.range(lo_day..=hi_day).next().is_some() {
+            return true;
+        }
+        const ZONE: i64 = 14 * 3600;
+        let lo_hour = start_ts.saturating_sub(ZONE).div_euclid(3600).max(200_000);
+        let hi_hour = seg_end.saturating_add(ZONE).div_euclid(3600).min(9_999_999);
+        if lo_hour <= hi_hour && self.unlinked.range(lo_hour..=hi_hour).next().is_some() {
+            return true;
+        }
+        let lo_ts = start_ts.saturating_sub(ZONE).max(10_000_000);
+        let hi_ts = seg_end.saturating_add(ZONE);
+        lo_ts <= hi_ts && self.unlinked.range(lo_ts..=hi_ts).next().is_some()
+    }
+
     pub fn keeps(&self, day: i64) -> bool {
-        day >= self.live_from
-            || self.claimed.range(day - 1..=day + 1).next().is_some()
-            || self.unlinked.range(day - 1..=day + 1).next().is_some()
+        self.keeps_span(day * DAY, DAY)
     }
 }
 
@@ -312,15 +351,17 @@ impl Drop for CaptureHold {
 }
 
 struct Slabs {
-    /// the slab taking rows, by (server, day)
-    open: HashMap<(u16, i64), Slab>,
+    /// the slab taking rows, by (server, (start_ts, span_secs))
+    open: HashMap<(u16, SegmentKey), Slab>,
     /// slabs that filled up between ticks: sealed at the next, with their last bytes
     full: Vec<Slab>,
     /// swaps done: rows pushed now belong to epoch `epoch + 1`
     epoch: u64,
     /// a log was made since the last tick: the directory is synced with the next
     dir_dirty: bool,
-    /// days the linker asked to have sealed at the next tick
+    /// segment keys the linker asked to have sealed at the next tick
+    seal_keys: BTreeSet<SegmentKey>,
+    /// UTC days the caller asked to have sealed at the next tick
     seal_days: BTreeSet<i64>,
 }
 
@@ -328,26 +369,30 @@ struct Group {
     name: String,
     dir: PathBuf,
     slabs: Mutex<Slabs>,
-    segments: RwLock<BTreeMap<i64, Arc<Segment>>>,
+    segments: RwLock<BTreeMap<SegmentKey, Arc<Segment>>>,
     next_gen: AtomicU32,
     synced_epoch: AtomicU64,
     bounded_maps: bool,
 }
 
 impl Group {
-    fn segment(&self, day: i64) -> Result<Arc<Segment>> {
-        self.segment_with_recovery_read(day, None)
+    fn segment(&self, key: SegmentKey) -> Result<Arc<Segment>> {
+        self.segment_with_recovery_read(key, None)
     }
-    fn segment_with_recovery_read(&self, day: i64, pacer: Option<&mut RecoveryReadPacer>) -> Result<Arc<Segment>> {
-        if let Some(s) = self.segments.read().unwrap_or_else(|e| e.into_inner()).get(&day) {
+    fn segment_with_recovery_read(
+        &self,
+        key: SegmentKey,
+        pacer: Option<&mut RecoveryReadPacer>,
+    ) -> Result<Arc<Segment>> {
+        if let Some(s) = self.segments.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(Arc::clone(s));
         }
         let mut segs = self.segments.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = segs.get(&day) {
+        if let Some(s) = segs.get(&key) {
             return Ok(Arc::clone(s));
         }
-        let (seg, _) = Segment::open_with_recovery_read(&self.dir, day, self.bounded_maps, pacer)?;
-        segs.insert(day, Arc::clone(&seg));
+        let (seg, _) = Segment::open_bucket_with_recovery_read(&self.dir, key.0, key.1, self.bounded_maps, pacer)?;
+        segs.insert(key, Arc::clone(&seg));
         Ok(seg)
     }
 }
@@ -357,18 +402,18 @@ impl Group {
 #[derive(Default)]
 struct PendingSlabs {
     next: u64,
-    by_id: BTreeMap<u64, (String, u32, i64)>,
+    by_id: BTreeMap<u64, (String, u32, SegmentKey)>,
     by_slab: HashMap<(String, u32), u64>,
 }
 impl PendingSlabs {
-    fn add(&mut self, group: &str, generation: u32, day: i64) {
-        let key = (group.to_owned(), generation);
-        if self.by_slab.contains_key(&key) {
+    fn add(&mut self, group: &str, generation: u32, key: SegmentKey) {
+        let slab_key = (group.to_owned(), generation);
+        if self.by_slab.contains_key(&slab_key) {
             return;
         }
         self.next = self.next.checked_add(1).expect("slab barrier sequence exhausted");
-        self.by_id.insert(self.next, (group.to_owned(), generation, day));
-        self.by_slab.insert(key, self.next);
+        self.by_id.insert(self.next, (group.to_owned(), generation, key));
+        self.by_slab.insert(slab_key, self.next);
     }
     fn remove(&mut self, group: &str, generation: u32) {
         if let Some(id) = self.by_slab.remove(&(group.to_owned(), generation)) {
@@ -395,7 +440,7 @@ struct Shared {
     dropped_repeats: AtomicU64,
     blocks_committed: AtomicU64,
     /// slabs handed to the sealers and not yet committed (or let go): (group, generation)
-    inflight: Mutex<HashMap<(String, u32), i64>>,
+    inflight: Mutex<HashMap<(String, u32), SegmentKey>>,
     pending_slabs: Mutex<PendingSlabs>,
     barrier_identity: [u8; 16],
 }
@@ -430,7 +475,7 @@ type SealJob = (Arc<Group>, Slab);
 /// A block on its way to the committer.
 struct Pending {
     group: Arc<Group>,
-    day: i64,
+    key: SegmentKey,
     slab_gen: u32,
     block: Vec<u8>,
     log: PathBuf,
@@ -471,7 +516,7 @@ fn parse_row(line: &[u8]) -> Option<(u64, Option<i64>)> {
 
 /// PostgreSQL's durable complete-coverage check. Unknown/error means retain.
 /// Called outside store locks and never with an unbounded segment inventory.
-pub type LinkerCoverage = Arc<dyn Fn(&str, i64, [u8; 32], usize) -> Result<bool> + Send + Sync>;
+pub type LinkerCoverage = Arc<dyn Fn(&str, i64, i64, [u8; 32], usize) -> Result<bool> + Send + Sync>;
 
 /// Blocks expiry during the source snapshot/staging boundary. The guard is
 /// independent of day count and must be held before enumerating inventory.
@@ -494,6 +539,14 @@ pub(crate) struct SegmentInventoryPage {
     pub visited_groups: usize,
 }
 
+pub(crate) struct BucketInventoryPage {
+    pub entries: Vec<(String, i64, i64, usize)>,
+    pub after: Option<(String, i64, i64)>,
+    pub complete: bool,
+    #[cfg(test)]
+    pub visited_groups: usize,
+}
+
 pub struct Store {
     cfg: StoreConfig,
     groups: RwLock<BTreeMap<String, Arc<Group>>>,
@@ -506,10 +559,10 @@ pub struct Store {
     linker_pins: AtomicUsize,
     retention_gate: Mutex<()>,
     linker_coverage: RwLock<Option<LinkerCoverage>>,
-    /// segments the retention sweep deleted: (group, day) -> (identity, when), soo the linker can tell a source retired
-    /// for age from one that vanished by mistake. Kept in `_state/retention-retired` across restarts.
-    retired: Mutex<HashMap<(String, i64), Vec<([u8; 32], i64)>>>,
-    coverage_cursor: Mutex<Option<(String, i64)>>,
+    /// segments the retention sweep deleted: (group, start_ts, span_secs) -> (identity, when), soo the linker can tell
+    /// a source retired for age from one that vanished by mistake. Kept in `_state/retention-retired` across restarts.
+    retired: Mutex<HashMap<(String, i64, i64), Vec<([u8; 32], i64)>>>,
+    coverage_cursor: Mutex<Option<(String, i64, i64)>>,
     /// where a fresh keep set comes from (`live::keep_now`): housekeeping and a refused row ask it, soo a keep set set
     /// earlier never wins over a newer one
     keep_source: Mutex<Option<KeepSource>>,
@@ -588,7 +641,8 @@ const SERVERS_FILE: &str = "servers";
 impl Store {
     /// Opens the store at `cfg.root`, heals its segments and recovers its slab logs before starting the workers.
     /// Small recoveries stay open for deduplication against rereads. Excess logs are sealed durably in place.
-    pub fn open(cfg: StoreConfig, keep: KeepSet) -> Result<(Arc<Store>, Opened)> {
+    pub fn open(mut cfg: StoreConfig, keep: KeepSet) -> Result<(Arc<Store>, Opened)> {
+        cfg.bucket_secs = cfg.bucket_secs.clamp(300, 43_200);
         anyhow::ensure!(
             (1..=Semaphore::MAX_PERMITS.min(u32::MAX as usize)).contains(&cfg.memory_budget),
             "invalid header store memory budget"
@@ -634,7 +688,7 @@ impl Store {
             let slabs = group.slabs.lock().unwrap_or_else(|e| e.into_inner());
             for slab in slabs.open.values().chain(slabs.full.iter()) {
                 if !slab.is_empty() {
-                    pending_slabs.add(&group.name, slab.slab_gen, slab.day);
+                    pending_slabs.add(&group.name, slab.slab_gen, (slab.start_ts, slab.span_secs));
                 }
             }
         }
@@ -644,10 +698,12 @@ impl Store {
         });
         match cfg.retention {
             Some(age) => eprintln!(
-                "header store retention: day files not written for {:.1}h are deleted",
+                "header store retention: segment files not written for {:.1}h are deleted",
                 age.as_secs_f64() / 3600.0
             ),
-            None => eprintln!("header store retention: off (day files kept until the keep set and linker let them go)"),
+            None => {
+                eprintln!("header store retention: off (segment files kept until the keep set and linker let them go)")
+            }
         }
         let mut barrier_identity = [0; 16];
         getrandom::fill(&mut barrier_identity).map_err(|e| anyhow!("barrier identity: {e}"))?;
@@ -760,26 +816,26 @@ impl Store {
             if self.shared.stopping.load(Ordering::Acquire) || self.failure().is_some() {
                 break;
             }
-            let segments: Vec<(i64, Arc<Segment>)> =
-                g.segments.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, s)| (*d, Arc::clone(s))).collect();
-            // stat outside every lock: a group can have hundreds of day files
-            let old: Vec<(i64, Arc<Segment>, u64)> = segments
+            let segments: Vec<(SegmentKey, Arc<Segment>)> =
+                g.segments.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, s)| (*k, Arc::clone(s))).collect();
+            // stat outside every lock: a group can have hundreds of segment files
+            let old: Vec<(SegmentKey, Arc<Segment>, u64)> = segments
                 .into_iter()
                 .filter(|(_, seg)| {
                     seg.written_at().and_then(|at| now.duration_since(at).ok()).is_some_and(|idle| idle >= age)
                 })
-                .map(|(d, seg)| {
+                .map(|(k, seg)| {
                     let bytes = seg.disk_bytes();
-                    (d, seg, bytes)
+                    (k, seg, bytes)
                 })
                 .collect();
             if old.is_empty() {
                 continue;
             }
             // a first look at what's still filling, soo those aren't remembered as retired (rechecked under the locks)
-            let (filling, on_way) = self.filling_days(&g);
+            let (filling, on_way) = self.filling_spans(&g);
             let (busy, old): (Vec<_>, Vec<_>) =
-                old.into_iter().partition(|(d, _, _)| filling.contains(d) || on_way.contains(d));
+                old.into_iter().partition(|(k, _, _)| filling.contains(k) || on_way.contains(k));
             report.held += busy.len();
             if old.is_empty() {
                 continue;
@@ -787,34 +843,36 @@ impl Store {
             // remembered (durably) before any file goes: a crash in between leaves a retired entry for a segment
             // still there, which the linker only looks at when the segment is gone or replaced
             let at = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-            if let Err(e) = self.remember_retired(&g.name, old.iter().map(|(d, seg, _)| (*d, seg.identity())), at) {
+            if let Err(e) = self.remember_retired(&g.name, old.iter().map(|(k, seg, _)| (*k, seg.identity())), at) {
                 eprintln!("header store retention: couldnt record what {} would retire, skipping it: {e:#}", g.name);
                 continue;
             }
             // a few at a time: the batcher's tick waits on the group's slabs lock meanwhile
             let mut old = old.into_iter().peekable();
             while old.peek().is_some() {
-                let chunk: Vec<(i64, Arc<Segment>, u64)> = old.by_ref().take(RETENTION_CHUNK).collect();
+                let chunk: Vec<(SegmentKey, Arc<Segment>, u64)> = old.by_ref().take(RETENTION_CHUNK).collect();
                 // the lock order of covered expiry: the group's slabs, the inflight set, the gate, the segment map
                 let slabs = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-                let filling: BTreeSet<i64> = slabs.open.values().chain(slabs.full.iter()).map(|sl| sl.day).collect();
+                let filling: BTreeSet<SegmentKey> =
+                    slabs.open.values().chain(slabs.full.iter()).map(|sl| (sl.start_ts, sl.span_secs)).collect();
                 let inflight = self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner());
-                let on_way: BTreeSet<i64> =
-                    inflight.iter().filter(|((name, _), _)| *name == g.name).map(|(_, d)| *d).collect();
+                let on_way: BTreeSet<SegmentKey> =
+                    inflight.iter().filter(|((name, _), _)| *name == g.name).map(|(_, k)| *k).collect();
                 let _gate = self.retention_gate.lock().unwrap_or_else(|e| e.into_inner());
                 let mut map = g.segments.write().unwrap_or_else(|e| e.into_inner());
-                for (day, seg, bytes) in chunk {
-                    let current = map.get(&day).is_some_and(|s| Arc::ptr_eq(s, &seg));
+                for (key, seg, bytes) in chunk {
+                    let current = map.get(&key).is_some_and(|s| Arc::ptr_eq(s, &seg));
                     if !current {
                         continue;
                     }
-                    if filling.contains(&day) || on_way.contains(&day) || !seg.expire() {
+                    if filling.contains(&key) || on_way.contains(&key) || !seg.expire() {
                         report.held += 1;
                         continue;
                     }
-                    map.remove(&day);
+                    map.remove(&key);
                     report.removed += 1;
                     report.freed += bytes;
+                    let day = key.0.div_euclid(DAY);
                     report.days = Some(report.days.map_or((day, day), |(lo, hi)| (lo.min(day), hi.max(day))));
                 }
             }
@@ -822,22 +880,27 @@ impl Store {
         report
     }
 
-    /// The days of `g` with a slab open or full, and with one on its way to the committer.
-    fn filling_days(&self, g: &Group) -> (BTreeSet<i64>, BTreeSet<i64>) {
+    /// The segment keys of `g` with a slab open or full, and with one on its way to the committer.
+    fn filling_spans(&self, g: &Group) -> (BTreeSet<SegmentKey>, BTreeSet<SegmentKey>) {
         let slabs = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-        let filling = slabs.open.values().chain(slabs.full.iter()).map(|sl| sl.day).collect();
+        let filling = slabs.open.values().chain(slabs.full.iter()).map(|sl| (sl.start_ts, sl.span_secs)).collect();
         let inflight = self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner());
-        let on_way = inflight.iter().filter(|((name, _), _)| *name == g.name).map(|(_, d)| *d).collect();
+        let on_way = inflight.iter().filter(|((name, _), _)| *name == g.name).map(|(_, k)| *k).collect();
         (filling, on_way)
     }
 
-    /// Whether the retention sweep deleted `group`'s segment of `day` (the one with `identity`, when given): the
-    /// linker then counts a source that's gone or replaced as consumed rather than as damage.
+    /// Whether the retention sweep deleted `group`'s legacy day segment of `day` (the one with `identity`, when given).
     pub fn retired(&self, group: &str, day: i64, identity: Option<&[u8]>) -> bool {
+        self.retired_segment(group, day * DAY, DAY, identity)
+    }
+
+    /// Whether the retention sweep deleted `group`'s segment of `(start_ts, span_secs)` (the one with `identity`, when
+    /// given): the linker then counts a source that's gone or replaced as consumed rather than as damage.
+    pub fn retired_segment(&self, group: &str, start_ts: i64, span_secs: i64, identity: Option<&[u8]>) -> bool {
         self.retired
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(group.to_owned(), day))
+            .get(&(group.to_owned(), start_ts, span_secs))
             .is_some_and(|v| v.iter().any(|(id, _)| identity.is_none_or(|want| want == id.as_slice())))
     }
 
@@ -855,25 +918,32 @@ impl Store {
             return Ok(0);
         }
         let mut text = String::new();
-        for ((group, day), v) in retired.iter() {
+        for ((group, start_ts, span_secs), v) in retired.iter() {
             for (id, at) in v {
-                text.push_str(&retired_line(group, *day, id, *at));
+                text.push_str(&retired_line(group, *start_ts, *span_secs, id, *at));
             }
         }
         write_retired(&self.cfg.root, &text)?;
         Ok(before - after)
     }
 
-    fn remember_retired(&self, group: &str, segments: impl Iterator<Item = (i64, [u8; 32])>, at: i64) -> Result<()> {
+    fn remember_retired(
+        &self,
+        group: &str,
+        segments: impl Iterator<Item = (SegmentKey, [u8; 32])>,
+        at: i64,
+    ) -> Result<()> {
         use std::io::Write;
         let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
         let mut text = String::new();
         let mut fresh = Vec::new();
-        for (day, identity) in segments {
-            let known = retired.get(&(group.to_owned(), day)).is_some_and(|v| v.iter().any(|(id, _)| *id == identity));
+        for ((start_ts, span_secs), identity) in segments {
+            let known = retired
+                .get(&(group.to_owned(), start_ts, span_secs))
+                .is_some_and(|v| v.iter().any(|(id, _)| *id == identity));
             if !known {
-                text.push_str(&retired_line(group, day, &identity, at));
-                fresh.push((day, identity));
+                text.push_str(&retired_line(group, start_ts, span_secs, &identity, at));
+                fresh.push((start_ts, span_secs, identity));
             }
         }
         if text.is_empty() {
@@ -883,8 +953,8 @@ impl Store {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
         f.write_all(text.as_bytes())?;
         super::sync::full_flush(&f)?;
-        for (day, identity) in fresh {
-            retired.entry((group.to_owned(), day)).or_default().push((identity, at));
+        for (start_ts, span_secs, identity) in fresh {
+            retired.entry((group.to_owned(), start_ts, span_secs)).or_default().push((identity, at));
         }
         Ok(())
     }
@@ -1167,8 +1237,11 @@ impl Store {
         // a read is on the slice's own day (its median): that day is kept however far behind the read is (a live
         // reader catching up after an outage, a slow group), soo its rows aren't refused; stray rows a day or more
         // from it still are
-        let slice_day = ((lo + hi) / 2).div_euclid(DAY);
-        if dated && !self.keep.read().unwrap_or_else(|e| e.into_inner()).keeps(slice_day) {
+        let span_secs = self.cfg.bucket_secs;
+        let slice_mid = (lo + hi) / 2;
+        let slice_day = slice_mid.div_euclid(DAY);
+        let slice_start = slice_mid.div_euclid(span_secs) * span_secs;
+        if dated && !self.keep.read().unwrap_or_else(|e| e.into_inner()).keeps_span(slice_start, span_secs) {
             self.add_claimed(slice_day);
         } else if dated {
             // refreshed while the read goes on
@@ -1182,10 +1255,11 @@ impl Store {
         let mut days: BTreeMap<i64, usize> = BTreeMap::new();
         for (line, p) in lines.iter().zip(&parsed) {
             let Some((art, date)) = *p else { continue };
-            let ts = date.unwrap_or((lo + hi) / 2).clamp(lo, hi);
+            let ts = date.unwrap_or(slice_mid).clamp(lo, hi);
             let day = ts.div_euclid(DAY);
             *days.entry(day).or_default() += 1;
-            if !keep.keeps(day) {
+            let start_ts = ts.div_euclid(span_secs) * span_secs;
+            if !keep.keeps_span(start_ts, span_secs) {
                 // the keep set held may be older than a claim or the linker's last look: ask for a fresh one once
                 if !refreshed {
                     refreshed = true;
@@ -1193,15 +1267,19 @@ impl Store {
                     keep = self.current_keep();
                     s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
                 }
-                if !keep.keeps(day) {
+                if !keep.keeps_span(start_ts, span_secs) {
                     self.shared.dropped_unkept.fetch_add(1, Ordering::Relaxed);
                     crate::metrics::names::HEADER_STORE_DROPPED.inc(&[("reason", "unkept")], 1);
                     continue;
                 }
             }
-            let slab = push_row(&g, &mut s, sid, day, art, ts, line, self.cfg.seal_rows)?;
+            let slab = push_row(&g, &mut s, sid, start_ts, span_secs, art, ts, line, self.cfg.seal_rows)?;
             slab.charge(permit.split(row_charge(line)).expect("listing was charged before recording"));
-            self.shared.pending_slabs.lock().unwrap_or_else(|e| e.into_inner()).add(&g.name, slab.slab_gen, slab.day);
+            self.shared.pending_slabs.lock().unwrap_or_else(|e| e.into_inner()).add(
+                &g.name,
+                slab.slab_gen,
+                (slab.start_ts, slab.span_secs),
+            );
         }
         let epoch = s.epoch + 1;
         drop(s);
@@ -1218,37 +1296,57 @@ impl Store {
         Some(Ticket { group: g, epoch, shared: Arc::clone(&self.shared), days: Vec::new() })
     }
 
-    /// Asks for every slab of `days` to be sealed at the next tick (the linker's barrier before it links an hour).
+    pub fn bucket_secs(&self) -> i64 {
+        self.cfg.bucket_secs
+    }
+
+    /// Asks for every slab overlapping `days` to be sealed at the next tick (the linker's barrier before it links an hour).
     pub fn seal_days(&self, days: &[i64]) {
         for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
             g.slabs.lock().unwrap_or_else(|e| e.into_inner()).seal_days.extend(days);
         }
     }
 
-    /// A seal barrier: every row of `days` recorded before this call sealed and committed, waiting up to `timeout`. The
-    /// slabs of those days open now (and any on their way to the committer) are the ones waited for; slabs opened
-    /// after, for rows that come meanwhile, aren't, soo a day still being read doesn't hold the barrier up.
+    /// A seal barrier: every row overlapping `days` recorded before this call sealed and committed, waiting up to
+    /// `timeout`.
     pub fn flush_days(&self, days: &[i64], timeout: Duration) -> Result<()> {
         let mut waiting: HashSet<(String, u32)> = HashSet::new();
         for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
             let mut s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
             for sl in s.open.values().chain(s.full.iter()) {
-                if days.contains(&sl.day) {
+                if days.iter().any(|&d| span_overlaps_day(sl.start_ts, sl.span_secs, d)) {
                     waiting.insert((g.name.clone(), sl.slab_gen));
                 }
             }
             s.seal_days.extend(days);
         }
-        // and those already handed to the sealers: whatever day, they're few
+        self.wait_for_slabs(waiting, timeout)
+    }
+
+    /// A seal barrier over explicit `(start_ts, span_secs)` buckets.
+    pub fn flush_spans(&self, spans: &[SegmentKey], timeout: Duration) -> Result<()> {
+        let span_set: HashSet<SegmentKey> = spans.iter().copied().collect();
+        let mut waiting: HashSet<(String, u32)> = HashSet::new();
+        for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
+            let mut s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
+            for sl in s.open.values().chain(s.full.iter()) {
+                if span_set.contains(&(sl.start_ts, sl.span_secs)) {
+                    waiting.insert((g.name.clone(), sl.slab_gen));
+                }
+            }
+            s.seal_keys.extend(spans.iter().copied());
+        }
+        self.wait_for_slabs(waiting, timeout)
+    }
+
+    fn wait_for_slabs(&self, mut waiting: HashSet<(String, u32)>, timeout: Duration) -> Result<()> {
+        // and those already handed to the sealers: whatever bucket, they're few
         waiting.extend(self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned());
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(e) = self.failure() {
                 bail!("the header store stopped: {e}");
             }
-            // the slabs first, each group's lock on its own, then the slabs in flight: a slab moves from a group's
-            // slabs to `inflight` under the group's lock, soo looking in that order never misses one on its way, and no
-            // lock is held while another is taken (the batcher takes a group's slabs, then `inflight`)
             let left: usize = {
                 let groups: Vec<(String, Arc<Group>)> = {
                     let gs = self.groups.read().unwrap_or_else(|e| e.into_inner());
@@ -1272,7 +1370,7 @@ impl Store {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                bail!("{left} slabs of the days asked for weren't committed in time");
+                bail!("{left} slabs of the segments asked for weren't committed in time");
             }
             // the batcher may be asleep for its whole interval (tests): a tick now cuts the seals asked for
             if self.cfg.sync_every > Duration::from_secs(1) {
@@ -1282,16 +1380,27 @@ impl Store {
         }
     }
 
-    /// Every segment there is: (group, day, blocks published).
-    pub fn segments(&self) -> Vec<(String, i64, usize)> {
+    /// Every sub-day or legacy segment there is: (group, start_ts, span_secs, blocks published).
+    pub fn bucket_segments(&self) -> Vec<(String, i64, i64, usize)> {
         let mut out = Vec::new();
         for (name, g) in self.groups.read().unwrap_or_else(|e| e.into_inner()).iter() {
-            for (day, seg) in g.segments.read().unwrap_or_else(|e| e.into_inner()).iter() {
-                out.push((name.clone(), *day, seg.block_count()));
+            for (&(start_ts, span_secs), seg) in g.segments.read().unwrap_or_else(|e| e.into_inner()).iter() {
+                out.push((name.clone(), start_ts, span_secs, seg.block_count()));
             }
         }
         out.sort();
         out
+    }
+
+    /// Compatibility day-level summary: (group, utc_day, total_blocks_published).
+    pub fn segments(&self) -> Vec<(String, i64, usize)> {
+        let mut by_day: BTreeMap<(String, i64), usize> = BTreeMap::new();
+        for (name, g) in self.groups.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            for (&(start_ts, _), seg) in g.segments.read().unwrap_or_else(|e| e.into_inner()).iter() {
+                *by_day.entry((name.clone(), start_ts.div_euclid(DAY))).or_default() += seg.block_count();
+            }
+        }
+        by_day.into_iter().map(|((g, d), n)| (g, d, n)).collect()
     }
 
     /// A keyset page of the segment inventory. Unlike `segments`, the extra
@@ -1305,6 +1414,60 @@ impl Store {
 
     pub(crate) fn segment_inventory_page(&self, after: Option<(&str, i64)>, limit: usize) -> SegmentInventoryPage {
         self.segment_page_scan(after, limit, limit)
+    }
+
+    pub(crate) fn bucket_inventory_page(&self, after: Option<(&str, i64, i64)>, limit: usize) -> BucketInventoryPage {
+        self.bucket_page_scan(after, limit, limit)
+    }
+
+    fn bucket_page_scan(
+        &self,
+        after: Option<(&str, i64, i64)>,
+        limit: usize,
+        group_limit: usize,
+    ) -> BucketInventoryPage {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let mut page = BucketInventoryPage {
+            entries: Vec::with_capacity(limit),
+            after: after.map(|(g, s, p)| (g.to_owned(), s, p)),
+            complete: false,
+            #[cfg(test)]
+            visited_groups: 0,
+        };
+        if limit == 0 {
+            return page;
+        }
+        let groups = self.groups.read().unwrap_or_else(|e| e.into_inner());
+        let lower = match after {
+            Some((g, i64::MAX, _)) => Excluded(g),
+            Some((g, _, _)) => Included(g),
+            None => Unbounded,
+        };
+        let mut groups = groups.range::<str, _>((lower, Unbounded));
+        for _ in 0..group_limit {
+            let Some((name, g)) = groups.next() else {
+                page.complete = true;
+                return page;
+            };
+            #[cfg(test)]
+            {
+                page.visited_groups += 1;
+            }
+            let lower = match after {
+                Some((group, start_ts, span_secs)) if group == name.as_str() => Excluded((start_ts, span_secs)),
+                _ => Unbounded,
+            };
+            let segments = g.segments.read().unwrap_or_else(|e| e.into_inner());
+            for (&(start_ts, span_secs), seg) in segments.range((lower, Unbounded)) {
+                page.entries.push((name.clone(), start_ts, span_secs, seg.block_count()));
+                page.after = Some((name.clone(), start_ts, span_secs));
+                if page.entries.len() == limit {
+                    return page;
+                }
+            }
+            page.after = Some((name.clone(), i64::MAX, i64::MAX));
+        }
+        page
     }
 
     fn segment_page_scan(&self, after: Option<(&str, i64)>, limit: usize, group_limit: usize) -> SegmentInventoryPage {
@@ -1337,13 +1500,33 @@ impl Store {
                 page.visited_groups += 1;
             }
             let lower = match after {
-                Some((group, day)) if group == name.as_str() => Excluded(day),
+                Some((group, day)) if group == name.as_str() => Excluded((day * DAY + DAY - 1, i64::MAX)),
                 _ => Unbounded,
             };
             let segments = g.segments.read().unwrap_or_else(|e| e.into_inner());
-            for (day, seg) in segments.range((lower, Unbounded)) {
-                page.entries.push((name.clone(), *day, seg.block_count()));
-                page.after = Some((name.clone(), *day));
+            let mut current_day: Option<(i64, usize)> = None;
+            for (&(start_ts, _), seg) in segments.range((lower, Unbounded)) {
+                let day = start_ts.div_euclid(DAY);
+                match &mut current_day {
+                    Some((d, count)) if *d == day => {
+                        *count += seg.block_count();
+                    }
+                    Some((d, count)) => {
+                        page.entries.push((name.clone(), *d, *count));
+                        page.after = Some((name.clone(), *d));
+                        if page.entries.len() == limit {
+                            return page;
+                        }
+                        current_day = Some((day, seg.block_count()));
+                    }
+                    None => {
+                        current_day = Some((day, seg.block_count()));
+                    }
+                }
+            }
+            if let Some((d, count)) = current_day {
+                page.entries.push((name.clone(), d, count));
+                page.after = Some((name.clone(), d));
                 if page.entries.len() == limit {
                     return page;
                 }
@@ -1353,20 +1536,43 @@ impl Store {
         page
     }
 
-    /// Pin one segment's published prefix without copying its manifest.
-    pub fn segment_snapshot(&self, group: &str, day: i64) -> Result<Option<super::segment::Snapshot>> {
+    /// Pin one sub-day or legacy segment's published prefix without copying its manifest.
+    pub fn bucket_snapshot(
+        &self,
+        group: &str,
+        start_ts: i64,
+        span_secs: i64,
+    ) -> Result<Option<super::segment::Snapshot>> {
         let g = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(group).cloned();
         let Some(g) = g else { return Ok(None) };
-        let segment = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&day).cloned();
+        let segment = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&(start_ts, span_secs)).cloned();
         segment.map(|segment| segment.bounded_snapshot()).transpose()
+    }
+
+    /// Pin one legacy day segment's published prefix without copying its manifest.
+    pub fn segment_snapshot(&self, group: &str, day: i64) -> Result<Option<super::segment::Snapshot>> {
+        self.bucket_snapshot(group, day * DAY, DAY)
+    }
+
+    /// Segment keys some slab still holds rows of (not yet sealed and committed).
+    pub fn open_spans(&self) -> BTreeSet<SegmentKey> {
+        let mut out = BTreeSet::new();
+        for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
+            let s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
+            out.extend(
+                s.open.values().chain(s.full.iter()).filter(|sl| !sl.is_empty()).map(|sl| (sl.start_ts, sl.span_secs)),
+            );
+        }
+        out
     }
 
     /// Days some slab still holds rows of (not yet sealed and committed).
     pub fn open_days(&self) -> BTreeSet<i64> {
         let mut out = BTreeSet::new();
-        for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
-            let s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-            out.extend(s.open.values().chain(s.full.iter()).filter(|sl| !sl.is_empty()).map(|sl| sl.day));
+        for (start_ts, span_secs) in self.open_spans() {
+            let first = start_ts.div_euclid(DAY);
+            let last = start_ts.saturating_add(span_secs.max(1) - 1).div_euclid(DAY);
+            out.extend(first..=last);
         }
         out
     }
@@ -1402,10 +1608,10 @@ impl Store {
             .take(limit)
             .map(|(_, job)| job.clone())
             .collect();
-        for (name, _, day) in &jobs {
+        for (name, _, key) in &jobs {
             let group = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned();
             if let Some(group) = group {
-                group.slabs.lock().unwrap_or_else(|e| e.into_inner()).seal_days.insert(*day);
+                group.slabs.lock().unwrap_or_else(|e| e.into_inner()).seal_keys.insert(*key);
             }
         }
         if !jobs.is_empty() {
@@ -1414,12 +1620,34 @@ impl Store {
         Ok(jobs.len())
     }
 
-    /// The published blocks of `group`'s segment of `day`, with the map they point into.
+    /// The published blocks of `group`'s exact segment `(start_ts, span_secs)`, with the map they point into.
+    pub fn segment_blocks(
+        &self,
+        group: &str,
+        start_ts: i64,
+        span_secs: i64,
+    ) -> (Option<Arc<memmap2::Mmap>>, Vec<Entry>) {
+        let Some(g) = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(group).cloned() else {
+            return (None, Vec::new());
+        };
+        let seg = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&(start_ts, span_secs)).cloned();
+        seg.map_or((None, Vec::new()), |s| s.snapshot())
+    }
+
+    /// The published blocks of `group`'s legacy segment of `day`, or single matching sub-day segment on that day.
     pub fn day_blocks(&self, group: &str, day: i64) -> (Option<Arc<memmap2::Mmap>>, Vec<Entry>) {
         let Some(g) = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(group).cloned() else {
             return (None, Vec::new());
         };
-        let seg = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&day).cloned();
+        let segs = g.segments.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = segs.get(&(day * DAY, DAY)) {
+            return s.snapshot();
+        }
+        let seg = segs
+            .iter()
+            .find(|&(&(start_ts, span_secs), _)| span_overlaps_day(start_ts, span_secs, day))
+            .map(|(_, s)| Arc::clone(s));
+        drop(segs);
         seg.map_or((None, Vec::new()), |s| s.snapshot())
     }
 
@@ -1441,15 +1669,17 @@ impl Store {
         for g in &groups {
             let mut s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
             // the slabs ready to seal leave now, with their last bytes in this tick's writes
+            let seal_keys = std::mem::take(&mut s.seal_keys);
             let seal_days = std::mem::take(&mut s.seal_days);
-            let ready: Vec<(u16, i64)> = s
+            let ready: Vec<(u16, SegmentKey)> = s
                 .open
                 .iter()
                 .filter(|(_, sl)| {
                     pressure
                         || sl.len() >= self.cfg.seal_rows
                         || sl.last_row.elapsed() >= self.cfg.seal_idle
-                        || seal_days.contains(&sl.day)
+                        || seal_keys.contains(&(sl.start_ts, sl.span_secs))
+                        || seal_days.iter().any(|&d| span_overlaps_day(sl.start_ts, sl.span_secs, d))
                 })
                 .map(|(k, _)| *k)
                 .collect();
@@ -1472,7 +1702,7 @@ impl Store {
             let leaving: Vec<Slab> = leaving.into_iter().filter(|sl| !sl.is_empty()).collect();
             {
                 let mut inflight = self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner());
-                inflight.extend(leaving.iter().map(|sl| ((g.name.clone(), sl.slab_gen), sl.day)));
+                inflight.extend(leaving.iter().map(|sl| ((g.name.clone(), sl.slab_gen), (sl.start_ts, sl.span_secs))));
             }
             to_seal.extend(leaving.into_iter().map(|sl| (Arc::clone(g), sl)));
         }
@@ -1550,8 +1780,8 @@ impl Store {
     fn seal_all_now(&self) {
         for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
             let mut s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-            let days: Vec<i64> = s.open.values().map(|sl| sl.day).collect();
-            s.seal_days.extend(days);
+            let keys: Vec<SegmentKey> = s.open.values().map(|sl| (sl.start_ts, sl.span_secs)).collect();
+            s.seal_keys.extend(keys);
         }
     }
 
@@ -1568,31 +1798,31 @@ impl Store {
         let keep = self.current_keep();
         for g in self.groups.read().unwrap_or_else(|e| e.into_inner()).values() {
             // the slabs first, then those on their way to the committer (a slab moves from one to the other under the
-            // group's lock, soo this order never misses one in transit): both count as still filling their days
-            let open_days: BTreeSet<i64> = {
+            // group's lock, soo this order never misses one in transit): both count as still filling their segments
+            let open_spans: BTreeSet<SegmentKey> = {
                 let s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-                s.open.values().chain(s.full.iter()).map(|sl| sl.day).collect()
+                s.open.values().chain(s.full.iter()).map(|sl| (sl.start_ts, sl.span_secs)).collect()
             };
-            let inflight_days: BTreeSet<i64> =
+            let inflight_spans: BTreeSet<SegmentKey> =
                 self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner()).values().copied().collect();
             let _gate = self.retention_gate.lock().unwrap_or_else(|e| e.into_inner());
             let mut segs = g.segments.write().unwrap_or_else(|e| e.into_inner());
-            let gone: Vec<i64> = segs
+            let gone: Vec<SegmentKey> = segs
                 .iter()
-                .filter(|(day, seg)| {
+                .filter(|(key, seg)| {
                     armed
-                        && !keep.keeps(**day)
-                        && !open_days.contains(day)
-                        && !inflight_days.contains(day)
+                        && !keep.keeps_span(key.0, key.1)
+                        && !open_spans.contains(key)
+                        && !inflight_spans.contains(key)
                         && self.linker_pins.load(Ordering::Acquire) == 0
                         && self.expiry_armed.load(Ordering::Acquire)
                         && self.linker_coverage.read().unwrap_or_else(|e| e.into_inner()).is_none()
                         && seg.expire()
                 })
-                .map(|(d, _)| *d)
+                .map(|(k, _)| *k)
                 .collect();
-            for d in gone {
-                segs.remove(&d);
+            for k in gone {
+                segs.remove(&k);
             }
             for seg in segs.values() {
                 seg.close_if_idle(self.cfg.writer_idle);
@@ -1618,33 +1848,34 @@ impl Store {
 
     fn covered_housekeeping(&self, coverage: &LinkerCoverage) {
         let after = self.coverage_cursor.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let page = self.segment_inventory_page(after.as_ref().map(|(g, d)| (g.as_str(), *d)), 64);
+        let page = self.bucket_inventory_page(after.as_ref().map(|(g, s, p)| (g.as_str(), *s, *p)), 64);
         *self.coverage_cursor.lock().unwrap_or_else(|e| e.into_inner()) = if page.complete { None } else { page.after };
-        for (name, day, _) in page.entries {
-            let Ok(Some(snapshot)) = self.segment_snapshot(&name, day) else { continue };
+        for (name, start_ts, span_secs, _) in page.entries {
+            let Ok(Some(snapshot)) = self.bucket_snapshot(&name, start_ts, span_secs) else { continue };
             snapshot.close_if_idle(self.cfg.writer_idle);
             if !self.expiry_armed.load(Ordering::Acquire)
                 || self.linker_pins.load(Ordering::Acquire) > 0
-                || self.current_keep().keeps(day)
+                || self.current_keep().keeps_span(start_ts, span_secs)
             {
                 continue;
             }
             // No locks are held across PostgreSQL: the owner may be staging a
             // source page. A stale positive answer is rechecked at deletion.
-            if !coverage(&name, day, snapshot.identity, snapshot.count).unwrap_or(false)
-                || self.current_keep().keeps(day)
+            if !coverage(&name, start_ts, span_secs, snapshot.identity, snapshot.count).unwrap_or(false)
+                || self.current_keep().keeps_span(start_ts, span_secs)
             {
                 continue;
             }
             let Some(group) = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(&name).cloned() else {
                 continue;
             };
+            let key = (start_ts, span_secs);
             let slabs = group.slabs.lock().unwrap_or_else(|e| e.into_inner());
-            if slabs.open.values().chain(slabs.full.iter()).any(|s| s.day == day) {
+            if slabs.open.values().chain(slabs.full.iter()).any(|s| (s.start_ts, s.span_secs) == key) {
                 continue;
             }
             let inflight = self.shared.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if inflight.values().any(|&d| d == day) {
+            if inflight.values().any(|&k| k == key) {
                 continue;
             }
             let _gate = self.retention_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -1652,10 +1883,10 @@ impl Store {
                 continue;
             }
             let mut segments = group.segments.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(seg) = segments.get(&day) {
+            if let Some(seg) = segments.get(&key) {
                 seg.close_if_idle(self.cfg.writer_idle);
                 if seg.expire_covered(snapshot.identity, snapshot.count) {
-                    segments.remove(&day);
+                    segments.remove(&key);
                 }
             }
         }
@@ -1696,8 +1927,11 @@ impl Store {
         }
     }
 
-    /// Every committed block of `group` whose time range meets `from..=to`: (day, entry) with the segment's map.
+    /// Every committed block of `group` whose segment and time range meets `from..=to`: entry with the segment's map.
     pub fn blocks(&self, group: &str, from: i64, to: i64) -> Vec<(Arc<memmap2::Mmap>, Entry)> {
+        if from > to {
+            return Vec::new();
+        }
         let Some(g) = self.groups.read().unwrap_or_else(|e| e.into_inner()).get(group).cloned() else {
             return Vec::new();
         };
@@ -1705,7 +1939,10 @@ impl Store {
             .segments
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .range(from.div_euclid(DAY)..=to.div_euclid(DAY))
+            .range((from.saturating_sub(DAY), 0)..=(to, i64::MAX))
+            .filter(|&(&(start_ts, span_secs), _)| {
+                start_ts <= to && start_ts.saturating_add(span_secs.max(1) - 1) >= from
+            })
             .map(|(_, s)| Arc::clone(s))
             .collect();
         let mut out = Vec::new();
@@ -1742,30 +1979,44 @@ impl Drop for Store {
     }
 }
 
-fn retired_line(group: &str, day: i64, identity: &[u8; 32], at: i64) -> String {
-    let hex: String = identity.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{at}\t{day}\t{hex}\t{group}\n")
+fn span_overlaps_day(start_ts: i64, span_secs: i64, day: i64) -> bool {
+    let day_start = day.saturating_mul(DAY);
+    let day_end = day_start.saturating_add(DAY - 1);
+    let seg_end = start_ts.saturating_add(span_secs.max(1) - 1);
+    start_ts <= day_end && seg_end >= day_start
 }
 
-fn parse_retired(line: &str) -> Option<(String, i64, [u8; 32], i64)> {
+fn retired_line(group: &str, start_ts: i64, span_secs: i64, identity: &[u8; 32], at: i64) -> String {
+    let hex: String = identity.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{at}\t{start_ts}\t{span_secs}\t{hex}\t{group}\n")
+}
+
+fn parse_retired(line: &str) -> Option<(String, i64, i64, [u8; 32], i64)> {
     let mut f = line.splitn(4, '\t');
     let at = f.next()?.parse().ok()?;
-    let day = f.next()?.parse().ok()?;
-    let hex = f.next()?;
-    let group = f.next()?;
-    if hex.len() != 64 || group.is_empty() {
+    let second: i64 = f.next()?.parse().ok()?;
+    let third = f.next()?;
+    let fourth = f.next()?;
+    let (start_ts, span_secs, hex, group) = if third.len() == 64 && third.bytes().all(|b| b.is_ascii_hexdigit()) {
+        (second.checked_mul(DAY)?, DAY, third, fourth)
+    } else {
+        let span_secs: i64 = third.parse().ok()?;
+        let (hex, group) = fourth.split_once('\t')?;
+        (second, span_secs, hex, group)
+    };
+    if hex.len() != 64 || group.is_empty() || span_secs <= 0 {
         return None;
     }
     let mut id = [0u8; 32];
     for (i, b) in id.iter_mut().enumerate() {
         *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
     }
-    Some((group.to_owned(), day, id, at))
+    Some((group.to_owned(), start_ts, span_secs, id, at))
 }
 
 /// The segments retired lately, from `_state/retention-retired`; the file is rewritten without the ones older than
 /// `RETIRED_MEMORY` (and a torn last line) when it had any.
-fn load_retired(root: &Path) -> Result<HashMap<(String, i64), Vec<([u8; 32], i64)>>> {
+fn load_retired(root: &Path) -> Result<HashMap<(String, i64, i64), Vec<([u8; 32], i64)>>> {
     let path = root.join(STATE_DIR).join(RETIRED_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -1773,14 +2024,14 @@ fn load_retired(root: &Path) -> Result<HashMap<(String, i64), Vec<([u8; 32], i64
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     let since = chrono::Utc::now().timestamp() - RETIRED_MEMORY;
-    let mut out: HashMap<(String, i64), Vec<([u8; 32], i64)>> = HashMap::new();
+    let mut out: HashMap<(String, i64, i64), Vec<([u8; 32], i64)>> = HashMap::new();
     let mut kept = String::new();
     let mut dropped = false;
     for line in text.split_inclusive('\n') {
         match parse_retired(line.strip_suffix('\n').unwrap_or("")) {
-            Some((group, day, id, at)) if at >= since => {
+            Some((group, start_ts, span_secs, id, at)) if at >= since => {
                 kept.push_str(line);
-                out.entry((group, day)).or_default().push((id, at));
+                out.entry((group, start_ts, span_secs)).or_default().push((id, at));
             }
             _ => dropped = true,
         }
@@ -1830,8 +2081,8 @@ fn retention_thread(store: std::sync::Weak<Store>, age: Duration) {
                 format!(", posting days {}..{}", super::segment::day_name(lo), super::segment::day_name(hi))
             });
             eprintln!(
-                "header store retention: removed {} day files not written in {:.1}h, freeing {:.2} GiB{days}; {} \
-                 kept for now (a slab of their day still open or committing); {:.1}s",
+                "header store retention: removed {} segment files not written in {:.1}h, freeing {:.2} GiB{days}; {} \
+                 kept for now (a slab of their segment still open or committing); {:.1}s",
                 r.removed,
                 age.as_secs_f64() / 3600.0,
                 r.freed as f64 / (1u64 << 30) as f64,
@@ -1851,6 +2102,7 @@ fn new_group(dir: PathBuf, name: &str, next_gen: u32, bounded_maps: bool) -> Gro
             full: Vec::new(),
             epoch: 0,
             dir_dirty: false,
+            seal_keys: BTreeSet::new(),
             seal_days: BTreeSet::new(),
         }),
         segments: RwLock::new(BTreeMap::new()),
@@ -1860,19 +2112,20 @@ fn new_group(dir: PathBuf, name: &str, next_gen: u32, bounded_maps: bool) -> Gro
     }
 }
 
-/// A row into the slab of (server, day), a new slab (and log) when there's none or it's full.
+/// A row into the slab of (server, start_ts, span_secs), a new slab (and log) when there's none or it's full.
 #[allow(clippy::too_many_arguments)]
 fn push_row<'a>(
     g: &Group,
     s: &'a mut Slabs,
     sid: u16,
-    day: i64,
+    start_ts: i64,
+    span_secs: i64,
     art: u64,
     ts: i64,
     line: &[u8],
     seal_rows: usize,
 ) -> Result<&'a mut Slab> {
-    let key = (sid, day);
+    let key = (sid, (start_ts, span_secs));
     if s.open.get(&key).is_some_and(|sl| sl.len() >= seal_rows || sl.bytes() >= SLAB_MAX_BYTES)
         && let Some(full) = s.open.remove(&key)
     {
@@ -1883,7 +2136,7 @@ fn push_row<'a>(
         std::collections::hash_map::Entry::Vacant(v) => {
             let slab_gen = g.next_gen.fetch_add(1, Ordering::Relaxed);
             s.dir_dirty = true;
-            v.insert(Slab::create(&g.dir, sid, day, slab_gen)?)
+            v.insert(Slab::create_bucket(&g.dir, sid, start_ts, span_secs, slab_gen)?)
         }
     };
     slab.push(art, ts, line);
@@ -1920,46 +2173,53 @@ fn open_group_with_recovery_read(
     mut pacer: Option<&mut RecoveryReadPacer>,
 ) -> Result<Arc<Group>> {
     let mut segments = BTreeMap::new();
-    let mut logs: Vec<(PathBuf, u16, i64, u32)> = Vec::new();
+    let mut logs: Vec<(PathBuf, u16, i64, i64, u32)> = Vec::new();
     let mut max_gen = 0u32;
     for entry in std::fs::read_dir(dir)? {
         let p = entry?.path();
         let Some(fname) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
         if let Some(stem) = fname.strip_suffix(".nxv")
-            && let Some(day) = parse_day_name(stem)
+            && let Some((start_ts, span_secs)) = parse_segment_name(stem)
         {
-            if keep.keeps(day) {
-                let (seg, healed) = Segment::open_with_recovery_read(dir, day, bounded_maps, pacer.as_deref_mut())?;
+            if keep.keeps_span(start_ts, span_secs) {
+                let (seg, healed) = Segment::open_bucket_with_recovery_read(
+                    dir,
+                    start_ts,
+                    span_secs,
+                    bounded_maps,
+                    pacer.as_deref_mut(),
+                )?;
                 opened.segments += 1;
                 opened.blocks += healed.blocks;
                 max_gen = max_gen.max(seg.highest_slab_gen());
-                segments.insert(day, seg);
+                segments.insert((start_ts, span_secs), seg);
             } else {
                 let _ = std::fs::remove_file(&p);
                 let _ = std::fs::remove_file(dir.join(format!("{stem}.nxvi")));
                 opened.expired_segments += 1;
             }
-        } else if let Some((server, day, slab_gen)) = slab::parse_log_name(&fname) {
+        } else if let Some((server, start_ts, span_secs, slab_gen)) = slab::parse_log_name_bucket(&fname) {
             max_gen = max_gen.max(slab_gen);
-            logs.push((p, server, day, slab_gen));
+            logs.push((p, server, start_ts, span_secs, slab_gen));
         }
     }
     let next_gen = max_gen.checked_add(1).context("header store slab generations exhausted")?;
     let g = Arc::new(new_group(dir.to_path_buf(), name, next_gen, bounded_maps));
     *g.segments.write().unwrap_or_else(|e| e.into_inner()) = segments;
-    logs.sort_by_key(|l| l.3);
+    logs.sort_by_key(|l| l.4);
     {
         let mut s = g.slabs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut synced_days = HashSet::new();
-        for (path, server, day, slab_gen) in logs {
-            if !keep.keeps(day) {
+        let mut synced_keys = HashSet::new();
+        for (path, server, start_ts, span_secs, slab_gen) in logs {
+            let key = (start_ts, span_secs);
+            if !keep.keeps_span(start_ts, span_secs) {
                 let _ = std::fs::remove_file(&path);
                 opened.logs_unkept += 1;
                 continue;
             }
-            let segment = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&day).cloned();
+            let segment = g.segments.read().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
             if let Some(segment) = segment.filter(|seg| seg.is_committed(server, slab_gen)) {
-                if synced_days.insert(day) {
+                if synced_keys.insert(key) {
                     // A previous process may have stopped before flushing the recovered block or its name.
                     sync_all_durable(&[
                         &File::open(&segment.arena_path)?,
@@ -1997,25 +2257,35 @@ fn open_group_with_recovery_read(
             opened.logs_replayed += 1;
             if rows.is_empty() {
                 std::fs::remove_file(&path)?;
-            } else if recovery.logs > 0 && charge <= recovery.bytes && !s.open.contains_key(&(server, day)) {
+            } else if recovery.logs > 0 && charge <= recovery.bytes && !s.open.contains_key(&(server, key)) {
                 let permit = Arc::clone(recovery.memory).try_acquire_many_owned(charge as u32)?;
-                let sl = Slab::reopen(server, day, slab_gen, path, records.valid_len(), rows, permit)?;
-                s.open.insert((server, day), sl);
+                let sl = Slab::reopen_bucket(
+                    server,
+                    start_ts,
+                    span_secs,
+                    slab_gen,
+                    path,
+                    records.valid_len(),
+                    rows,
+                    permit,
+                )?;
+                s.open.insert((server, key), sl);
                 recovery.bytes -= charge;
                 recovery.logs -= 1;
             } else {
-                recover_sealed_log(&g, path, server, day, slab_gen, rows, opened, pacer.as_deref_mut())?;
+                recover_sealed_log(&g, path, server, key, slab_gen, rows, opened, pacer.as_deref_mut())?;
             }
         }
     }
     Ok(g)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn recover_sealed_log(
     group: &Arc<Group>,
     path: PathBuf,
     server: u16,
-    day: i64,
+    key: SegmentKey,
     slab_gen: u32,
     mut rows: Vec<(u64, i64, &[u8])>,
     opened: &mut Opened,
@@ -2026,14 +2296,14 @@ fn recover_sealed_log(
     // Keep the original generation so recovery recognizes a committed block even if its log survived.
     let lines: Vec<_> = rows.into_iter().map(|(_, _, line)| line).collect();
     let block = NxvBlockBuilder::build_hot_block_meta(&lines, BlockMeta { server_id: server, slab_gen })?;
-    let existed = group.segments.read().unwrap_or_else(|e| e.into_inner()).contains_key(&day);
+    let existed = group.segments.read().unwrap_or_else(|e| e.into_inner()).contains_key(&key);
     opened.blocks += commit_with_recovery_read(
-        &[Pending { group: Arc::clone(group), day, slab_gen, block, log: path, _memory: None }],
+        &[Pending { group: Arc::clone(group), key, slab_gen, block, log: path, _memory: None }],
         pacer,
     )?;
     opened.segments += usize::from(!existed);
     // Sequential startup recovery can touch many segments before housekeeping first runs.
-    group.segments.read().unwrap_or_else(|e| e.into_inner())[&day].close_if_idle(Duration::ZERO);
+    group.segments.read().unwrap_or_else(|e| e.into_inner())[&key].close_if_idle(Duration::ZERO);
     Ok(())
 }
 
@@ -2061,7 +2331,8 @@ fn sealer(rx: Arc<Mutex<Receiver<SealJob>>>, tx: SyncSender<Pending>, shared: Ar
             continue;
         }
         let _span = crate::metrics::span("header_store.seal");
-        let Sealed { server, day, slab_gen, log_path, lines, dropped_repeats, memory } = slab.seal();
+        let Sealed { server, start_ts, span_secs, slab_gen, log_path, lines, dropped_repeats, memory, .. } =
+            slab.seal();
         shared.dropped_repeats.fetch_add(dropped_repeats as u64, Ordering::Relaxed);
         if dropped_repeats > 0 {
             crate::metrics::names::HEADER_STORE_DROPPED.inc(&[("reason", "repeat")], dropped_repeats as u64);
@@ -2072,7 +2343,17 @@ fn sealer(rx: Arc<Mutex<Receiver<SealJob>>>, tx: SyncSender<Pending>, shared: Ar
         drop(lines);
         match block {
             Ok(block) => {
-                if tx.send(Pending { group, day, slab_gen, block, log: log_path, _memory: memory }).is_err() {
+                if tx
+                    .send(Pending {
+                        group,
+                        key: (start_ts, span_secs),
+                        slab_gen,
+                        block,
+                        log: log_path,
+                        _memory: memory,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -2124,20 +2405,20 @@ fn commit_with_recovery_read(batch: &[Pending], mut pacer: Option<&mut RecoveryR
     let mut reserved: Vec<(Reserved, &Pending)> = Vec::with_capacity(batch.len());
     let mut new_dirs: Vec<PathBuf> = Vec::new();
     for p in batch {
-        let existed = p.group.segments.read().unwrap_or_else(|e| e.into_inner()).contains_key(&p.day);
+        let existed = p.group.segments.read().unwrap_or_else(|e| e.into_inner()).contains_key(&p.key);
         let seg = if let Some(pacer) = pacer.as_deref_mut() {
-            p.group.segment_with_recovery_read(p.day, Some(pacer))?
+            p.group.segment_with_recovery_read(p.key, Some(pacer))?
         } else {
-            p.group.segment(p.day)?
+            p.group.segment(p.key)?
         };
         if !existed {
             new_dirs.push(p.group.dir.clone());
         }
         match seg.reserve(&p.block)? {
             Some(r) => reserved.push((r, p)),
-            // its day expired while the slab was on its way, which housekeeping is meant to prevent: stop (the log stays,
-            // and the next start replays it) rather than drop rows whose cursor already moved
-            None => bail!("the segment of day {} expired with a slab of it on its way", p.day),
+            // its segment expired while the slab was on its way, which housekeeping is meant to prevent: stop (the log
+            // stays, and the next start replays it) rather than drop rows whose cursor already moved
+            None => bail!("the segment {} expired with a slab of it on its way", segment_name(p.key.0, p.key.1)),
         }
     }
     {
@@ -2244,7 +2525,7 @@ mod tests {
         // No empty group or post-watermark job is visited. Each requested page
         // is exactly the number of entries read from the sequence index.
         assert_eq!(store.flush_barrier_page(through, 3).unwrap(), 3);
-        assert!(store.group("later.example").unwrap().slabs.lock().unwrap().seal_days.is_empty());
+        assert!(store.group("later.example").unwrap().slabs.lock().unwrap().seal_keys.is_empty());
         drop(tick);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -2331,11 +2612,12 @@ mod tests {
         let group = dir.path().join("g");
         std::fs::create_dir(&group).unwrap();
         let day = day_of("2026-11-08");
-        let path = group.join(slab::log_name(1, day, 17));
+        let start_ts = day * DAY + 10 * 3600;
+        let path = group.join(slab::log_name_bucket(1, start_ts, 3600, 17));
         std::fs::create_dir(dir.path().join(STATE_DIR)).unwrap();
         std::fs::write(dir.path().join(STATE_DIR).join(SERVERS_FILE), "s\n").unwrap();
         let mut bytes = Vec::new();
-        slab::frame(day * DAY, &line(1, "p@x", NOV8), &mut bytes);
+        slab::frame(start_ts, &line(1, "p@x", NOV8), &mut bytes);
         bytes.extend_from_slice(b"torn");
         std::fs::write(&path, &bytes).unwrap();
 
@@ -2347,7 +2629,7 @@ mod tests {
         let appended = std::fs::read(&path).unwrap();
         assert_eq!(slab::unframe(&appended).len(), 2);
         store.close().unwrap();
-        let (_, entries) = store.day_blocks("g", day);
+        let (_, entries) = store.segment_blocks("g", start_ts, 3600);
         assert_eq!((entries.len(), entries[0].rows, entries[0].slab_gen), (1, 2, 17));
     }
 
@@ -2415,7 +2697,7 @@ mod tests {
             if n % 5 == 0 {
                 for day in [1, 1000, 100000] {
                     let (seg, _) = Segment::open(&g.dir, day).unwrap();
-                    g.segments.write().unwrap().insert(day, seg);
+                    g.segments.write().unwrap().insert((day * DAY, DAY), seg);
                 }
             }
         }
@@ -2440,7 +2722,7 @@ mod tests {
         let first = store.segment_inventory_page(None, 3);
         let g = store.group("before.example").unwrap();
         let (seg, _) = Segment::open(&g.dir, 1).unwrap();
-        g.segments.write().unwrap().insert(1, seg);
+        g.segments.write().unwrap().insert((DAY, DAY), seg);
         let next = store.segment_inventory_page(first.after.as_ref().map(|(g, d)| (g.as_str(), *d)), 3);
         assert!(next.entries.iter().all(|(g, _, _)| g != "before.example"));
         assert_eq!(store.segment_inventory_page(None, 3).entries[0].0, "before.example");
@@ -2461,9 +2743,11 @@ mod tests {
             .unwrap();
         store.close().unwrap();
         let day = day_of("2026-11-08");
+        let start_ts = day * DAY + 10 * 3600;
+        let span = 3600;
         let status = Arc::new(AtomicUsize::new(0));
         let shared = Arc::clone(&status);
-        store.set_linker_coverage(Some(Arc::new(move |_, _, _, _| match shared.load(Ordering::Acquire) {
+        store.set_linker_coverage(Some(Arc::new(move |_, _, _, _, _| match shared.load(Ordering::Acquire) {
             0 => Err(anyhow!("synthetic coverage outage")),
             1 => Ok(false),
             _ => Ok(true),
@@ -2476,17 +2760,17 @@ mod tests {
             }
         };
         sweep();
-        assert!(store.segment_snapshot("group.example", day).unwrap().is_some());
+        assert!(store.bucket_snapshot("group.example", start_ts, span).unwrap().is_some());
         status.store(1, Ordering::Release);
         sweep();
-        assert!(store.segment_snapshot("group.example", day).unwrap().is_some());
+        assert!(store.bucket_snapshot("group.example", start_ts, span).unwrap().is_some());
         let pin = store.pin_linker_retention();
         status.store(2, Ordering::Release);
         sweep();
-        assert!(store.segment_snapshot("group.example", day).unwrap().is_some());
+        assert!(store.bucket_snapshot("group.example", start_ts, span).unwrap().is_some());
         drop(pin);
         sweep();
-        assert!(store.segment_snapshot("group.example", day).unwrap().is_none());
+        assert!(store.bucket_snapshot("group.example", start_ts, span).unwrap().is_none());
         store.set_linker_coverage(None);
         assert!(!store.expiry_armed.load(Ordering::Acquire));
     }
@@ -2644,14 +2928,14 @@ mod tests {
         assert_eq!(g.slabs.lock().unwrap().open.len(), 1);
         assert!(h.slabs.lock().unwrap().open.is_empty());
         assert!(!logs[1].exists());
-        let (_, entries) = h.segments.read().unwrap()[&day].snapshot();
+        let (_, entries) = h.segments.read().unwrap()[&(day * DAY, DAY)].snapshot();
         assert_eq!((entries.len(), entries[0].rows, entries[0].slab_gen), (1, 2, 2));
         drop(h);
 
         std::fs::write(&logs[1], before_commit).unwrap();
         let h = open_group(&second, "h", &keep_all(), &mut opened, &mut recovery, false).unwrap();
         assert_eq!(opened.logs_already_committed, 1);
-        assert_eq!(h.segments.read().unwrap()[&day].block_count(), 1);
+        assert_eq!(h.segments.read().unwrap()[&(day * DAY, DAY)].block_count(), 1);
         assert!(!logs[1].exists());
     }
 
@@ -2750,10 +3034,10 @@ mod tests {
         store.tick().unwrap();
         store.set_keep(KeepSet { live_from: day_of("2026-11-09"), ..KeepSet::default() });
         store.housekeeping();
-        assert!(dir.path().join("g/2026-11-01.nxv").exists(), "nothing expires before the linker has run");
+        assert!(dir.path().join("g/2026-11-01T1000p60m.nxv").exists(), "nothing expires before the linker has run");
         store.arm_expiry();
         store.housekeeping();
-        assert!(!dir.path().join("g/2026-11-01.nxv").exists(), "an old day goes");
+        assert!(!dir.path().join("g/2026-11-01T1000p60m.nxv").exists(), "an old segment goes");
         assert_eq!(
             std::fs::read_dir(dir.path().join("g"))
                 .unwrap()
@@ -2761,16 +3045,16 @@ mod tests {
                 .filter(|e| e.file_name().to_string_lossy().starts_with("slab-"))
                 .count(),
             1,
-            "the day still filling stays"
+            "the segment still filling stays"
         );
         store.set_keep(keep_all());
         store.close().unwrap();
     }
 
-    fn age(dir: &Path, group: &str, day: &str, by: Duration) {
+    fn age(dir: &Path, group: &str, seg: &str, by: Duration) {
         let at = std::time::SystemTime::now() - by;
         for ext in ["nxv", "nxvi"] {
-            let f = std::fs::OpenOptions::new().write(true).open(dir.join(group).join(format!("{day}.{ext}"))).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(dir.join(group).join(format!("{seg}.{ext}"))).unwrap();
             f.set_modified(at).unwrap();
         }
     }
@@ -2783,6 +3067,7 @@ mod tests {
     fn retention_deletes_day_files_not_written_for_a_day_but_not_ones_in_use_and_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (nov1, nov3, nov8) = (day_of("2026-11-01"), day_of("2026-11-03"), day_of("2026-11-08"));
+        let (nov1_ts, nov3_ts) = (nov1 * DAY + 10 * 3600, nov3 * DAY + 10 * 3600);
         {
             let (store, _) = Store::open(retaining(dir.path()), keep_all()).unwrap();
             let a: Vec<Vec<u8>> = (0..20).map(|k| line(1 + k, "p@x", "Sun, 01 Nov 2026 10:00:00 +0000")).collect();
@@ -2795,8 +3080,8 @@ mod tests {
             store.close().unwrap();
         }
         // captured two days ago (whatever their posting days), then a restart
-        age(dir.path(), "g", "2026-11-01", Duration::from_secs(48 * 3600));
-        age(dir.path(), "g", "2026-11-03", Duration::from_secs(48 * 3600));
+        age(dir.path(), "g", "2026-11-01T1000p60m", Duration::from_secs(48 * 3600));
+        age(dir.path(), "g", "2026-11-03T1000p60m", Duration::from_secs(48 * 3600));
         let (store, _) = Store::open(retaining(dir.path()), keep_all()).unwrap();
         // a day captured now: young, whatever its posting day
         let c: Vec<Vec<u8>> = (0..20).map(|k| line(200 + k, "p@x", NOV8)).collect();
@@ -2804,26 +3089,35 @@ mod tests {
         store.seal_days(&[nov8]);
         store.tick().unwrap();
         wait_blocks(&store, 1);
-        // an old day with a slab of it still filling: its rows aren't in the file yet
-        let more: Vec<Vec<u8>> = (0..20).map(|k| line(300 + k, "p@x", "Tue, 03 Nov 2026 11:00:00 +0000")).collect();
+        // an old segment with a slab of it still filling: its rows aren't in the file yet
+        let more: Vec<Vec<u8>> = (0..20).map(|k| line(300 + k, "p@x", "Tue, 03 Nov 2026 10:15:00 +0000")).collect();
         store.record("s", "g", &more, Clamp::Live { now: NOW - 5 * DAY }).unwrap();
         store.tick().unwrap();
-        // a reader holding the old day across its deletion
-        let snap = store.segment_snapshot("g", nov1).unwrap().unwrap();
+        // a reader holding the old segment across its deletion
+        let snap = store.bucket_snapshot("g", nov1_ts, 3600).unwrap().unwrap();
         let entry = snap.entries(0, 1)[0];
 
         let r = store.retention_sweep(std::time::SystemTime::now());
         assert_eq!((r.removed, r.held, r.days), (1, 1, Some((nov1, nov1))));
         assert!(r.freed > 0);
-        assert!(!dir.path().join("g/2026-11-01.nxv").exists() && !dir.path().join("g/2026-11-01.nxvi").exists());
-        assert!(dir.path().join("g/2026-11-03.nxv").exists(), "a day with a slab still filling stays");
-        assert!(dir.path().join("g/2026-11-08.nxv").exists(), "a day written lately stays");
+        assert!(
+            !dir.path().join("g/2026-11-01T1000p60m.nxv").exists()
+                && !dir.path().join("g/2026-11-01T1000p60m.nxvi").exists()
+        );
+        assert!(dir.path().join("g/2026-11-03T1000p60m.nxv").exists(), "a segment with a slab still filling stays");
+        assert!(dir.path().join("g/2026-11-08T1000p60m.nxv").exists(), "a segment written lately stays");
         assert_eq!(snap.map_block(entry).unwrap().len(), entry.len as usize, "an open reader still reads");
-        assert!(store.retired("g", nov1, None) && store.retired("g", nov1, Some(&snap.identity)));
-        assert!(!store.retired("g", nov1, Some(&[0u8; 32])) && !store.retired("g", nov3, None));
+        assert!(
+            store.retired_segment("g", nov1_ts, 3600, None)
+                && store.retired_segment("g", nov1_ts, 3600, Some(&snap.identity))
+        );
+        assert!(
+            !store.retired_segment("g", nov1_ts, 3600, Some(&[0u8; 32]))
+                && !store.retired_segment("g", nov3_ts, 3600, None)
+        );
         assert!(store.blocks("g", nov1 * DAY, nov1 * DAY + DAY - 1).is_empty());
 
-        // once its slab lands the day was just written: it stays another day
+        // once its slab lands the segment was just written: it stays another day
         store.seal_days(&[nov3]);
         store.tick().unwrap();
         wait_blocks(&store, 2);
@@ -2832,23 +3126,26 @@ mod tests {
         // and goes when that day has passed too
         let r = store.retention_sweep(std::time::SystemTime::now() + Duration::from_secs(25 * 3600));
         assert_eq!(r.removed, 2);
-        // rows for a retired day start a fresh file
-        let late: Vec<Vec<u8>> = (0..20).map(|k| line(400 + k, "p@x", "Sun, 01 Nov 2026 12:00:00 +0000")).collect();
+        // rows for a retired segment start a fresh file
+        let late: Vec<Vec<u8>> = (0..20).map(|k| line(400 + k, "p@x", "Sun, 01 Nov 2026 10:20:00 +0000")).collect();
         store.record("s", "g", &late, Clamp::Live { now: NOW - 7 * DAY }).unwrap();
         store.seal_days(&[nov1]);
         store.tick().unwrap();
         wait_blocks(&store, 3);
-        let fresh = store.segment_snapshot("g", nov1).unwrap().unwrap();
+        let fresh = store.bucket_snapshot("g", nov1_ts, 3600).unwrap().unwrap();
         assert_ne!(fresh.identity, snap.identity);
-        assert!(!store.retired("g", nov1, Some(&fresh.identity)));
+        assert!(!store.retired_segment("g", nov1_ts, 3600, Some(&fresh.identity)));
         store.close().unwrap();
         drop(store);
 
         // a restart remembers what was retired and doesn't bring it back
         let (store, _) = Store::open(retaining(dir.path()), keep_all()).unwrap();
-        assert!(store.retired("g", nov1, Some(&snap.identity)) && store.retired("g", nov3, None));
-        assert!(store.segment_snapshot("g", nov3).unwrap().is_none());
-        assert_eq!(store.segment_snapshot("g", nov1).unwrap().unwrap().identity, fresh.identity);
+        assert!(
+            store.retired_segment("g", nov1_ts, 3600, Some(&snap.identity))
+                && store.retired_segment("g", nov3_ts, 3600, None)
+        );
+        assert!(store.bucket_snapshot("g", nov3_ts, 3600).unwrap().is_none());
+        assert_eq!(store.bucket_snapshot("g", nov1_ts, 3600).unwrap().unwrap().identity, fresh.identity);
         store.close().unwrap();
     }
 
@@ -2863,26 +3160,29 @@ mod tests {
         wait_blocks(&store, 1);
         let r = store.retention_sweep(std::time::SystemTime::now() + Duration::from_secs(365 * 86_400));
         assert_eq!(r, RetentionReport::default());
-        assert!(dir.path().join("g/2026-11-08.nxv").exists());
+        assert!(dir.path().join("g/2026-11-08T1000p60m.nxv").exists());
         store.close().unwrap();
         drop(store);
 
         let now = chrono::Utc::now().timestamp();
         let id = [7u8; 32];
+        let legacy_four_col =
+            format!("{now}\t5\t{}\tlegacy.g\n", id.iter().map(|b| format!("{b:02x}")).collect::<String>());
         let text = format!(
-            "{}{}{}",
-            retired_line("a.b", 5, &id, now),
-            retired_line("old.group", 6, &id, now - 30 * DAY),
+            "{}{}{}{}",
+            retired_line("a.b", 5 * 3600, 3600, &id, now),
+            legacy_four_col,
+            retired_line("old.group", 6 * 3600, 3600, &id, now - 30 * DAY),
             "123\t4\tdead"
         );
         std::fs::write(dir.path().join(STATE_DIR).join(RETIRED_FILE), text).unwrap();
         let loaded = load_retired(dir.path()).unwrap();
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[&("a.b".to_owned(), 5)], vec![(id, now)]);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(STATE_DIR).join(RETIRED_FILE)).unwrap(),
-            retired_line("a.b", 5, &id, now)
-        );
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[&("a.b".to_owned(), 5 * 3600, 3600)], vec![(id, now)]);
+        assert_eq!(loaded[&("legacy.g".to_owned(), 5 * DAY, DAY)], vec![(id, now)]);
+        let persisted = std::fs::read_to_string(dir.path().join(STATE_DIR).join(RETIRED_FILE)).unwrap();
+        assert!(persisted.contains(&retired_line("a.b", 5 * 3600, 3600, &id, now)));
+        assert!(persisted.contains(&legacy_four_col));
     }
 
     #[test]
@@ -2890,13 +3190,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = Store::open(cfg(dir.path()), keep_all()).unwrap();
         let now = chrono::Utc::now().timestamp();
-        store.remember_retired("g", [(1, [1u8; 32])].into_iter(), now - 4 * DAY).unwrap();
-        store.remember_retired("g", [(2, [2u8; 32])].into_iter(), now).unwrap();
+        store.remember_retired("g", [((3600, 3600), [1u8; 32])].into_iter(), now - 4 * DAY).unwrap();
+        store.remember_retired("g", [((7200, 3600), [2u8; 32])].into_iter(), now).unwrap();
         assert_eq!(store.prune_retired(now).unwrap(), 1);
-        assert!(!store.retired("g", 1, None) && store.retired("g", 2, None));
+        assert!(!store.retired_segment("g", 3600, 3600, None) && store.retired_segment("g", 7200, 3600, None));
         assert_eq!(
             std::fs::read_to_string(dir.path().join(STATE_DIR).join(RETIRED_FILE)).unwrap(),
-            retired_line("g", 2, &[2u8; 32], now)
+            retired_line("g", 7200, 3600, &[2u8; 32], now)
         );
         assert_eq!(store.prune_retired(now).unwrap(), 0);
         store.close().unwrap();
@@ -2906,7 +3206,105 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         std::fs::create_dir(&f).unwrap();
         let (store, _) = Store::open(cfg(dir.path()), keep_all()).unwrap();
-        assert!(!store.retired("g", 2, None));
+        assert!(!store.retired_segment("g", 7200, 3600, None));
         store.close().unwrap();
+    }
+
+    #[test]
+    fn rolling_subday_expiry_before_utc_midnight() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = StoreConfig { retention: Some(Duration::from_secs(8 * 3600)), bucket_secs: 3600, ..cfg(dir.path()) };
+        let day = day_of("2026-11-08");
+        let t_10 = day * DAY + 10 * 3600;
+        let t_15 = day * DAY + 15 * 3600;
+        {
+            let (store, _) = Store::open(cfg.clone(), keep_all()).unwrap();
+            let a: Vec<Vec<u8>> = (0..10).map(|k| line(1 + k, "p@x", "Sun, 08 Nov 2026 10:05:00 +0000")).collect();
+            let b: Vec<Vec<u8>> = (0..10).map(|k| line(100 + k, "p@x", "Sun, 08 Nov 2026 15:05:00 +0000")).collect();
+            store.record("s", "g", &a, Clamp::Unknown { now: t_10 }).unwrap();
+            store.record("s", "g", &b, Clamp::Unknown { now: t_15 }).unwrap();
+            store.flush_spans(&[(t_10, 3600), (t_15, 3600)], Duration::from_secs(5)).unwrap();
+            store.close().unwrap();
+        }
+        // Simulate 10:00 segment last written 9h ago (at 10:00 relative to 19:01) and 15:00 segment 4h ago.
+        age(dir.path(), "g", "2026-11-08T1000p60m", Duration::from_secs(9 * 3600));
+        age(dir.path(), "g", "2026-11-08T1500p60m", Duration::from_secs(4 * 3600));
+
+        let (store, _) = Store::open(cfg, keep_all()).unwrap();
+        let report = store.retention_sweep(std::time::SystemTime::now());
+        assert_eq!(report.removed, 1);
+        assert!(!dir.path().join("g/2026-11-08T1000p60m.nxv").exists());
+        assert!(!dir.path().join("g/2026-11-08T1000p60m.nxvi").exists());
+        assert!(dir.path().join("g/2026-11-08T1500p60m.nxv").exists());
+        assert!(store.blocks("g", t_10, t_10 + 3599).is_empty());
+        assert_eq!(store.blocks("g", t_15, t_15 + 3599).len(), 1);
+        assert!(store.retired_segment("g", t_10, 3600, None));
+        store.close().unwrap();
+    }
+
+    #[test]
+    fn legacy_day_files_coexist_and_expire_with_subday_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = day_of("2026-11-08");
+        let gdir = dir.path().join("g");
+        std::fs::create_dir_all(&gdir).unwrap();
+        // Seed a legacy YYYY-MM-DD.nxv segment on disk before opening with sub-day bucket_secs = 3600.
+        let (legacy_seg, _) = Segment::open(&gdir, day).unwrap();
+        let legacy_lines: Vec<Vec<u8>> = (0..5).map(|k| line(1 + k, "p@x", NOV8)).collect();
+        let refs: Vec<&[u8]> = legacy_lines.iter().map(Vec::as_slice).collect();
+        let blk = NxvBlockBuilder::build_hot_block_meta(&refs, BlockMeta { server_id: 1, slab_gen: 1 }).unwrap();
+        let r = legacy_seg.reserve(&blk).unwrap().unwrap();
+        r.arena.write_all_at(&blk, r.entry.offset).unwrap();
+        r.index.write_all_at(&r.entry.to_bytes(), 0).unwrap();
+        legacy_seg.publish(&r).unwrap();
+        drop(legacy_seg);
+        age(dir.path(), "g", "2026-11-08", Duration::from_secs(10 * 3600));
+
+        let (store, opened) =
+            Store::open(StoreConfig { retention: Some(Duration::from_secs(8 * 3600)), ..cfg(dir.path()) }, keep_all())
+                .unwrap();
+        assert_eq!(opened.segments, 1);
+        let b: Vec<Vec<u8>> = (0..5).map(|k| line(50 + k, "p@x", "Sun, 08 Nov 2026 15:00:00 +0000")).collect();
+        store.record("s", "g", &b, Clamp::Unknown { now: day * DAY + 15 * 3600 }).unwrap();
+        store.flush_spans(&[(day * DAY + 15 * 3600, 3600)], Duration::from_secs(5)).unwrap();
+        assert_eq!(store.bucket_segments().len(), 2, "legacy day segment and sub-day segment coexist");
+
+        let report = store.retention_sweep(std::time::SystemTime::now());
+        assert_eq!(report.removed, 1);
+        assert!(!gdir.join("2026-11-08.nxv").exists(), "legacy day file expired");
+        assert!(gdir.join("2026-11-08T1500p60m.nxv").exists(), "fresh sub-day segment stayed");
+        assert!(store.retired("g", day, None));
+        store.close().unwrap();
+    }
+
+    #[test]
+    fn keep_set_keeps_span_handles_unix_and_legacy_thresholds() {
+        let day = day_of("2026-11-08");
+        let h10 = day * DAY + 10 * 3600;
+        let h15 = day * DAY + 15 * 3600;
+        // Rolling unix-second threshold at 12:00 UTC: 10:00 bucket expires, 15:00 bucket stays
+        let k = KeepSet { live_from: day * DAY + 12 * 3600, ..KeepSet::default() };
+        assert!(!k.keeps_span(h10, 3600));
+        assert!(k.keeps_span(h15, 3600));
+        // Boundary: bucket [11:00, 11:59:59] ends before 12:00:00
+        assert!(!k.keeps_span(day * DAY + 11 * 3600, 3600));
+        // Bucket [12:00, 12:59:59] is >= 12:00:00
+        assert!(k.keeps_span(day * DAY + 12 * 3600, 3600));
+        // Legacy day threshold
+        let legacy = KeepSet { live_from: day + 1, ..KeepSet::default() };
+        assert!(!legacy.keeps_span(h15, 3600));
+        assert!(legacy.keeps_span((day + 1) * DAY, 3600));
+        // Claimed day keeps all sub-day segments on day and neighbors
+        let claimed = KeepSet { live_from: i64::MAX / 2, claimed: [day].into(), unlinked: Default::default() };
+        assert!(claimed.keeps_span(h10, 3600));
+        assert!(!claimed.keeps_span((day - 2) * DAY, 3600));
+        // Wall-clock hours (200_000..10_000_000) in `unlinked` keep segments within +-14h
+        let hour_20 = day * 24 + 20;
+        let unlinked_hours =
+            KeepSet { live_from: i64::MAX / 2, claimed: Default::default(), unlinked: [hour_20].into() };
+        assert!(unlinked_hours.keeps_span(day * DAY + 6 * 3600, 3600), "14h before unlinked hour is kept");
+        assert!(unlinked_hours.keeps_span(day * DAY + 20 * 3600, 3600), "exact unlinked hour is kept");
+        assert!(!unlinked_hours.keeps_span(day * DAY + 2 * 3600, 3600), "18h before unlinked hour is not kept");
+        assert!(!unlinked_hours.keeps_span((day + 1) * DAY + 11 * 3600, 3600), "15h after unlinked hour is not kept");
     }
 }

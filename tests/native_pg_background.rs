@@ -313,8 +313,8 @@ fn background_entrypoint_persists_postgres_and_nxv_without_sqlite() {
     let (store, _) =
         atlas::nxv_store::store::Store::open(atlas::nxv_store::store::StoreConfig::new(&root), keep).unwrap();
     let mut rows = 0u64;
-    for (group, day, _) in store.segments() {
-        let (map, entries) = store.day_blocks(&group, day);
+    for (group, start_ts, span_secs, _) in store.bucket_segments() {
+        let (map, entries) = store.segment_blocks(&group, start_ts, span_secs);
         let map = map.unwrap();
         for entry in entries {
             let view =

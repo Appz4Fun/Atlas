@@ -1,8 +1,12 @@
 //! What NZB building and file lists ask the local article store.
 
-use anyhow::Result;
-use rusqlite::{OptionalExtension, params};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 
+use anyhow::Result;
+
+use super::format::{self, BlockView};
+use super::store::is_row_active;
 use super::{Segment, Store};
 
 /// What a nameless article's envelope holds, without its text.
@@ -14,57 +18,58 @@ pub(crate) struct EnvelopeExtent {
     pub nzb_timestamp: i64,
 }
 
-fn nzb_segment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Segment> {
-    Ok(Segment {
-        release_id: row.get(0)?,
-        file_id: row.get(1)?,
-        message_id: row.get(2)?,
-        part: row.get(3)?,
-        bytes: row.get(4)?,
-    })
-}
-
-/// Steps `rows` into `out` until it holds `limit` rows or more than `max_bytes` of message ids.
-fn fill(
-    rows: rusqlite::MappedRows<'_, impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<Segment>>,
-    out: &mut Vec<Segment>,
-    held: &mut usize,
-    limit: usize,
-    max_bytes: usize,
-) -> rusqlite::Result<()> {
-    for row in rows {
-        let row = row?;
-        *held += row.message_id.len();
-        out.push(row);
-        if out.len() >= limit || *held > max_bytes {
-            break;
-        }
-    }
-    Ok(())
-}
-
 impl Store {
     /// Whether a release has any article.
     pub(crate) fn nzb_release_has_articles(&self, release: i64) -> Result<bool> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached("select exists(select 1 from segments where release_id = ?1)")?;
-        Ok(read.query_row(params![release], |row| row.get(0))?)
+        let rel_set = HashSet::from([release]);
+        let (targets, aborted, retracted) = self.snapshot_release_targets(&rel_set)?;
+        let Some(blocks) = targets.get(&release) else {
+            return Ok(false);
+        };
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            let r = view.release_row_range(release);
+            if r.start < r.end {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// How many articles of a release one file holds.
     pub(crate) fn nzb_file_articles(&self, release: i64, file: i64) -> Result<i64> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached("select count(*) from segments where file_id = ?1 and release_id = ?2")?;
-        Ok(read.query_row(params![file, release], |row| row.get(0))?)
+        Ok(self.nzb_file_totals(release, file)?.0)
     }
 
     /// How many articles of a release one file holds, and the bytes they add up to.
     pub(crate) fn nzb_file_totals(&self, release: i64, file: i64) -> Result<(i64, i64)> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached(
-            "select count(*), coalesce(sum(bytes), 0) from segments where file_id = ?1 and release_id = ?2",
-        )?;
-        Ok(read.query_row(params![file, release], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok((0, 0));
+        };
+        let mut count = 0i64;
+        let mut bytes_sum = 0i64;
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for pos in view.file_order_range(file) {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if slot.release_id == release
+                    && is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id)
+                {
+                    count += 1;
+                    bytes_sum = bytes_sum.saturating_add(slot.bytes);
+                }
+            }
+        }
+        Ok((count, bytes_sum))
     }
 
     /// A file's articles in NZB order: unnumbered parts first, then part, then
@@ -79,73 +84,138 @@ impl Store {
         limit: usize,
         max_bytes: usize,
     ) -> Result<Vec<Segment>> {
-        let conn = self.on(release).lock()?;
         let limit = limit.max(1);
-        let mut out = Vec::new();
-        let mut held = 0;
-        // Each statement walks `segments_file_part` (file_id, part, release_id, message_id) in its own order.
-        match after {
-            None => {
-                let mut read = conn.prepare_cached(
-                    "select release_id, file_id, message_id, part, bytes from segments
-                     where file_id = ?1 and part is null and release_id = ?2 order by message_id limit ?3",
-                )?;
-                fill(
-                    read.query_map(params![file, release, limit as i64], nzb_segment)?,
-                    &mut out,
-                    &mut held,
-                    limit,
-                    max_bytes,
-                )?;
+        let (targets, aborted, retracted) = self.snapshot_file_targets(&[file])?;
+        let Some(blocks) = targets.get(&file) else {
+            return Ok(Vec::new());
+        };
+        let rewrites = self.has_rewrites();
+
+        let mut raw_blocks = Vec::new();
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
             }
-            Some((None, id)) => {
-                let mut read = conn.prepare_cached(
-                    "select release_id, file_id, message_id, part, bytes from segments
-                     where file_id = ?1 and part is null and release_id = ?2 and message_id > ?3
-                     order by message_id limit ?4",
-                )?;
-                fill(
-                    read.query_map(params![file, release, id, limit as i64], nzb_segment)?,
-                    &mut out,
-                    &mut held,
-                    limit,
-                    max_bytes,
-                )?;
-            }
-            Some((Some(_), _)) => {}
+            raw_blocks.push((target.entry.op_id, format::read_block_bytes(&target.file.nxv_read, &target.entry)?));
         }
-        if out.len() >= limit || held > max_bytes {
+        if raw_blocks.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if rewrites {
+            let mut rows = Vec::new();
+            for (op_id, raw) in &raw_blocks {
+                let view = BlockView::parse(raw)?;
+                for pos in view.file_order_range(file) {
+                    let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                    if slot.release_id != release || !is_row_active(&aborted, &retracted, slot.release_id, *op_id) {
+                        continue;
+                    }
+                    let mid = self.effective_mid(release, view.row_message_id(&slot)).into_owned();
+                    let ok = match after {
+                        None => true,
+                        Some((ap, aid)) => (slot.part, mid.as_slice()) > (ap, aid),
+                    };
+                    if ok {
+                        rows.push(Segment {
+                            release_id: slot.release_id,
+                            file_id: slot.file_id,
+                            message_id: mid,
+                            part: slot.part,
+                            bytes: slot.bytes,
+                        });
+                    }
+                }
+            }
+            rows.sort_by(|a, b| (a.part, &a.message_id).cmp(&(b.part, &b.message_id)));
+            rows.dedup_by(|a, b| a.part == b.part && a.message_id == b.message_id);
+            let mut out = Vec::new();
+            let mut held = 0usize;
+            for row in rows {
+                held += row.message_id.len();
+                out.push(row);
+                if out.len() >= limit || held > max_bytes {
+                    break;
+                }
+            }
             return Ok(out);
         }
-        let left = (limit - out.len()) as i64;
-        match after {
-            Some((Some(part), id)) => {
-                let mut read = conn.prepare_cached(
-                    "select release_id, file_id, message_id, part, bytes from segments
-                     where file_id = ?1 and part >= ?2 and (part > ?2 or message_id > ?4) and release_id = ?3
-                     order by part, release_id, message_id limit ?5",
-                )?;
-                fill(
-                    read.query_map(params![file, part, release, id, left], nzb_segment)?,
-                    &mut out,
-                    &mut held,
-                    limit,
-                    max_bytes,
-                )?;
+
+        let views: Vec<(u64, BlockView<'_>)> =
+            raw_blocks.iter().map(|(op_id, raw)| Ok((*op_id, BlockView::parse(raw)?))).collect::<Result<Vec<_>>>()?;
+
+        #[derive(Eq, PartialEq)]
+        struct Cursor<'a> {
+            part: Option<i64>,
+            mid: &'a [u8],
+            bytes: i64,
+            bidx: usize,
+            pos: usize,
+            end: usize,
+        }
+        impl Ord for Cursor<'_> {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                (self.part, self.mid).cmp(&(other.part, other.mid)).then_with(|| self.bidx.cmp(&other.bidx))
             }
-            _ => {
-                let mut read = conn.prepare_cached(
-                    "select release_id, file_id, message_id, part, bytes from segments
-                     where file_id = ?1 and part is not null and release_id = ?2
-                     order by part, release_id, message_id limit ?3",
-                )?;
-                fill(
-                    read.query_map(params![file, release, left], nzb_segment)?,
-                    &mut out,
-                    &mut held,
-                    limit,
-                    max_bytes,
-                )?;
+        }
+        impl PartialOrd for Cursor<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        let next_matching = |bidx: usize, start: usize, end: usize| -> Option<Cursor<'_>> {
+            let (op_id, view) = &views[bidx];
+            let mut pos = start;
+            while pos < end {
+                let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                if slot.release_id == release && is_row_active(&aborted, &retracted, slot.release_id, *op_id) {
+                    let mid = view.row_message_id(&slot);
+                    if after.is_none_or(|(ap, aid)| (slot.part, mid) > (ap, aid)) {
+                        return Some(Cursor { part: slot.part, mid, bytes: slot.bytes, bidx, pos, end });
+                    }
+                }
+                pos += 1;
+            }
+            None
+        };
+
+        let mut heap = BinaryHeap::new();
+        for (bidx, (_op_id, view)) in views.iter().enumerate() {
+            let range = view.file_order_range(file);
+            let start = match after {
+                Some((ap, aid)) => format::partition_point(range.start, range.end, |pos| {
+                    let slot = view.row_at(view.file_order_idx_at(pos) as usize);
+                    (slot.part, slot.release_id, view.row_message_id(&slot)) <= (ap, release, aid)
+                }),
+                None => range.start,
+            };
+            if let Some(cur) = next_matching(bidx, start, range.end) {
+                heap.push(Reverse(cur));
+            }
+        }
+
+        let mut out: Vec<Segment> = Vec::new();
+        let mut held = 0usize;
+        let mut last_key: Option<(Option<i64>, Vec<u8>)> = None;
+        while let Some(Reverse(cur)) = heap.pop() {
+            let is_dup = last_key.as_ref().is_some_and(|(p, m)| *p == cur.part && m.as_slice() == cur.mid);
+            if !is_dup {
+                last_key = Some((cur.part, cur.mid.to_vec()));
+                held += cur.mid.len();
+                out.push(Segment {
+                    release_id: release,
+                    file_id: file,
+                    message_id: cur.mid.to_vec(),
+                    part: cur.part,
+                    bytes: cur.bytes,
+                });
+                if out.len() >= limit || held > max_bytes {
+                    break;
+                }
+            }
+            if let Some(next) = next_matching(cur.bidx, cur.pos + 1, cur.end) {
+                heap.push(Reverse(next));
             }
         }
         Ok(out)
@@ -153,21 +223,15 @@ impl Store {
 
     /// The sizes of the envelope kept for a nameless article, if one was kept.
     pub(crate) fn nzb_envelope_extent(&self, release: i64, message_id: &[u8]) -> Result<Option<EnvelopeExtent>> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached(
-            "select expected, length(subject), length(poster), nzb_timestamp
-             from envelopes where release_id = ?1 and message_id = ?2",
-        )?;
-        Ok(read
-            .query_row(params![release, message_id], |row| {
-                Ok(EnvelopeExtent {
-                    expected: row.get(0)?,
-                    subject_bytes: row.get(1)?,
-                    poster_bytes: row.get(2)?,
-                    nzb_timestamp: row.get(3)?,
-                })
-            })
-            .optional()?)
+        let Some(env) = self.envelope(release, message_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(EnvelopeExtent {
+            expected: env.expected,
+            subject_bytes: env.subject.len() as i64,
+            poster_bytes: env.poster.len() as i64,
+            nzb_timestamp: env.nzb_timestamp,
+        }))
     }
 
     /// `count` bytes of an envelope's subject (or else its poster) from byte `at`; None when the envelope is gone.
@@ -179,42 +243,121 @@ impl Store {
         at: i64,
         count: i64,
     ) -> Result<Option<Vec<u8>>> {
-        let conn = self.on(release).lock()?;
-        let mut read = conn.prepare_cached(if subject {
-            "select substr(subject, ?3, ?4) from envelopes where release_id = ?1 and message_id = ?2"
-        } else {
-            "select substr(poster, ?3, ?4) from envelopes where release_id = ?1 and message_id = ?2"
-        })?;
-        Ok(read.query_row(params![release, message_id, at + 1, count], |row| row.get(0)).optional()?)
+        let Some(env) = self.envelope(release, message_id)? else {
+            return Ok(None);
+        };
+        let blob = if subject { &env.subject } else { &env.poster };
+        if count <= 0 || at >= blob.len() as i64 {
+            return Ok(Some(Vec::new()));
+        }
+        let start = at.max(0) as usize;
+        let end = start.saturating_add(count as usize).min(blob.len());
+        Ok(Some(blob[start..end].to_vec()))
     }
 
     /// Give an article another message id, as a test's fixture SQL did in PostgreSQL.
     #[cfg(test)]
     pub(crate) fn test_rewrite_message_id(&self, release: i64, from: &[u8], to: &[u8]) -> Result<usize> {
-        let conn = self.on(release).lock()?;
-        conn.execute(
-            "update envelopes set message_id = ?3 where release_id = ?1 and message_id = ?2",
-            params![release, from, to],
-        )?;
-        Ok(conn.execute(
-            "update segments set message_id = ?3 where release_id = ?1 and message_id = ?2",
-            params![release, from, to],
-        )?)
+        let rel_set = HashSet::from([release]);
+        let (targets, aborted, retracted) = self.snapshot_release_targets(&rel_set)?;
+        let Some(blocks) = targets.get(&release) else {
+            return Ok(0);
+        };
+
+        let mut rewrites = self.test_overlay.rewritten_mids.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut matched = 0usize;
+
+        // First check if an already-rewritten entry currently maps to `from`.
+        let mut existing_phys: Option<Vec<u8>> = None;
+        for ((r, phys), cur) in rewrites.iter() {
+            if *r == release && cur.as_slice() == from {
+                existing_phys = Some(phys.clone());
+                break;
+            }
+        }
+        if let Some(phys) = existing_phys {
+            if to == phys.as_slice() {
+                rewrites.remove(&(release, phys));
+            } else {
+                rewrites.insert((release, phys), to.to_vec());
+            }
+            return Ok(1);
+        }
+
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            if let Some(slot) = view.find_row(release, from) {
+                let phys = view.row_message_id(&slot).to_vec();
+                if !rewrites.contains_key(&(release, phys.clone())) {
+                    if from != to {
+                        rewrites.insert((release, phys), to.to_vec());
+                    }
+                    matched += 1;
+                    break;
+                }
+            }
+        }
+        Ok(matched)
     }
 
     /// Drop one article's envelope and leave the article.
     #[cfg(test)]
     pub(crate) fn test_forget_envelope(&self, release: i64, message_id: &[u8]) -> Result<usize> {
-        let conn = self.on(release).lock()?;
-        Ok(conn
-            .execute("delete from envelopes where release_id = ?1 and message_id = ?2", params![release, message_id])?)
+        let rel_set = HashSet::from([release]);
+        let (targets, aborted, retracted) = self.snapshot_release_targets(&rel_set)?;
+        let Some(blocks) = targets.get(&release) else {
+            return Ok(0);
+        };
+        let rewrites = self.test_overlay.rewritten_mids.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut forgotten =
+            self.test_overlay.forgotten_envelopes.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for target in blocks {
+            if !is_row_active(&aborted, &retracted, release, target.entry.op_id) || target.entry.envelope_count == 0 {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for i in view.release_envelope_range(release) {
+                let slot = view.envelope_at(i);
+                let phys = view.envelope_message_id(&slot).to_vec();
+                if forgotten.contains(&(release, phys.clone())) {
+                    continue;
+                }
+                let eff = rewrites.get(&(release, phys.clone())).map_or(phys.as_slice(), Vec::as_slice);
+                if eff == message_id {
+                    forgotten.insert((release, phys));
+                    return Ok(1);
+                }
+            }
+        }
+        Ok(0)
     }
 
     #[cfg(test)]
     pub(crate) fn test_envelope_count(&self) -> Result<i64> {
-        let mut count = 0;
-        for shard in self.shards() {
-            count += shard.lock()?.query_row("select count(*) from envelopes", [], |row| row.get::<_, i64>(0))?;
+        let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
+        let forgotten = self.test_overlay.forgotten_envelopes.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut count = 0i64;
+        for (target, _releases) in blocks {
+            if target.entry.envelope_count == 0 || aborted.contains(&target.entry.op_id) {
+                continue;
+            }
+            let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
+            let view = BlockView::parse(&bytes)?;
+            for i in 0..view.envelope_count() {
+                let slot = view.envelope_at(i);
+                if !is_row_active(&aborted, &retracted, slot.release_id, target.entry.op_id) {
+                    continue;
+                }
+                let phys = view.envelope_message_id(&slot).to_vec();
+                if !forgotten.contains(&(slot.release_id, phys)) {
+                    count += 1;
+                }
+            }
         }
         Ok(count)
     }

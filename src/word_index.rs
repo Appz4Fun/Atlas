@@ -171,6 +171,7 @@ pub struct WordIndex {
     pulsed: Condvar,
     /// Counts that took a while, kept a moment: a click through a big category counts it once, not on every page.
     counts: Mutex<HashMap<String, (Instant, usize)>>,
+    reclaim: Mutex<ReclaimState>,
 }
 
 /// the native keeper's steps: asked for, begun, and done, counted.
@@ -190,6 +191,18 @@ const COUNTS_KEPT: usize = 256;
 
 /// The longest a search waits for the native keeper to take in what's queued: past that it reads what's indexed.
 const CATCH_UP_WAIT: Duration = Duration::from_millis(500);
+/// Trigger Tantivy garbage collection after this many delete-bearing commits or once per interval.
+const GC_DELETE_THRESHOLD: u64 = 256;
+const GC_INTERVAL: Duration = Duration::from_secs(300);
+const GC_POST_MERGE_SETTLE: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct ReclaimState {
+    deletes_since_gc: u64,
+    last_gc: Option<Instant>,
+    last_delete_commit: Option<Instant>,
+    pending_after_merge: bool,
+}
 
 impl WordIndex {
     /// The index in `dir`, made empty when it's missing or another version made it.
@@ -218,6 +231,7 @@ impl WordIndex {
             pulse: Mutex::new(Pulse::default()),
             pulsed: Condvar::new(),
             counts: Mutex::new(HashMap::new()),
+            reclaim: Mutex::new(ReclaimState::default()),
         })
     }
 
@@ -1043,5 +1057,123 @@ mod tests {
         // among the others, the best match leads as before
         let other = found("match");
         assert_eq!(other.iter().position(|&id| id == exact), Some(2), "{other:?}");
+    }
+
+    #[test]
+    fn native_deletions_trigger_merge_and_garbage_collect_stale_segments() {
+        let f = fixture();
+        let dir = f.dir.path().join("native.words");
+        let stamp = [7; 32];
+        // Build initial index with a small batch, then add several separate commits via drain_native
+        // so multiple Tantivy segments exist on disk.
+        for i in 0..10 {
+            f.add(&format!("Initial.Movie.{i}.1080p-X"), "alt.binaries.a", 100 + i, Some(HD));
+        }
+        let mut source = NativeFixtureSource::from_fixture(&f);
+        let index = WordIndex::open_native(&dir, stamp).unwrap();
+        assert!(index.build_native(&mut source, native::Budget::default(), || true).unwrap().complete);
+
+        let mut next_id = 11i64;
+        for batch in 0..5 {
+            let mut new_rows = Vec::new();
+            let mut new_claims = Vec::new();
+            for j in 0..10 {
+                let id = next_id;
+                next_id += 1;
+                let name = format!("Batch{batch}.Movie.{j}.1080p-X");
+                new_rows.push(native::Record {
+                    id,
+                    name: name.clone(),
+                    display_name: None,
+                    group: "alt.binaries.a".into(),
+                    posted: None,
+                    size: Some(200 + j),
+                    category: Some(HD),
+                    known_as: None,
+                });
+                new_claims.push(native::Changed { id, version: 1 });
+            }
+            source.rows.extend(new_rows);
+            source.queued.extend(new_claims);
+            assert_eq!(index.drain_native(&mut source, native::Budget::default()).unwrap(), 10);
+        }
+
+        index.reader.reload().unwrap();
+        {
+            let reclaim = lock(&index.reclaim);
+            assert_eq!(reclaim.deletes_since_gc, 0, "pure inserts must not count as deletions");
+            assert!(reclaim.last_gc.is_none(), "pure inserts must not trigger garbage collection");
+            assert!(!reclaim.pending_after_merge);
+        }
+        let initial_segments: std::collections::HashSet<_> =
+            index.reader.searcher().segment_readers().iter().map(|s| s.segment_id()).collect();
+        assert!(initial_segments.len() >= 2, "expected multiple segments before deletions: {initial_segments:?}");
+
+        // Delete 50 of the 60 documents (well over the 0.2 del_docs_ratio threshold) with empty rows.
+        let to_delete: Vec<i64> = source.rows.iter().take(50).map(|r| r.id).collect();
+        source.rows.retain(|r| !to_delete.contains(&r.id));
+        source.releases.retain(|r| !to_delete.contains(&r.id));
+        for id in to_delete {
+            source.queued.push(native::Changed { id, version: 2 });
+        }
+        assert_eq!(index.drain_native(&mut source, native::Budget::default()).unwrap(), 50);
+        assert_eq!(index.count_native(&mut source, "", None, &[]).unwrap(), 10);
+
+        // Wait briefly for the background LogMergePolicy merge to finish, then run garbage collection.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            index.reader.reload().unwrap();
+            let current: std::collections::HashSet<_> =
+                index.reader.searcher().segment_readers().iter().map(|s| s.segment_id()).collect();
+            let old_remaining = initial_segments.intersection(&current).count();
+            if old_remaining < initial_segments.len() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "LogMergePolicy did not merge deleted segments in time");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        // Trigger explicit GC via writer (simulating the post-merge drain_native idle GC pass).
+        {
+            let mut guard = lock(&index.writer);
+            let writer = guard.as_mut().unwrap();
+            writer.garbage_collect_files().wait().unwrap();
+        }
+
+        let live_prefixes: std::collections::HashSet<String> =
+            index.reader.searcher().segment_readers().iter().map(|s| s.segment_id().uuid_string()).collect();
+        let stale_files_on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| {
+                initial_segments
+                    .iter()
+                    .map(|id| id.uuid_string())
+                    .any(|old| !live_prefixes.contains(&old) && name.starts_with(&old))
+            })
+            .collect();
+        assert!(stale_files_on_disk.is_empty(), "stale segment files were not reclaimed: {stale_files_on_disk:?}");
+
+        // Updating an existing document counts as 1 replaced doc, while inserting a new one counts 0.
+        let existing_id = source.rows[0].id;
+        source.rows[0].name = "Updated.Movie.2026.1080p-X".into();
+        source.queued.push(native::Changed { id: existing_id, version: 3 });
+        assert_eq!(index.drain_native(&mut source, native::Budget::default()).unwrap(), 1);
+        assert_eq!(lock(&index.reclaim).deletes_since_gc, 1);
+
+        source.rows.push(native::Record {
+            id: next_id,
+            name: "BrandNew.Movie.2026.1080p-X".into(),
+            display_name: None,
+            group: "alt.binaries.a".into(),
+            posted: None,
+            size: Some(300),
+            category: Some(HD),
+            known_as: None,
+        });
+        source.queued.push(native::Changed { id: next_id, version: 1 });
+        assert_eq!(index.drain_native(&mut source, native::Budget::default()).unwrap(), 1);
+        assert_eq!(lock(&index.reclaim).deletes_since_gc, 1);
     }
 }

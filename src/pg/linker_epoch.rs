@@ -54,9 +54,9 @@ fn ready(tx: &mut Transaction<'_>, hour: i64, now: i64) -> Result<bool> {
 #[serde(default)]
 struct Scope {
     part: u8,
-    inventory: Option<(String, i64, i64)>,
+    inventory: Option<(String, i64, i32, i64)>,
     pending: i64,
-    day: Option<i64>,
+    day: Option<(i64, i32)>,
     hour_offset: i64,
     hour: Option<i64>,
     first: Option<i64>,
@@ -93,15 +93,16 @@ pub(crate) fn scope_step(client: &mut Client, epoch: i64, budget: usize) -> Resu
     for _ in 0..budget {
         match state.part {
             0 => {
-                let after = state.inventory.clone().unwrap_or((String::new(), i64::MIN, i64::MIN));
+                let after = state.inventory.clone().unwrap_or((String::new(), i64::MIN, i32::MIN, i64::MIN));
                 let next = tx.query_opt(
-                    "select group_name,day,seq,source from linker_inventory_blocks
-                    where epoch=$1 and (group_name,day,seq)>($2,$3,$4) order by group_name,day,seq limit 1",
-                    &[&epoch, &after.0, &after.1, &after.2],
+                    "select group_name,day,seg_span,seq,source from linker_inventory_blocks
+                    where epoch=$1 and (group_name,day,seg_span,seq)>($2,$3,$4,$5)
+                    order by group_name,day,seg_span,seq limit 1",
+                    &[&epoch, &after.0, &after.1, &after.2, &after.3],
                 )?;
                 if let Some(row) = next {
-                    state.inventory = Some((row.get(0), row.get(1), row.get(2)));
-                    capture(&mut tx, epoch, row.get(3))?;
+                    state.inventory = Some((row.get(0), row.get(1), row.get(2), row.get(3)));
+                    capture(&mut tx, epoch, row.get(4))?;
                 } else {
                     state.part = 1;
                 }
@@ -120,19 +121,25 @@ pub(crate) fn scope_step(client: &mut Client, epoch: i64, budget: usize) -> Resu
             }
             2 => {
                 if state.hour_offset == 0 {
+                    let after = state.day.unwrap_or((i64::MIN, i32::MIN));
                     let next = tx.query_opt(
-                        "select day from linker_scope_days where epoch=$1 and day>$2 order by day limit 1",
-                        &[&epoch, &state.day.unwrap_or(i64::MIN)],
+                        "select day,seg_span from linker_scope_days where epoch=$1 and (day,seg_span)>($2,$3) order by day,seg_span limit 1",
+                        &[&epoch, &after.0, &after.1],
                     )?;
                     let Some(row) = next else {
                         state.part = 3;
                         continue;
                     };
-                    state.day = Some(row.get(0));
+                    state.day = Some((row.get(0), row.get(1)));
                 }
-                let hour = state.day.unwrap() * 24 - 14 + state.hour_offset;
+                let (bucket_id, seg_span) = state.day.unwrap();
+                let start_ts = bucket_id * i64::from(seg_span);
+                let first_hour = (start_ts - ZONE).div_euclid(HOUR);
+                let last_hour = (start_ts + i64::from(seg_span) - 1 + ZONE).div_euclid(HOUR);
+                let hour_count = (last_hour - first_hour + 1).max(1);
+                let hour = first_hour + state.hour_offset;
                 tx.execute("insert into linker_scope_hours values($1,$2) on conflict do nothing", &[&epoch, &hour])?;
-                state.hour_offset = (state.hour_offset + 1) % 52;
+                state.hour_offset = (state.hour_offset + 1) % hour_count;
             }
             3 => {
                 let next = tx.query_opt(
@@ -203,7 +210,7 @@ pub(crate) fn scope_step(client: &mut Client, epoch: i64, budget: usize) -> Resu
             }
             6 => {
                 let next = tx.query_opt(
-                    "select source,day,old_block,new_block from linker_scope_sources
+                    "select source,day,seg_span,old_block,new_block from linker_scope_sources
                     where epoch=$1 and source>$2 order by source limit 1",
                     &[&epoch, &state.source],
                 )?;
@@ -217,30 +224,34 @@ pub(crate) fn scope_step(client: &mut Client, epoch: i64, budget: usize) -> Resu
                     break;
                 };
                 let source: i64 = row.get(0);
-                let day: i64 = row.get(1);
+                let bucket_id: i64 = row.get(1);
+                let seg_span: i32 = row.get(2);
+                let start_ts = bucket_id * i64::from(seg_span);
+                let end_ts = start_ts + i64::from(seg_span) - 1;
                 state.source = source;
                 let limits = tx.query_one("select lo,hi from linker_epochs where id=$1", &[&epoch])?;
                 let within = limits
                     .get::<_, Option<i64>>(0)
                     .zip(limits.get::<_, Option<i64>>(1))
-                    .is_some_and(|(lo, hi)| day >= (lo - ZONE).div_euclid(DAY) && day <= (hi + ZONE).div_euclid(DAY));
-                // 52 fixed hour keys, independent of source/upload/catalog size.
+                    .is_some_and(|(lo, hi)| end_ts >= lo - ZONE && start_ts <= hi + ZONE);
                 let late: bool = if within {
                     false
                 } else {
+                    let first_hour = (start_ts - ZONE).div_euclid(HOUR);
+                    let last_hour = (end_ts + ZONE).div_euclid(HOUR);
                     tx.query_one(
                         "select has_new and not exists(
-                    select 1 from generate_series($3::bigint,$3::bigint+51) h
+                    select 1 from generate_series($4::bigint,$5::bigint) h
                     where not exists(select 1 from linker_linked_hours l where l.hour=h))
-                    from linker_scope_days where epoch=$1 and day=$2",
-                        &[&epoch, &day, &(day * 24 - 14)],
+                    from linker_scope_days where epoch=$1 and day=$2 and seg_span=$3",
+                        &[&epoch, &bucket_id, &seg_span, &first_hour, &last_hour],
                     )?
                     .get(0)
                 };
                 if within || late {
                     tx.execute(
                         "insert into linker_epoch_sources(epoch,source,old_block,new_block) values($1,$2,$3,$4)",
-                        &[&epoch, &source, &row.get::<_, bool>(2), &row.get::<_, bool>(3)],
+                        &[&epoch, &source, &row.get::<_, bool>(3), &row.get::<_, bool>(4)],
                     )?;
                 }
             }
@@ -256,15 +267,21 @@ pub(crate) fn scope_step(client: &mut Client, epoch: i64, budget: usize) -> Resu
 }
 
 fn capture(tx: &mut Transaction<'_>, epoch: i64, source: i64) -> Result<()> {
-    let row = tx.query_one("select day,was_read,legacy_priority from linker_source_blocks where id=$1", &[&source])?;
+    let row =
+        tx.query_one("select day,seg_span,was_read,legacy_priority from linker_source_blocks where id=$1", &[&source])?;
     let day: i64 = row.get(0);
-    let read: bool = row.get(1);
-    let old = read || row.get::<_, bool>(2);
+    let seg_span: i32 = row.get(1);
+    let read: bool = row.get(2);
+    let old = read || row.get::<_, bool>(3);
     tx.execute(
-        "insert into linker_scope_sources values($1,$2,$3,$4,$5) on conflict do nothing",
-        &[&epoch, &source, &day, &old, &!read],
+        "insert into linker_scope_sources(epoch,source,day,seg_span,old_block,new_block) values($1,$2,$3,$4,$5,$6) on conflict do nothing",
+        &[&epoch, &source, &day, &seg_span, &old, &!read],
     )?;
-    tx.execute("insert into linker_scope_days values($1,$2,$3) on conflict(epoch,day) do update set has_new=linker_scope_days.has_new or excluded.has_new", &[&epoch,&day,&!read])?;
+    tx.execute(
+        "insert into linker_scope_days(epoch,day,seg_span,has_new) values($1,$2,$3,$4)
+        on conflict(epoch,day,seg_span) do update set has_new=linker_scope_days.has_new or excluded.has_new",
+        &[&epoch, &day, &seg_span, &!read],
+    )?;
     Ok(())
 }
 
@@ -371,5 +388,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn subday_scope_computes_dynamic_hours_and_narrow_within() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let mut c = schema.pool.get().unwrap();
+        let now = 300 * DAY;
+        let bucket_early = 298 * 24 + 2; // 02:00 UTC on day 298
+        let bucket_late = 298 * 24 + 22; // 22:00 UTC on day 298
+        let epoch = open(&mut c, now).unwrap();
+        for (idx, bucket) in [bucket_early, bucket_late].into_iter().enumerate() {
+            let generation = [idx as u8 + 1];
+            c.execute(
+                "insert into linker_epoch_inventory(epoch,group_name,day,seg_span,generation,blocks,scanned_blocks)
+                 values($1,'group.example',$2,3600,$3,1,1)",
+                &[&epoch, &bucket, &&generation[..]],
+            )
+            .unwrap();
+            let source: i64 = c
+                .query_one(
+                    "insert into linker_source_blocks(group_name,day,seg_span,generation,seq,digest,rows,scanned,complete)
+                     values('group.example',$1,3600,$2,0,$2,1,1,true) returning id",
+                    &[&bucket, &&generation[..]],
+                )
+                .unwrap()
+                .get(0);
+            c.execute(
+                "insert into linker_inventory_blocks(epoch,group_name,day,seg_span,seq,source)
+                 values($1,'group.example',$2,3600,0,$3)",
+                &[&epoch, &bucket, &source],
+            )
+            .unwrap();
+        }
+        c.execute("update linker_epochs set inventory_sealed=true where id=$1", &[&epoch]).unwrap();
+        assert!(scope(&mut c, epoch).unwrap());
+        let hours: Vec<i64> = c
+            .query("select hour from linker_epoch_hours where epoch=$1 order by hour", &[&epoch])
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(hours, vec![bucket_early - 14, bucket_early - 13, bucket_early - 12]);
+        // Only the early bucket overlaps [lo - ZONE, hi + ZONE]; the late bucket is outside.
+        let selected: i64 =
+            c.query_one("select count(*) from linker_epoch_sources where epoch=$1", &[&epoch]).unwrap().get(0);
+        assert_eq!(selected, 1);
     }
 }
