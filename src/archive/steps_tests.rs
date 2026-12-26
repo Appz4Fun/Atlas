@@ -173,7 +173,43 @@ fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
         assert_eq!(left, budget);
     }
     check_archive_writes(&ctx);
+    check_nested_zip(&mut ctx, files);
     assert_eq!(ctx.used_bodies, 0);
     assert!(!pool.is_connected());
     native.owner.close();
+}
+
+fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
+    let payload = b"<nzb></nzb>";
+    let (local, directory) = crate::archive::tests::zip_with(b"inside.nzb", payload, 0, 0, &[], 20);
+    let mut body = local.clone();
+    body.extend_from_slice(&directory);
+    body.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    body.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+    body.extend_from_slice(&(local.len() as u32).to_le_bytes());
+    body.extend_from_slice(&[0, 0]);
+
+    files[0].expected = Some(1);
+    let file = &files[0];
+    let mut kept = Vec::new();
+    let mut requests = 0;
+    for probe in [true, false] {
+        let head = Head { file, tail: file, probe };
+        let (listing, mut posted) = zip_list(ctx, &head, &body, &mut requests, &mut kept).unwrap();
+        assert_eq!(listing.files.len(), 1);
+        assert_eq!(listing.files[0].name, "inside.nzb");
+        assert_eq!(posted.is_some(), !probe);
+        for bytes in [payload.len() as u64 - 1, payload.len() as u64] {
+            let mut left = follow::Budget { bytes, articles: 0 };
+            let result = zip_nzb(ctx, &files, &listing, file, posted.as_mut(), &mut left, &mut kept).unwrap();
+            if !probe && bytes == payload.len() as u64 {
+                assert_eq!(result.as_deref(), Some(payload.as_slice()));
+                assert_eq!(left.bytes, 0);
+            } else {
+                assert!(result.is_none());
+                assert_eq!(left.bytes, bytes);
+            }
+        }
+    }
+    assert!(kept.is_empty());
 }
