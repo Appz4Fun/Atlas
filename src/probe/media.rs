@@ -2186,10 +2186,6 @@ impl DolbyVisionInfo {
         None
     }
 
-    pub fn parse_unspec62(nal: &[u8]) -> Option<Self> {
-        Self::parse_rpu(nal)
-    }
-
     fn extract_length_prefixed_rpu_nal(data: &[u8], nal_length_size: usize) -> Option<&[u8]> {
         if !(1..=4).contains(&nal_length_size) || data.len() < nal_length_size + 2 {
             return None;

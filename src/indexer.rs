@@ -2964,12 +2964,6 @@ impl Indexer {
         self.state.all_idle(groups)
     }
 
-    /// switching modes starts every group over in the backfill phase
-    pub fn set_mode(&mut self, mode: &str) {
-        self.mode = mode.to_string();
-        self.state.reset();
-    }
-
     /// One pass over `group` with no progress reporting.
     pub fn index_group(&mut self, group: &str) -> Result<()> {
         self.index_group_with(group, &mut no_progress)
@@ -3080,7 +3074,7 @@ mod tests {
 
             // The production consumer receives the slice only after Fetch::finish.
             let headers = lines.iter().map(|line| crate::nntp::overview_of(line).unwrap()).collect();
-            let unsaved = pool.reserve_unsaved_shard(0, 1).await;
+            let unsaved = pool.reserve_unsaved_for(1, false).await;
             let mut saving = Box::pin(save_slice(&pool, &db, "example.durable", headers, unsaved));
             let result = tokio::time::timeout(Duration::from_secs(2), &mut saving).await;
             let saved_without_tick = result.is_ok();

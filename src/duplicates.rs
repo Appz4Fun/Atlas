@@ -10,7 +10,7 @@ use regex::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::par2::Par2File;
-use crate::search::{ArticleRow, ReleaseRow};
+use crate::search::ArticleRow;
 
 /// Files smaller than this don't count: NFOs, samples' subtitles, and the like differ between postings.
 const MIN_CONTENT_FILE: u64 = 1 << 20;
@@ -163,18 +163,6 @@ pub struct CopyCount {
     /// other uploads of the same files
     pub twins: i64,
     pub alts: i64,
-}
-
-/// A supplied file-name mapping for an already admitted relationship. Native
-/// callers must bind verified payload bytes separately before transforming
-/// article vectors with this mapping.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileTwin {
-    pub id: i64,
-    /// (what the other posting calls the file, what this one does), by the names their sets gave
-    pub names: Vec<(String, String)>,
-    /// both sets describe one data file: a posting of it under a random name is that file
-    pub one_file: bool,
 }
 
 /// A name a set gives a file beside the data: its own volumes and the sidecars posted with it.
@@ -393,12 +381,6 @@ pub fn fill_gaps_checked(own: &mut Vec<ArticleRow>, twin: &[ArticleRow], known: 
         own.sort_by(|a, b| (&a.filename, a.part, &a.message_id).cmp(&(&b.filename, b.part, &b.message_id)));
     }
     added
-}
-
-/// Whether a twin of this release can lend it articles.
-pub fn can_fill(copies: &[(Copy, ReleaseRow)]) -> bool {
-    // an xpost's row can have parts this group's listing missed: the same articles, read in another group
-    copies.iter().any(|(kind, _)| matches!(kind, Copy::Twin | Copy::Xpost))
 }
 
 /// How many members before it a cluster member is checked against: a cluster is rarely more than a few uploads.

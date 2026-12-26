@@ -42,10 +42,6 @@ fn managed_keys_of(value: Option<&str>) -> Vec<String> {
     value.unwrap_or_default().split(',').map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty()).collect()
 }
 
-/// Whether something outside atlas owns this config.toml key, see `MANAGED_KEYS_ENV`.
-pub fn is_managed(key: &str) -> bool {
-    managed_keys().iter().any(|k| k == key)
-}
 /// article numbers per XOVER request (one connection's slice of a batch).
 /// providers spend most of a request's time on their side, not the network:
 /// measured on old articles, 10k per request got 3-6x the headers/s of 1k on
@@ -405,11 +401,6 @@ impl MediaConfig {
         c.allocine.base_url = text(allocine, "base_url").filter(|u| !u.is_empty());
         c
     }
-}
-
-/// The file's `media` object, for the API: no keyring.
-pub fn media_config() -> MediaConfig {
-    read_file().map_or_else(MediaConfig::default, |v| MediaConfig::from_value(v.get("media")))
 }
 
 /// Whether the file sets a body budget, for the API: no keyring.
@@ -1157,10 +1148,6 @@ impl SharedCatalogConfig {
         }
         c
     }
-
-    pub fn is_on(&self) -> bool {
-        self.enabled && !self.url.is_empty()
-    }
 }
 
 /// The file's PostgreSQL storage object. Callers must validate its destination before use.
@@ -1209,19 +1196,9 @@ fn checked_storage_config_at(path: &Path) -> Result<crate::pg::StorageConfig, St
     Ok(storage)
 }
 
-/// The file's `shared_catalog` object, for the fill and check commands: no keyring.
-pub fn shared_catalog_config() -> SharedCatalogConfig {
-    read_file().map_or_else(SharedCatalogConfig::default, |v| SharedCatalogConfig::from_value(v.get("shared_catalog")))
-}
-
 /// The file's `sealed_log` object, for anything that reads articles: no keyring.
 pub fn sealed_log_config() -> SealedLogConfig {
     read_file().map_or_else(SealedLogConfig::default, |v| SealedLogConfig::from_value(v.get("sealed_log")))
-}
-
-/// The file's `metrics` object, for the web ui's stats page: no keyring.
-pub fn metrics_config() -> MetricsConfig {
-    read_file().map_or_else(MetricsConfig::default, |v| MetricsConfig::from_value(v.get("metrics")))
 }
 
 /// The `metrics` object of config.toml, see the README. Off unless asked for.
@@ -1943,12 +1920,6 @@ pub fn load_config() -> Option<Config> {
     }
 
     Some(cfg)
-}
-
-/// The settings in config.json, for a command that needs no password:
-/// `load_config` asks the keyring.
-pub fn load_settings() -> Config {
-    read_file().map_or_else(Config::default, |v| Config::from_value(&v))
 }
 
 /// Persist the config, keeping any keys in config.json atlas doesnt know about.

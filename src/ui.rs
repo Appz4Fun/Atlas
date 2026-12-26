@@ -286,10 +286,6 @@ pub fn panel(lines: &[Line], border: &str) -> Vec<Line> {
     out
 }
 
-pub fn print_panel(text: &str, border: &str) {
-    print_lines(&panel(&markup(text), border));
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Justify {
     Left,

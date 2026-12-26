@@ -203,8 +203,6 @@ pub(crate) fn is_exactly(bits: &[u8], expected: i64) -> bool {
     count == expected && highest == Some(expected - i64::from(has_part(bits, 0)))
 }
 
-pub(crate) const ROUTE_SLACK_SECS: i64 = 90;
-
 /// What a save reads off one article without the database (its Date, what its message-id says), worked out by
 /// `prepare` before the slice reaches the shard's writer: the writer is what limits how fast slices are saved, and
 /// this is a tenth of its time otherwise.

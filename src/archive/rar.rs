@@ -308,10 +308,6 @@ fn vint(b: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-pub fn list5(data: &[u8]) -> Listing {
-    list5_with_password(data, None)
-}
-
 pub fn list5_with_password(data: &[u8], password: Option<&str>) -> Listing {
     let mut l = Listing::default();
     let mut pos = 8usize;
