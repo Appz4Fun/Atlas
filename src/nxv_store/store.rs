@@ -2273,7 +2273,7 @@ fn open_group_with_recovery_read(
                 recovery.bytes -= charge;
                 recovery.logs -= 1;
             } else {
-                recover_sealed_log(&g, path, server, key, slab_gen, rows, opened, pacer.as_deref_mut())?;
+                recover_completed_slab(&g, path, server, key, slab_gen, rows, opened, pacer.as_deref_mut())?;
             }
         }
     }
@@ -2281,7 +2281,7 @@ fn open_group_with_recovery_read(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recover_sealed_log(
+fn recover_completed_slab(
     group: &Arc<Group>,
     path: PathBuf,
     server: u16,

@@ -443,7 +443,6 @@ mod tests {
         config.auto_run_compact = false;
         config.shared_catalog.enabled = false;
         config.overview_archive.enabled = false;
-        config.sealed_log.addr.clear();
         let storage = super::super::StorageConfig {
             backend: super::super::Backend::Postgres,
             url: schema.url.clone(),

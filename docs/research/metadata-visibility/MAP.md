@@ -117,7 +117,6 @@ Fields of `ProbeInfo` that no panel prints: `file` (the main file's Subject name
 | `atlas.details.db` | `details` (media/details.rs:43-64), `details_lookups` (:65-70): TMDB/OMDb/Trakt/TVDB facts per title, poster/backdrop paths | `details_panel`, backfill thread (`start_backfill` media/details.rs:673) |
 | `atlas.predb.db` | `titles`, `title_keys`, `feeds`, `meta` (predb/db.rs:8-43) | predb poller and `predb_match` step |
 | `posters/` | TMDB poster and backdrop images, trimmed by `trim_posters` (media/details.rs:688) | `/ui/poster` |
-| sealed-log service | the external article log; shards keep 21-byte locators (storage.md) | ingest |
 
 ### 2.2 Core shard tables (store.rs:129-249, `build_shard` and `migrate_shard`)
 
@@ -170,7 +169,7 @@ Side-DB tables without the `added` mechanism: `media_titles` (media/store.rs:9-2
 3. A step implements `Step` (postprocess/step.rs:37-65): unique `StepId(u8)` and `rank` within its part's range (`steps.rs:36-38` test: ids 1..=7 ranks 100..=199, 8..=15 / 200..=299, 16..=23 / 300..=399, 24..=31 / 400..=499, 32..=39 / 500..=599), `needs` (Database / Bodies / External), `enabled(cfg)`, `applies(release)`, `reruns {on_rename, on_growth}`, `config_stamp` bits, `run(ctx)`. Register in `steps::all()` (postprocess/steps.rs:10-26). Taken on main: ids 1 (archive_par2, 100), 2 (archive_list, 110), 4 (probe, 120), 5 (opensubtitles, 130), 8 (naming, 200), 9 (nfo, 210), 16 (predb_match, 300), 24 (category, 400), 32 (media_parse, 500), 35 (opensubtitles_imdb, 505), 33 (media_lookup, 510), 34 (media_nfo, 520); #51 takes 6 (stills), #64 takes 7 (upload_link, rank 150, Needs::Bodies; branch archive/link.rs:26, 293-295). Free in the body lane: id 3 and ranks 140, 160-199.
 4. The `added` columns and new tables are nullable and lazily filled; nothing rewrites existing rows.
 
-### 2.6 What shards and the sealed log forbid
+### 2.6 What shards forbid
 
 - Per-article data cannot live on `segments`: a file's rows seal into `files.blob` (zstd, `LEVEL = 6`, blob.rs:10) once the file is complete or untouched for `SEAL_AGE = 3 days` (store.rs:788, `sealable` :1082, rule :1136-1139, `seal_file` :826); blob v1 keeps only `Seg {part, bytes, domain, local}` (blob.rs:13-18) and the rows are deleted. A new per-article column would be lost at sealing, so per-article facts (pcrc32, header hashes, arrival numbers) need their own table keyed by `(file_id, part)` or by the message-id hash (`release_ids.id_hash` pattern, store.rs:225-230), or a blob v2 with a format version.
 - Reads of sealed files decode the blob (`sealed_segments`, store.rs:815-819; capped by `READ_MAX_SEGMENTS`), which `each_article` already does for `Contents` on every page view, so a render-only derivation over articles costs no more than today's page.

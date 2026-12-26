@@ -151,7 +151,7 @@ counted under the catch-all. `names.rs:123-124` `API_REQUESTS "atlas_api_request
 ## 5. Command line
 
 `main.rs:9-54`: `--version`, `--help` (text at main.rs:15-19), then in order `--convert`, `--compact`, `--purge`,
-`--reprocess`, `--predb-import FILE`, `--reflag-obfuscated`, `--unname`, `--sealed-log-move`, `--search-indexes`,
+`--reprocess`, `--predb-import FILE`, `--reflag-obfuscated`, `--unname`, `--search-indexes`,
 `--selftest`, `--bg-indexer`, else the TUI menu. Every destructive command is a dry run unless `--apply`.
 
 ### `atlas --purge [classes] [--below BYTES] [--sample N] [--apply]` (postprocess/purge.rs)
@@ -194,8 +194,7 @@ counted under the catch-all. `names.rs:123-124` `API_REQUESTS "atlas_api_request
 ### Others
 `--reflag-obfuscated` (naming/reflag.rs; README:491-513: 2-10 min and ~12 GB WAL over 118 M releases), `--unname`
 (naming/unname.rs: `name_source in (3,5)` → cleared; README: 15 M names, 5-10 min, 30-60 GB WAL; stops if a reader
-holds the WAL past 4 GiB), `--predb-import FILE` (predb/file_import.rs, bounded), `--sealed-log-move`
-(sealed_store::run_move sealed_store.rs:207-223, needs the indexer stopped), `--search-indexes` (field_search.rs:1-90:
+holds the WAL past 4 GiB), `--predb-import FILE` (predb/file_import.rs, bounded), `--search-indexes` (field_search.rs:1-90:
 builds `idx_release_poster`, `idx_release_size`; `Fields {group, poster, email, size, team, crc, agent}`;
 `SCAN_LIMIT 200_000`), `--selftest` (app.rs:887-933), `--bg-indexer` (headless loop the menu spawns).
 
@@ -214,7 +213,6 @@ port, ssl, connections, priority, compress, index, key), `index_mode`, `api_port
 | `[media]` | `parse true`, `nfo true`, `negative_ttl_days 30`, `max_titles 10 M`, `details_per_minute 120 [0..600]`, providers `tvmaze` (enabled, 90 rpm), `tmdb 240`, `omdb 30`, `trakt 120`, `tvdb 120`, `opensubtitles 60`; `-1` = no limit | config.rs:205-245, clamp :271-272, :276-277; file-only reader `media_config()` :317-319 |
 | `[category]` | `enabled`, `foreign`, `web_dl` | config.rs:328-358 |
 | `[predb]` | feeds, import limits | config.rs:362-429 |
-| `[sealed_log]` | path, move settings | config.rs:433-468 |
 | `[metrics]` | `enabled false`, `host`, `indexer_port 9092`, `api_port 9093`, `catalog_every_secs 1800 (>=60)` | config.rs:472-515 (:478, :488, :510-511) |
 | `[naming]` | | config.rs:519-542 |
 
@@ -374,7 +372,7 @@ documents them.
   `SHARD_TABLES` (schema.rs:78-92) with a `release_key` so the gc triggers purge it with the release.
 - Backfill size: a walk over 118 M releases at `backlog_per_second 2000` is ≈ 16 h of pure DB work when the step needs
   no bodies; any body-fetching step is bounded by 600 bodies/min (months). `--reprocess` runs beside the indexer but
-  `--purge --apply`, `--compact`, `--convert`, `--sealed-log-move`, `--search-indexes` need it stopped.
+  `--purge --apply`, `--compact`, `--convert`, `--search-indexes` need it stopped.
 - Zone bug: NZB `<file date>` (Local) and `<pubDate>` (UTC) disagree for naive stored dates (dates.rs:146-185); a
   UI that prints the time would expose the inconsistency — pick one convention first.
 - Response headers: `X-DNZB-*` values flow into SABnzbd/NZBGet job names and passwords; wrong `display_name` or a
@@ -409,7 +407,7 @@ rules.rs, engine.rs (parts)}, src/search.rs, src/web.rs (parts), src/media/{quer
 details.rs (Details), resolve.rs (Ids)}, src/dates.rs, src/duplicates.rs (parts), src/archive/{store.rs, mod.rs}
 (parts), src/probe/mod.rs (head), src/store.rs (schema, articles), src/release_info.rs (parts), src/filters.rs
 (StoredPost), src/field_search.rs (head), src/naming/{reflag.rs, unname.rs} (heads), src/predb/{file_import.rs, db.rs}
-(parts), src/sealed_store.rs (run_move), src/ui.rs (fmt_size/fmt_date), README.md (config, purge/reprocess, settings,
+(parts), src/ui.rs (fmt_size/fmt_date), README.md (config, purge/reprocess, settings,
 web UI, API, metrics, env, SABnzbd), config.example.toml, docs/TODO.md, docs/port/08-media-ids.md, the other map notes
 (coordination.md, web-ui.md §6-10, storage.md §6, §9-12), git diffs of remotes/pr/48, pr/57, pr/50, pr/51, pr/54,
 pr/55, pr/58 against main, and the catalog `/tmp/claude-0/-home-claude/b80d34bc-6432-5cb9-a471-5c997487e01d/scratchpad/catalog-current.md`

@@ -1,7 +1,7 @@
 //! Bounded, SQLite-free readers for v1 sealed segments and frozen payloads.
 //!
-//! The caller supplies already-resolved compressed bytes through [`Read`]. No
-//! locator is fetched here. Events (including completed rows) are **provisional
+//! The caller supplies compressed bytes through [`Read`].
+//! Events (including completed rows) are **provisional
 //! until the function returns `Ok`**: consumers must roll back transactions or
 //! discard spools on any error. This includes late corruption and failure of the
 //! final EOF check. A callback error is returned unchanged, without another read
@@ -153,25 +153,16 @@ pub enum Event<'a> {
     EndTable,
 }
 
-/// Source inspection does not fetch, decompress, or validate the full frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source<'a> {
-    /// Borrowed bytes starting with ordinary Zstd magic.
-    Inline(&'a [u8]),
-    /// Fixed-size sealed-log reference; the caller owns resolution and retries.
-    Locator(sealed_log::Locator),
-}
 /// A stored sealed reference, with an explicit domain-base adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reference<'a> {
     /// Apply to each nonzero domain with legacy wrapping addition.
     pub domain_base: i64,
-    /// Inline bytes or an external locator; never an implicit service fallback.
-    pub source: Source<'a>,
+    /// Borrowed bytes starting with Zstd magic.
+    pub source: &'a [u8],
 }
 
-/// Inspect inline, Locator, or one SHIFTED_TAG wrapper without allocating.
-/// Malformed wrappers/locators and unrecognized magic are explicit errors.
+/// Inspect an inline frame with an optional SHIFTED_TAG wrapper without decompressing it.
 /// Nested wrappers are not a v1 encoding and are rejected.
 pub fn inspect_reference(bytes: &[u8]) -> io::Result<Reference<'_>> {
     let (domain_base, inner) = match bytes.strip_prefix(&crate::blob::SHIFTED_TAG) {
@@ -183,14 +174,10 @@ pub fn inspect_reference(bytes: &[u8]) -> io::Result<Reference<'_>> {
         }
         None => (0, bytes),
     };
-    let source = if inner.starts_with(&sealed_log::REF_TAG) {
-        Source::Locator(sealed_log::Locator::from_ref(inner).ok_or_else(|| bad("invalid locator"))?)
-    } else if inner.starts_with(&MAGIC) {
-        Source::Inline(inner)
-    } else {
+    if !inner.starts_with(&MAGIC) {
         return Err(bad("unknown sealed reference"));
-    };
-    Ok(Reference { domain_base, source })
+    }
+    Ok(Reference { domain_base, source: inner })
 }
 
 /// Stream one resolved v1 sealed Zstd frame. Domain base is explicit and domain

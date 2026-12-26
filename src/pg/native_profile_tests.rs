@@ -50,11 +50,10 @@ fn retired_backends_and_missing_canonical_headers_still_refuse() {
     let mut config = enabled();
     config.inferred_parts = false;
     assert!(Profile::check(&config, &HeaderStoreConfig::default()).is_err());
-    let edits: [(fn(&mut Config), &str); 4] = [
+    let edits: [(fn(&mut Config), &str); 3] = [
         (|c| c.auto_run_compact = true, "compaction"),
         (|c| c.shared_catalog.enabled = true, "mirror"),
         (|c| c.overview_archive.enabled = true, "raw overview archive"),
-        (|c| c.sealed_log.addr = "private-fixture.invalid".into(), "offload"),
     ];
     for (edit, reason) in edits {
         let mut invalid = config.clone();

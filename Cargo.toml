@@ -50,7 +50,6 @@ ureq = { version = "3", default-features = false, features = ["json", "rustls"] 
 webbrowser = "1"
 webpki-roots = "1"
 zstd = "0.13"
-sealed-log = { path = "sealed-log" }
 nntp-xover-engine = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "af2797a47d986ee8d995e7c36edd21d56c802ffa" }
 nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "af2797a47d986ee8d995e7c36edd21d56c802ffa", default-features = false }
 memmap2 = "0.9"
