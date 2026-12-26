@@ -2,10 +2,10 @@
 
 use std::sync::Mutex;
 
-use crate::archive::{self, crc32};
+use crate::archive;
 use crate::catalog_facts::{FileInfo, SegmentPick};
 use crate::config::Config;
-use crate::nntp::yenc_decode;
+use crate::nntp::{yenc_decode, yenc_decode_checked};
 use crate::postprocess::step::{
     BodyRequest, Got, Needs, Outcome, ReleaseInfo, Reruns, Step, StepCtx, StepError, StepId, StepMutation, StepWrite,
     mask,
@@ -596,10 +596,14 @@ impl Step for ProbeStep {
                     }
                     info.yenc = yenc::parse(&article.lines);
                     info.quirks = yenc_quirks::Quirks::read(&article.lines);
-                    if let Some(body) = yenc_decode(&article.lines) {
-                        if let Some(expected) = info.yenc.as_ref().and_then(|y| y.pcrc32) {
-                            info.part_crc_ok = Some(crc32(&body) == expected);
-                        }
+                    let decoded = match info.yenc.as_ref().and_then(|y| y.pcrc32) {
+                        Some(expected) => yenc_decode_checked(&article.lines).map(|(body, actual)| {
+                            info.part_crc_ok = Some(actual == expected);
+                            body
+                        }),
+                        None => yenc_decode(&article.lines),
+                    };
+                    if let Some(body) = decoded {
                         front = body;
                         if check.is_none() {
                             check = match archive::identify(&front) {

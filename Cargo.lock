@@ -235,7 +235,6 @@ dependencies = [
  "lzma-rs",
  "md-5 0.10.6",
  "memmap2",
- "nntmux-yenc",
  "nntp-rs",
  "nntp-xover-engine",
  "num-bigint",
@@ -2042,23 +2041,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "nntmux-yenc"
-version = "0.1.0"
-source = "git+https://github.com/xbmc4lyfe/newznab-tmux?rev=8dade08ca0372e046af2bd9d3040e23a47379bd4#8dade08ca0372e046af2bd9d3040e23a47379bd4"
-dependencies = [
- "crc32fast",
- "hex",
- "md-5 0.10.6",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "nntp-rs"
 version = "0.4.4"
-source = "git+https://github.com/Appz4Fun/nntp-rs?rev=c500a257a4834413fa27847dbc496830dbeed950#c500a257a4834413fa27847dbc496830dbeed950"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=43eb9b6a5b2995b60cfd952a43ee45f72f2b39a5#43eb9b6a5b2995b60cfd952a43ee45f72f2b39a5"
 dependencies = [
  "crc32fast",
  "memchr",

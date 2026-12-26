@@ -52,12 +52,11 @@ webpki-roots = "1"
 zstd = "0.13"
 sealed-log = { path = "sealed-log" }
 nntp-xover-engine = { path = "nntp-xover-engine" }
-nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "c500a257a4834413fa27847dbc496830dbeed950", default-features = false }
+nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "43eb9b6a5b2995b60cfd952a43ee45f72f2b39a5", default-features = false }
 memmap2 = "0.9"
 # the header store: per-file fsync and F_FULLFSYNC, open-file limit (`nxv_store::sync`), slab log records
 libc = "0.2"
 crc32fast = "1"
-nntmux-yenc = { git = "https://github.com/xbmc4lyfe/newznab-tmux", rev = "8dade08ca0372e046af2bd9d3040e23a47379bd4" }
 zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
 zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
 # PAR2 parsing and GF(2) CRC algebra; atlas::parity wraps it. Only the parsing/algebra side is used, so

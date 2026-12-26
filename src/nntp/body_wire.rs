@@ -16,6 +16,7 @@ pub(super) fn default_limit() -> usize {
 /// begin/end offsets and filenames never participate in a reserve operation.
 pub(super) struct Decoder {
     out: Vec<u8>,
+    payload: super::LineDecoder<false>,
     limit: usize,
     yenc: bool,
     ended: bool,
@@ -23,7 +24,7 @@ pub(super) struct Decoder {
 }
 impl Decoder {
     pub(super) fn new(limit: usize) -> Self {
-        Self { out: Vec::new(), limit, yenc: false, ended: false, lines: 0 }
+        Self { out: Vec::new(), payload: Default::default(), limit, yenc: false, ended: false, lines: 0 }
     }
     pub(super) fn line(&mut self, line: &[u8]) -> bool {
         if !self.yenc && line.starts_with(b"=ybegin ") {
@@ -39,33 +40,13 @@ impl Decoder {
                 self.ended = true;
                 return true;
             }
-            let mut escaped = false;
-            let mut bytes = 0usize;
-            for &b in line {
-                if escaped {
-                    bytes += 1;
-                    escaped = false;
-                } else if b == b'=' {
-                    escaped = true;
-                } else if b != b'\r' && b != b'\n' {
-                    bytes += 1;
-                }
-            }
-            if bytes > self.limit.saturating_sub(self.out.len()) {
+            // body_lines has already admitted the full encoded line.
+            // One input byte produces at most one output byte.
+            if line.len() > self.limit.saturating_sub(self.out.len()) {
                 return false;
             }
-            self.out.reserve_exact(bytes);
-            let mut escaped = false;
-            for &b in line {
-                if escaped {
-                    self.out.push(b.wrapping_sub(64).wrapping_sub(42));
-                    escaped = false;
-                } else if b == b'=' {
-                    escaped = true;
-                } else if b != b'\r' && b != b'\n' {
-                    self.out.push(b.wrapping_sub(42));
-                }
-            }
+            reserve_line(&mut self.out, line.len(), self.limit);
+            super::append_payload(&mut self.payload, line, &mut self.out);
         } else {
             let separator = usize::from(self.lines != 0);
             if line.len().checked_add(separator).is_none_or(|n| n > self.limit.saturating_sub(self.out.len())) {
@@ -84,6 +65,16 @@ impl Decoder {
         self.out
     }
 }
+// Grow geometrically within admission. A peer's declared size never
+// participates, even for a single line or a truncated prefix.
+fn reserve_line(out: &mut Vec<u8>, additional: usize, limit: usize) {
+    let required = out.len() + additional;
+    if required > out.capacity() {
+        let target = required.max(out.capacity().saturating_mul(2)).min(limit);
+        out.reserve_exact(target - out.len());
+    }
+}
+
 impl Conn {
     /// Calls the consumer only after per-line, aggregate encoded bytes and
     /// row metadata admission. No Vec<Vec> or joined-body copy is retained.
@@ -191,7 +182,7 @@ impl Conn {
                 if line.len().checked_add(1).is_none_or(|n| n > max.saturating_sub(out.len())) {
                     return false;
                 }
-                out.reserve_exact(line.len() + 1);
+                reserve_line(&mut out, line.len() + 1, max);
                 out.extend_from_slice(line);
                 out.push(b'\n');
                 true
