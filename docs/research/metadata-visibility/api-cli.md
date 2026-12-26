@@ -250,7 +250,7 @@ documents them.
 
 - `download::download_release(id)` (download.rs:1-75): checks SAB's `complete_dir`, `sab::configure_servers`
   (sab.rs:183-196 → `server_section_update` sab.rs:220-299: host, port, username, password, ssl, priority, connections
-  when set), starts the bundled `SABnzbd-5.0.4`, `wait_ready(90 s)`, `nzb::generate_nzb(id, Some(&watched_dir))`
+  when set), starts SABnzbd from `ATLAS_SAB_DIR` if needed, `wait_ready(90 s)`, `nzb::generate_nzb(id, Some(&watched_dir))`
   (download.rs:56), `sab::job_in_sab(..., 10 s)` (download.rs:58), opens the browser. SAB url `get_url`
   (sab.rs:440-451: `ATLAS_SAB_HOST/PORT`, default 8080); ini at `~/.sabnzbd/sabnzbd.ini`.
 - `job_in_sab` (sab.rs:454-488) reads **only** queue `slots[].filename` and history `slots[].name` / `slots[].status`,

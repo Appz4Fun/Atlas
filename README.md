@@ -1052,7 +1052,10 @@ The screenshots come from a real instance, with its address, host name and news 
 
 ### Direct downloads with SABnzbd
 
-The menu's **Download** option can still send a release to SABnzbd: Atlas writes the NZB into SABnzbd's watched folder and copies your servers into its config. It uses the bundled `SABnzbd-5.0.4`, which needs Python 3 and `pip install -r SABnzbd-5.0.4/requirements.txt`, or an existing SABnzbd at `ATLAS_SAB_HOST`:`ATLAS_SAB_PORT`.
+The menu's **Download** option requires a separate SABnzbd installation. Atlas copies your server settings into the local SABnzbd configuration and writes the NZB to the watched folder.
+
+- For a running instance, set `ATLAS_SAB_HOST` and `ATLAS_SAB_PORT` if needed. Atlas and SABnzbd must share the configuration and watched folder.
+- To let Atlas start SABnzbd, set `ATLAS_SAB_DIR` to the directory containing `SABnzbd.py`. Use `ATLAS_PYTHON` to select a Python interpreter with SABnzbd's dependencies installed.
 
 Atlas is mainly a Newznab server now. The usual setup is a downloader, such as SABnzbd or NZBGet, that fetches NZB files from the Atlas API through Prowlarr or your Sonarr and Radarr apps.
 
@@ -1141,7 +1144,7 @@ CI (`.github/workflows/ci.yml`) checks formatting, runs clippy, and runs the tes
 
 ## License
 
-[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.txt) ([local copy](LICENSE)). The bundled SABnzbd uses GPL-2.0 or later and keeps its own license.
+[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.txt) ([local copy](LICENSE)).
 
 ---
 

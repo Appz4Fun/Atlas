@@ -7,7 +7,7 @@ description = "A self hosted Usenet indexer that lives in your terminal"
 license = "GPL-3.0-only"
 repository = "https://github.com/Eraxty/Atlas"
 readme = "README.md"
-exclude = ["SABnzbd-5.0.4/", "img/"]
+exclude = ["img/"]
 
 [[bin]]
 name = "atlas"

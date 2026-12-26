@@ -83,7 +83,7 @@ _remote profile:
     ssh "$host" "mkdir -p $q_dir"
     # never ship local data or secrets (config.toml holds usenet passwords)
     rsync -az --delete \
-        --exclude '/target/' --exclude '/.git/' --exclude '/SABnzbd-5.0.4/' --exclude '/img/' \
+        --exclude '/target/' --exclude '/.git/' --exclude '/img/' \
         --exclude 'config.json*' --exclude '/config.toml' --exclude '/gemini.json' --exclude 'atlas.db*' --exclude '*.log' --exclude '*.log.old' \
         --exclude 'status.json' --exclude 'stats.json' --exclude '*.pid' --exclude '*.tmp' \
         ./ "$host:$dir/"
