@@ -3,11 +3,11 @@ name = "atlas"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
-description = "A self hosted Usenet indexer that lives in your terminal"
+description = "A self-hosted Usenet indexer with a web interface and Newznab API"
 license = "GPL-3.0-only"
-repository = "https://github.com/Eraxty/Atlas"
+repository = "https://github.com/Appz4Fun/Atlas"
 readme = "README.md"
-exclude = ["SABnzbd-5.0.4/", "img/"]
+exclude = ["SABnzbd-5.0.4/", "docs/images/"]
 
 [[bin]]
 name = "atlas"
