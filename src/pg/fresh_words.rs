@@ -3,6 +3,7 @@
 use super::{fresh_reader::ReadView, stage::CatalogIdentity};
 use crate::word_index::native::{self, Budget, BuildSource, Record, SearchSource};
 use anyhow::{Context, Result, ensure};
+use postgres::fallible_iterator::FallibleIterator;
 use sha2::{Digest, Sha256};
 
 pub(super) const VISIBLE: &str = "(r.display_name is not null or (not r.is_obfuscated and (length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))";
@@ -163,17 +164,24 @@ impl SearchSource for Search<'_, '_> {
 /// separately implements delivery Source using owner-minted queue batches.
 impl BuildSource for Search<'_, '_> {
     fn expected_documents(&mut self) -> Result<u64> {
-        let budget =
-            Budget { rows: self.view.budget.rows, bytes: self.view.budget.bytes, commit_bytes: self.view.budget.bytes };
-        let mut after = 0;
+        // Count in the same snapshot as the build. Stream bounded group names
+        // so the Rust blocklist stays authoritative without hydrating titles.
+        self.view.before_query()?;
+        let mut tx = self.view.tx.borrow_mut();
+        let mut groups = tx.query_raw(
+            &format!(
+                "select r.group_name collate \"C\", count(*) from releases r
+                 where r.id > 0 and {VISIBLE} and octet_length(r.group_name) <= $1 group by 1"
+            ),
+            [&i32::try_from(crate::filters::MAX_GROUP_NAME)?],
+        )?;
         let mut count = 0u64;
-        loop {
-            let rows = self.page(after, budget)?;
-            if rows.is_empty() {
-                break;
+        while let Some(row) = groups.next()? {
+            self.view.check_deadline()?;
+            if !crate::filters::group_blocked(row.try_get(0)?) {
+                let n = u64::try_from(row.try_get::<_, i64>(1)?)?;
+                count = count.checked_add(n).context("native word count overflow")?;
             }
-            after = rows.last().unwrap().id;
-            count = count.checked_add(rows.len() as u64).context("native word count overflow")?;
         }
         Ok(count)
     }
@@ -243,6 +251,9 @@ mod group_search_tests {
         .unwrap();
         let mut source = Search::open(&view).unwrap();
         let stamp = source.stamp().unwrap();
+        let before = view.guard_query_count();
+        assert_eq!(source.expected_documents().unwrap(), 2);
+        assert_eq!(view.guard_query_count() - before, 1, "count must not hydrate document pages");
         let writer = WordIndex::open_native(&directory, stamp).unwrap();
         assert_eq!(writer.build_native(&mut source, Budget::default(), || true).unwrap().documents, 2);
         drop(writer);
@@ -300,6 +311,7 @@ mod group_search_tests {
         assert!(!view.visible(other).unwrap());
         assert!(view.download_head(other).unwrap().is_none());
         let mut source = Search::open(&view).unwrap();
+        assert_eq!(source.expected_documents().unwrap(), 2, "the shared index covers both scopes");
         let scoped =
             reader.search_native(&mut source, "alpha", None, &[], By::Newest, true, 0, 1, Budget::default()).unwrap();
         assert_eq!(scoped.total, 1);
