@@ -59,19 +59,19 @@ pub struct Release {
 // every client posts different subjects soo try all these patterns, in order
 static SUBJECT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
-        r#""(.+?)"\s+yEnc\s+\((\d+)\s*/\s*(\d+)\)"#,
-        r#"\[\d+\s*/\s*\d+\]\s+"(.+?)"\s+yEnc\s+\((\d+)\s*/\s*(\d+)\)"#,
-        r#"\[\d+\s*/\s*\d+\]\s+-\s+"(.+?)"\s+-\s+[\d.]+\s+\w+\s+yEnc\s+\((\d+)\s*/\s*(\d+)\)"#,
+        r#""(.+?)"\s+yEnc\s+(?:[0-9]+\s+)?\((\d+)\s*/\s*(\d+)\)"#,
+        r#"\[\d+\s*/\s*\d+\]\s+"(.+?)"\s+yEnc\s+(?:[0-9]+\s+)?\((\d+)\s*/\s*(\d+)\)"#,
+        r#"\[\d+\s*/\s*\d+\]\s+-\s+"(.+?)"\s+-\s+[\d.]+\s+\w+\s+yEnc\s+(?:[0-9]+\s+)?\((\d+)\s*/\s*(\d+)\)"#,
         r#"yEnc\s+"(.+?)"\s+[\d.]+\s+\w+\s+\((\d+)\s*/\s*(\d+)\)"#,
         r#""(.+?)"\s+\((\d+)\s*/\s*(\d+)\)"#,
-        r#"([^\s"]+\.[^\s"]+)\s+yEnc\s+\((\d+)\s*/\s*(\d+)\)"#,
+        r#"([^\s"]+\.[^\s"]+)\s+yEnc\s+(?:[0-9]+\s+)?\((\d+)\s*/\s*(\d+)\)"#,
         r#"([^\s"]+\.[^\s"]+)\s+\((\d+)\s*/\s*(\d+)\)"#,
         r#"\[\d+\s*/\s*\d+\]\s+(?:-\s+)?([^\s"]+\.[^\s"]+)\s+yEnc"#,
         r#"\[\d+\s*/\s*\d+\]\s+(?:-\s+)?([^\s"]+\.[^\s"]+)\s+\("#,
         // python had a (?=\s|$) lookahead here, consuming it is equivalent for a search
         r#"\[\d+\s*/\s*\d+\]\s+(?:-\s+)?["]([^"]+)["](?:\s|$)"#,
         // `"name" - 26,35 GB - yEnc (p/t)`: a size with a decimal comma, and a dash before yEnc
-        r#""(.+?)"\s+-\s+[\d.,]+\s*\w+\s+-\s+yEnc\s+\((\d+)\s*/\s*(\d+)\)"#,
+        r#""(.+?)"\s+-\s+[\d.,]+\s*\w+\s+-\s+yEnc\s+(?:[0-9]+\s+)?\((\d+)\s*/\s*(\d+)\)"#,
     ]
     .iter()
     .map(|p| Regex::new(&format!("(?i){p}")).unwrap())
@@ -86,7 +86,7 @@ static FILE_COUNT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(\d+)\s*
 
 static RELEASE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\.(part\d*|r\d+|z\d{2,3}|vol\d+[+-]\d+|par[23]|nfo|sfv|srr|srs|nzb|rar|7z\.\d{2,3}|(?:rar|zip)\.\d{2,3}|0\d\d|iby\d+[+-]\d+|cne[27]|cneg\d*|ene)$",
+        r"(?i)\.(part\d*|r\d+|z\d{2,3}|vol-\d+\.par2|vol\d+[+-]\d+|par[23]|nfo|sfv|srr|srs|nzb|rar|7z\.\d{2,3}|(?:rar|zip)\.\d{2,3}|0\d\d|iby\d+[+-]\d+|cne[27]|cneg\d*|ene)$",
     )
     .unwrap()
 });
@@ -117,6 +117,36 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
     // `{...}`), most of some groups, skip all ten regexes
     if !subject.contains(['(', '[']) {
         return None;
+    }
+
+    // Some posters repeat the title for every file and leave the quoted name empty.
+    static TITLE_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r#"(?i)\[([^\[\]"]+)\]-\[([0-9]+)/([0-9]+)\]\s*-\s*""\s+yEnc\s+(?:[0-9]+\s+)?\(([0-9]+)\s*/\s*([0-9]+)\)\s*$"#
+    ).unwrap()
+    });
+    if subject.contains("\"\"")
+        && let Some(c) = TITLE_ONLY.captures(subject)
+    {
+        let index: i64 = c[2].parse().ok()?;
+        let files: i64 = c[3].parse().ok()?;
+        let part: i64 = c[4].parse().ok()?;
+        let total: i64 = c[5].parse().ok()?;
+        if !(1..=files).contains(&index)
+            || files > crate::collections::MAX_COLLECTION_FILES
+            || !(1..=total).contains(&part)
+            || total > MAX_PARTS
+        {
+            return None;
+        }
+        return Some(ParsedSubject {
+            release_name: strip_release_suffixes(&c[1]),
+            filename: format!("{}.part{index:05}", &c[1]),
+            part,
+            total_parts: total,
+            file_index: Some(index),
+            file_total: Some(files),
+        });
     }
 
     if let Some(c) = BRACKET_PARTS_RE.captures(subject.trim()) {

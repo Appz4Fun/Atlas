@@ -83,7 +83,13 @@ static BRACKET_COUNTER_RE: LazyLock<Regex> =
 pub fn subject_base(subject: &str) -> Cow<'_, str> {
     let base = BASE_RE.captures(subject).and_then(|c| c.get(1)).map_or(subject.trim(), |m| m.as_str());
     if subject.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"yenc")) {
-        Cow::Borrowed(base)
+        // A yEnc byte count describes one file, not the collection.
+        static BYTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)( yenc)\s+[0-9]+$").unwrap());
+        if base.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+            BYTES.replace(base, "$1")
+        } else {
+            Cow::Borrowed(base)
+        }
     } else {
         Cow::Owned(format!("{base} yEnc"))
     }
@@ -97,8 +103,7 @@ fn file_counter(base: &str) -> Option<(i64, i64)> {
 
 const FILE_SIZES: &str = r#"\d{1,3}([,.\/])\d{1,3}\s([kmg])b|(])?\s\d+KB\s(yENC)?|"?\s\d+\sbytes?|[- ]?\d+([.,])?\d+\s([gkm])?B\s-?(\s?yenc)?|\s\(d{1,3},\d{1,3}\s\{K,M,G\}B\)\s|yEnc \d+k$|\{\d+ yEnc bytes\}|yEnc \d+ |\(\d+ ?([kmg])?b(ytes)?\) yEnc$"#;
 const MUSIC_FILE_SIZES: &str = r#"\d{1,3}([,.\/])\d{1,3}\s([kmg])b|(])?\s\d+KB\s(yENC)?|"?\s\d+\sbytes?|[- ]?\d+[.,]?\d+\s([gkm])?B\s-?(\s?yenc)?|\s\(d{1,3},\d{1,3}\s\{K,M,G\}B\)\s|yEnc \d+k$|\{\d+ yEnc bytes\}|yEnc \d+ |\(\d+ ?([kmg])?b(ytes)?\) yEnc$"#;
-const MARKERS: &str =
-    r#"AutoRarPar\d{1,5}|\(\d+\)\s?yEnc|\d+(Amateur|Classic)| \d{4,}[a-z]{4,} |\.(vol|iby)\d+[+-]\d+|\.(part|cneg)\d+"#;
+const MARKERS: &str = r#"AutoRarPar\d{1,5}|\(\d+\)\s?yEnc|\d+(Amateur|Classic)| \d{4,}[a-z]{4,} |\.vol-\d+|\.(vol|iby)\d+[+-]\d+|\.(part|cneg)\d+"#;
 const NUMBERING: &str = r#"((( \(\d\d\) -|(\d\d)? - \d\d\.|\d{4} \d\d -) | - \d\d-| \d\d\. [a-z]).+| \d\d of \d\d| \dof\d)\.mp3"?|([)(\[\s])\d{1,5}(\/|([\s_])of([\s_])|-)\d{1,5}([)\]\s$:])|\(\d{1,3}\|\d{1,3}\)|[^\d]{4}-\d{1,3}-\d{1,3}\.|\s\d{1,3}\sof\s\d{1,3}\.|\s\d{1,3}\/\d{1,3}|\d{1,3}of\d{1,3}\.|^\d{1,3}\/\d{1,3}\s|\d{1,3} - of \d{1,3}"#;
 const MUSIC_NUMBERING: &str = r#"((( \(\d\d\) -|(\d\d)? - \d\d\.|\d{4} \d\d -) | - \d\d-| \d\d\. [a-z]).+| \d\d of \d\d| \dof\d)\.mp3"?|([(\[\s])\d{1,4}(\/|([\s_])of([\s_])|-)\d{1,4}([)\]\s$:])|\(\d{1,3}\|\d{1,3}\)|-\d{1,3}-\d{1,3}\.|\s\d{1,3}\sof\s\d{1,3}\.|\s\d{1,3}\/\d{1,3}|\d{1,3}of\d{1,3}\.|^\d{1,3}\/\d{1,3}\s|\d{1,3} - of \d{1,3}"#;
 // upstream has `\d{3}(?=([\s"]))` where this has `\d{3}[\s"]`: the character
@@ -232,7 +237,7 @@ fn clean(base: &str, group: &str, release_name: &str, regexes: &[Regex]) -> (Str
 
 /// a PAR2 recovery volume's tag at the end of what a group regex took: `.vol015+016` (a `+`, not a range like
 /// `Series.Vol1-3`)
-static VOLUME_TAIL: LazyLock<Regex> = LazyLock::new(|| insensitive(r"\.vol\d+\+\d+$"));
+static VOLUME_TAIL: LazyLock<Regex> = LazyLock::new(|| insensitive(r"\.vol(?:\d+\+\d+|-\d+)$"));
 
 /// letters and digits in a cleaned name, a `yEnc` left in it not counted
 fn name_strength(clean: &str) -> usize {
