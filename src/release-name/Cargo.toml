@@ -1,0 +1,9 @@
+[package]
+name = "release-name"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Usenet release name cleaning, obfuscation detection and subject recovery"
+
+[dependencies]
+regex = "1"
