@@ -4,8 +4,8 @@ Atlas is a Rust Usenet indexer. Start at `src/main.rs` for CLI dispatch and `src
 startup and retired commands. Follow the path affected by your change.
 
 - `src/bg_indexer.rs` schedules group work. `src/nntp.rs` pools connections per provider.
-  Live yEnc payloads use `nntp_rs::yenc_simd::LineDecoder`. The standalone `yenc_avx512/` crate
-  has separate wire tests. Keep overview article numbers scoped to provider and group.
+  Live yEnc payloads use `nntp_rs::yenc_simd::LineDecoder`.
+  Keep overview article numbers scoped to provider and group.
   `src/indexer.rs`, `src/parser.rs` and `src/naming/` turn overviews into catalogue data.
 - `src/pg/` owns PostgreSQL migrations and native reads and writes. Check
   `docs/POSTGRES_FRONTDOORS.md` and `docs/postgresql-outages.md` before changing startup or retries.
@@ -39,7 +39,7 @@ production data changes, restores, replay, destructive maintenance, releases and
   Verify the expected tests actually ran.
 - **Full CI** — follow `.github/workflows/ci.yml` on Linux and macOS. Run `cargo fmt --check`,
   `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-fail-fast`
-  at the root. Repeat formatting, lint and `cargo test --locked` separately in `yenc_avx512/`.
+  at the root.
 - **PostgreSQL integration** — before the root suite, set `ATLAS_PG_TEST_URL` to a disposable
   PostgreSQL 18 database with schema creation rights. Follow the Linux job's lock and connection
   settings. Never apply its reduced durability settings to persistent data. Tests can return early
