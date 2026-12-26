@@ -52,7 +52,7 @@ impl Decoder {
             if line.len().checked_add(separator).is_none_or(|n| n > self.limit.saturating_sub(self.out.len())) {
                 return false;
             }
-            self.out.reserve_exact(line.len() + separator);
+            reserve_line(&mut self.out, line.len() + separator, self.limit);
             if separator != 0 {
                 self.out.push(b'\n');
             }
@@ -102,23 +102,26 @@ impl Conn {
         let mut encoded = 0usize;
         if !status.to_ascii_uppercase().contains("COMPRESS=GZIP") {
             loop {
-                // One byte for dot-stuffing or a terminator after an exactly
-                // full payload; read_line_capped separately admits only CRLF.
-                let cap = max.saturating_sub(encoded).saturating_add(1).max(1);
-                let mut bytes = self.read_line_capped(cap).await?.ok_or_else(limit_error)?;
-                if bytes == b"." {
-                    return Ok(true);
-                }
-                if bytes.starts_with(b"..") {
-                    bytes.remove(0);
-                }
-                if bytes.len() > max.saturating_sub(encoded) || rows == rows_max {
-                    return Err(limit_error());
-                }
-                encoded += bytes.len();
-                rows += 1;
-                if !line(&bytes) {
-                    return Ok(false);
+                let remaining = max.saturating_sub(encoded);
+                // Allow one extra dot before unstuffing.
+                let result = self
+                    .with_line_capped(remaining.saturating_add(1), |bytes| {
+                        let bytes = bytes.as_ref();
+                        if bytes == b"." {
+                            return Some(Ok(true));
+                        }
+                        let bytes = if bytes.starts_with(b"..") { &bytes[1..] } else { bytes };
+                        if bytes.len() > remaining || rows == rows_max {
+                            return Some(Err(limit_error()));
+                        }
+                        encoded += bytes.len();
+                        rows += 1;
+                        (!line(bytes)).then_some(Ok(false))
+                    })
+                    .await?
+                    .ok_or_else(limit_error)?;
+                if let Some(result) = result {
+                    return result;
                 }
             }
         }
@@ -248,13 +251,13 @@ impl Frame {
         }
         let mut rest = bytes;
         while !rest.is_empty() {
-            let ended = rest.iter().position(|b| *b == b'\n');
+            let ended = nntp_rs::bytes::find_byte(rest, b'\n');
             let used = ended.map_or(rest.len(), |at| at + 1);
             let cap = self.max.saturating_sub(self.encoded).saturating_add(3);
             if used > cap.saturating_sub(self.line.len()) {
                 return Err(limit_error());
             }
-            self.line.reserve_exact(used);
+            reserve_line(&mut self.line, used, cap);
             self.line.extend_from_slice(&rest[..used]);
             rest = &rest[used..];
             if ended.is_none() {
