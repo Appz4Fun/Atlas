@@ -96,6 +96,9 @@ commands that worked on them (`--reset-shards`, `--replay-raw-predb`, `--convert
 rest listed in `src/app.rs`) are refused. Native code paths must not create any of those files; tests check this.
 
 Protect these runtime files. The local article and header stores are opt-in.
+With `remux_tiers_only` enabled, both local retention windows are capped at eight
+hours even when configured as unlimited. Preserve shorter windows. Expiry is
+irreversible and separate from PostgreSQL catalogue retention.
 
 - **`config.toml`** (and `gemini.json`): settings and logins. Never commit them.
 - **`article-store/`** (`store.meta`, `writer.lock`, `tx/`, `segments/*.nxv`, `segments/*.nxvi`): the local
@@ -141,8 +144,8 @@ and regression risks. Identify the root cause of bugs. For complex work plan the
 implementation and validation first.
 
 ### 4. Implement
-Fix the cause with a focused, maintainable change following existing architecture
-and conventions. Avoid incidental refactors and extra dependencies. Preserve
+Fix the cause with a straightforward, production-quality change that follows
+existing architecture and conventions. Avoid incidental refactors and extra dependencies. Preserve
 compatibility unless breakage is explicitly authorized. Handle edge cases and
 failures, maintain observability, security, privacy and data integrity, update
 affected docs and examples, and remove temporary debugging code.
@@ -178,9 +181,10 @@ solution, design decisions, validation, compatibility, risks and limitations.
 Include performance measurements or visual demonstrations when relevant.
 
 ### 9. Obtain independent review
-Run CI and review concurrently when practical. Check for automatic Codex review
-before requesting `@codex review`. Avoid duplicates. Wait for completed independent
-review covering the latest pushed SHA. Self-review, silence and timeouts never count.
+Run CI and review concurrently when practical. Request `@codex review` unless
+Codex is already reviewing the revision or has completed it. Avoid duplicates.
+Wait for completed independent review of the latest pushed SHA. Self-review,
+silence and timeouts never count.
 
 Only if Codex is demonstrably unavailable, malfunctioning or out of tokens, use a
 fresh independent cleanroom reviewer. Provide the original issue and criteria
@@ -216,8 +220,9 @@ approvals satisfied, and current head identical to the reviewed and tested SHA.
 
 ### 14. Squash and merge
 Use GitHub's server-side squash merge into main via the UI, CLI or API with a
-meaningful title and description. Never squash locally into main, push a local
-merge or use administrative overrides. Confirm GitHub reports the PR merged.
+meaningful title and description. Never squash locally or push a local merge to
+main. Never bypass branch protections or use administrative overrides. Confirm
+GitHub reports the PR merged.
 
 ### 15. Verify
 Record the squash SHA. Fetch main, confirm it contains that commit and inspect
