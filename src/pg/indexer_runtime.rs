@@ -12,6 +12,7 @@ use crate::indexer::{Db, PgWriteLimits, shared_postgres_db};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Profile {
+    remux_tiers_only: bool,
     storage: super::StorageConfig,
     headers: HeaderStoreConfig,
 }
@@ -37,6 +38,10 @@ impl Profile {
         ensure!(
             crate::config::storage_config() == self.storage,
             "native ingestion storage destination changed; restart with the intended destination"
+        );
+        ensure!(
+            config.remux_tiers_only == self.remux_tiers_only,
+            "restart the indexer after changing remux_tiers_only"
         );
         let headers = crate::config::header_store_config();
         ensure!(headers == self.headers, "native ingestion header-store configuration changed");
@@ -647,6 +652,7 @@ impl Runtime {
         }
         let owner = Arc::new(Owner::with_cache_destination(owner, storage.clone(), identity.clone(), version, epoch));
         let mut db = crate::indexer::owned_postgres_db(db, owner.clone(), PgWriteLimits::default())?;
+        db.remux_tiers_only = config.remux_tiers_only;
         if let Some(n) =
             config.native_helper_writers.filter(|&n| n > 0).map(|n| n.min(super::ingest::HELPER_WRITERS_MOST))
         {
@@ -664,7 +670,12 @@ impl Runtime {
             })?));
             println!("native reads: {readers} read-only sessions beside the owner");
         }
-        Ok(Self { db, profile: Profile { storage, headers }, owner, identity })
+        Ok(Self {
+            db,
+            profile: Profile { storage, headers, remux_tiers_only: config.remux_tiers_only },
+            owner,
+            identity,
+        })
     }
 
     pub(crate) fn configured_headers(&self) -> HeaderStoreConfig {

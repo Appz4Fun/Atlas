@@ -18,9 +18,13 @@ impl ReadView<'_> {
         ensure!(limit <= 200, "native key candidate horizon exceeded");
         self.before_query()?;
         let mut tx = self.tx.borrow_mut();
-        let sql=format!("select distinct r.id,r.group_name from ({source}) candidates join releases r on r.id=candidates.release_id
-            where r.id<>$1 and octet_length(r.group_name)<={} and (r.display_name is not null or(not r.is_obfuscated and(length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))
-            order by r.id desc",crate::filters::MAX_GROUP_NAME);
+        let sql = format!(
+            "select distinct r.id,r.group_name from ({source}) candidates join releases r on r.id=candidates.release_id
+            where r.id<>$1 and octet_length(r.group_name)<={} and {}
+            order by r.id desc",
+            crate::filters::MAX_GROUP_NAME,
+            self.visibility()
+        );
         // Existing callers supply zero, one or three already-admitted values.
         let mut params = [&own as &(dyn ToSql + Sync); 4];
         ensure!(values.len() < params.len(), "native key parameter horizon exceeded");

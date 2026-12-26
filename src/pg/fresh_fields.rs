@@ -190,7 +190,7 @@ impl ReadView<'_> {
                 .and_then(|n| n.checked_add(parameters * 256))
                 .context("native field query extent overflow")?,
         )?;
-        let mut p=Plan {conditions:vec!["(r.display_name is not null or(not r.is_obfuscated and(length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))".into()],values:Vec::new()};
+        let mut p = Plan { conditions: vec![self.visibility().into()], values: Vec::new() };
         if !fields.group.is_empty() {
             p.equal("r.group_name", fields.group.clone());
         }
