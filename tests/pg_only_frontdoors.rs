@@ -57,7 +57,6 @@ fn retired_storage_commands_refuse_before_any_configuration_or_storage() {
         "--convert",
         "--compact",
         "--reset-shards",
-        "--sealed-log-move",
         "--shared-catalog-fill",
         "--shared-catalog-check",
         "--search-indexes",
@@ -151,7 +150,7 @@ fn product_help_describes_native_and_pure_tools_without_retired_commands() {
     for retained in ["--dump-ext", "--restore-ext", "--save-replay", "--pg-schema", "--header-store", "--overview"] {
         assert!(help.contains(retained));
     }
-    for retired in ["--convert", "--reset-shards", "--move-ext", "--import-history", "--sealed-log-move"] {
+    for retired in ["--convert", "--reset-shards", "--move-ext", "--import-history"] {
         assert!(!help.contains(retired));
     }
     assert!(std::fs::read_dir(home.path()).unwrap().next().is_none());

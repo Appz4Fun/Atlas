@@ -159,15 +159,6 @@ families! {
     GROUP_CHUNKS "atlas_group_backfill_chunks" Gauge &[], "Each split group's day chunks: done, total.";
     GROUP_CHUNK_DAYS "atlas_group_backfill_day_timestamp_seconds" Gauge &[], "Each split group's day chunks: the oldest and newest day, and the oldest day done (backfill goes newest first).";
 
-    // the sealed log, see `sealed_store`; calls are timed as functions sealed_log.*
-    SEALED_LOG_CONNECTS "atlas_sealed_log_connects_total" Counter &[], "Connections made to the sealed log service, by result.";
-    SEALED_LOG_OFFLOAD_FILES "atlas_sealed_log_offload_files_total" Counter &[], "Files whose blob went to the sealed log (moved), or changed meanwhile and stayed (changed).";
-    SEALED_LOG_OFFLOAD_BYTES "atlas_sealed_log_offload_bytes_total" Counter &[], "Blob bytes sent to the sealed log, and the bytes the swaps took out of the shards (freed).";
-    SEALED_LOG_OFFLOAD_FAILURES "atlas_sealed_log_offload_failures_total" Counter &[], "Offload batches that failed, and blobs that came back different (mismatch).";
-    SEALED_LOG_OFFLOAD_STATE "atlas_sealed_log_offload_state" Gauge &[], "1 for what the offload is doing now: moving, throttled, retrying, resting.";
-    SEALED_LOG_THROTTLED "atlas_sealed_log_offload_throttled_milliseconds_total" Counter &[], "Time the offload waited to stay under offload_mb_per_second.";
-    SEALED_LOG_SWEEP "atlas_sealed_log_sweep" Gauge &[], "The offload's sweeps: shards, shards_left, and the last one's bytes, seconds and timestamp.";
-
     // the shared Postgres catalog, see `shared_catalog`; batches are timed as the function shared_catalog.send
     SHARED_CATALOG_ROWS "atlas_shared_catalog_rows_total" Counter &[], "Rows the shared catalog publisher wrote to Postgres (upsert) or took out of it (delete).";
     SHARED_CATALOG_OUTBOX "atlas_shared_catalog_outbox" Gauge &[], "Changes waiting in each shard's outbox (rows), and how long the oldest has waited (oldest_seconds).";

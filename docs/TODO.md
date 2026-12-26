@@ -62,5 +62,5 @@ Mac builds use `target-cpu=native` (`.cargo/config.toml`), so a binary is tuned 
 
 ## Sealed files
 
-- The sealed log dashboard (`atlas-sealed-log`) and the backfill and realtime one (`atlas-progress`) have no screenshot and no entry on the dashboards page (`grafana/index.html`). Take them once the service and Atlas have run the metrics builds for a while, with addresses and host names replaced as for the others, then publish the page.
+- Add a screenshot for the backfill and realtime dashboard (`atlas-progress`) with all host names and addresses replaced by placeholders.
 - Some sealed files hold more than `SEAL_MAX_SEGMENTS`, and how they got there isn't known. They're read up to `READ_MAX_SEGMENTS`, and a late article stays a row on them. Fix, if it matters: find them with `blob::count` and leave them, or split them.

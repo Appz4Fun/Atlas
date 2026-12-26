@@ -27,10 +27,6 @@ impl Profile {
             !config.overview_archive.enabled,
             "native ingestion does not run the retired raw overview archive; use the canonical NXV header store"
         );
-        ensure!(
-            config.sealed_log.addr.is_empty(),
-            "native ingestion requires SQLite sealed-log offload to be disabled"
-        );
         Ok(())
     }
 

@@ -34,7 +34,7 @@ whole() 455-460; dedup_key 512-518; decode 520-526; add_segment 645-705; IdKey 7
 SEAL_AGE 788, SEAL_MAX_SEGMENTS 793, READ_MAX_SEGMENTS 797; sealed_segments 815-822; seal_file/seal_rows 826-900;
 seg_key 927-936; upsert 1375-1460; split_old_rows 1595-1640; FileInfo/SegmentRef/SegmentPick 1760-1787;
 release_files 1836; Picked/file_segments 1803-1835; articles 1938-1943; each_article 1947-2010; tests 2246-2256),
-src/blob.rs (whole file: format 1-5, Seg 12-19, encode 56-71, resolved/is_remote 74-84, decode 87-89, count 92-102,
+src/blob.rs (whole file: format 1-5, Seg 12-19, encode 56-71, decode 87-89, count 92-102,
 MAX_LOCAL 107, decode_capped 119-129, parse 131-158), src/probe/yenc.rs (whole: YencLines 7-18, value 21-35, hex 37-39,
 parse 46-73, RawArticle 76-79, split_article 88-117), src/probe/mod.rs (whole: PROBE 23-47, SET_PROBE 49-50,
 ProbeInfo 52-78, KEPT_HEADERS 81-94, keep_headers 96-104, agent_of 107-109, xref_groups 112-114, derive 118-140,
@@ -53,7 +53,7 @@ src/postprocess/step.rs (whole), src/postprocess/schema.rs (whole), src/postproc
 src/postprocess/engine.rs (seed 285-305, walk_tick 412-470, seed_shard 1073-1115, WALK_BATCH 28, ROW_COLUMNS 91-94),
 src/postprocess/reprocess.rs (whole), src/postprocess/bodies.rs (refusal 84-100, fetch 124-164), src/archive/steps.rs
 (1-80: first_article 38-41, tail_articles 44-53), src/archive/mod.rs (1-60: ARTICLE_CAP 28), src/api.rs (release_attrs
-285-310, rss 313-345), src/nzb.rs (60-130), src/duplicates.rs (1-120), src/compact.rs (455-510), src/sealed_store.rs (1-60),
+285-310, rss 313-345), src/nzb.rs (60-130), src/duplicates.rs (1-120), src/compact.rs (455-510),
 src/indexer.rs (on_writer 450-458, save 464-470, WriterJob 224-231, 1780-1787), src/config.rs (596-660), src/search.rs
 (ReleaseRow 9-18, ArticleRow 22-31, COLUMNS 33-34), src/ui.rs (fmt_date 531-533), src/db.rs (open 22-23, attach 94-102),
 src/stats_dashboard.rs (grep only), src/ai.rs, src/profile.rs, src/atomic.rs, src/lib.rs, src/probe/lzma.rs (headers),
@@ -111,8 +111,6 @@ release_ids (release_id, id_hash, file_id)                                      
   (blob.rs:107). Blob v1 (blob.rs:1-5, VERSION 1 at :9, parse 131-158): zstd level 6 over `u8 version, varint count,
   per segment: varint part+1, zigzag varint bytes delta, varint domain, varint local len, local bytes`. It holds nothing
   but part, bytes, domain and local: no room for a tool, a Date, or a From. `parse` rejects any other version (132-134).
-  With `sealed_log.offload` on, blobs of 1 KiB or more of files untouched for a day move to the sealed-log service and
-  `files.blob` holds a Locator instead (sealed_store.rs:1-7, 25-37; blob.rs:74-84 `resolved` fetches it; README.md:330).
 
 ### 2.2 Per release: `releases` (store.rs:133-145) and `release_probe` (probe/mod.rs:23-47)
 
@@ -189,7 +187,7 @@ Dropped on the way:
   packing: hex bytes -> `{:02x}`/`{:02X}`, tags 3-7 -> `from_bytes` (353-366, O(len^2) small-int arithmetic), tag 0 -> the
   bytes as UTF-8. `dedup_key` (512-518) is the same string, or `\0domain\0hex` when a domain has no suffix row.
 - Sealed: the second statement in each_article (1977-2008) reads `f.blob` per file, `blob::decode` (blob.rs:87-89:
-  `resolved` then `zstd::stream::decode_all` then `parse`) and looks each `seg.domain` up once per blob with a cached
+  `zstd::stream::decode_all` then `parse`) and looks each `seg.domain` up once per blob with a cached
   `select suffix from domains where id = ?` (1983-1995). A step uses `file_segments` (store.rs:1803-1835): the whole
   blob is decoded with `decode_capped(READ_MAX_SEGMENTS = 1,000,000)` (815-822) even for `SegmentPick::First(1)`
   (1813-1817); `Picked` then keeps only what was asked (1778-1800). `SegmentRef` carries `message_id` (decoded),
@@ -199,8 +197,7 @@ Dropped on the way:
   bytes per article in a blob (design spec :137) and a file is <= 50,000 segments (store.rs:793), so a main-file blob is
   tens to hundreds of KB and decodes in well under a millisecond to a few ms. A tool classifier needs ONE id
   (First(1)) plus the tail bytes (Last(2), archive/steps.rs:44-53) of the main file, so per release: 1 blob decode (or a
-  few-row scan) + 1-2 domain lookups + regex work on one string. With the sealed log offloaded, each blob of a settled
-  file is a network fetch to the service (blob.rs:74-79; sealed_store.rs:3-7, 25-37) and the service must be up.
+  few-row scan) + 1-2 domain lookups + regex work on one string.
 - Nothing prints a message-id on any UI page (grep `message_id` in src/web.rs: no hits); they leave Atlas only in NZBs
   (nzb.rs:101-106, `trim_matches(['<','>'])`).
 
@@ -437,8 +434,8 @@ label. Classify on the decoded string (section 3), and expect legacy TEXT rows f
 store.rs:450-452, 480-500) and compaction re-decides it (compact.rs:468-495 keeps only shared domains): "has a domain
 row" means nothing about the poster; always rebuild the full id.
 10.3 Sealed blobs cost a zstd decode per file per visit (blob.rs:87-89; file_segments decodes the whole blob for
-First(1), store.rs:1813-1817) and may be remote (blob.rs:74-84, sealed_store.rs:25-37; README.md:330: compaction then
-refused, compact.rs:462-466). READ_MAX_SEGMENTS 1M (store.rs:797) can make a corrupt blob an error for the whole
+First(1), store.rs:1813-1817).
+READ_MAX_SEGMENTS 1M (store.rs:797) can make a corrupt blob an error for the whole
 release (`blob_error`, 810-812).
 10.4 PR #55 (remotes/pr/55, one commit 6a0ff6d, src/nntp.rs +205, Cargo.toml +1 `nntmux-yenc` git dep) replaces the body
 of `yenc_decode` with `push_yenc_line` + `nntmux_yenc::decoder::decode` over one buffer and keeps the old scalar decoder
@@ -488,8 +485,6 @@ catalog's own storage note).
 - Is `release_tool` (own table, every release) or `release_probe.tool` (probed releases only, SET_PROBE change) the
   owner's preference? The former gives "every release page" today; the latter is one column.
 - Which stamp bit is free after #48 and #52 reconcile (step.rs:99-101 vs #48's `3`)?
-- Does the sealed log run in the deployment that would backfill (sealed_store.rs offload)? It changes the per-release
-  cost from a local zstd decode to a network fetch.
 - Date-zone classification needs the raw Date, which only probed releases keep; is adding the first article's raw Date
   zone token at ingest (one TEXT column on releases, or a byte in files) acceptable, given per-article data must not go
   on segments?

@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc};
 
 use atlas::{
     blob,
-    history_stream::{self as stream, BytesKind, Config, Event, Source},
+    history_stream::{self as stream, BytesKind, Config, Event},
 };
 #[path = "common/history_payload_oracle.rs"]
 mod payload;
@@ -189,21 +189,18 @@ fn sealed_matches_legacy_signed_wrapping_and_local_bytes() {
 }
 
 #[test]
-fn references_are_inspected_without_resolving_and_external_bytes_decode() {
+fn inspect_inline_and_shifted_frames_without_decompression() {
     let packed = blob::encode(&[blob::Seg { part: None, bytes: 12, domain: 0, local: vec![255] }]);
-    let at = sealed_log::Locator { segment: 4, offset: 10, len: packed.len() as u32 };
-    let stored = blob::shifted(&at.to_ref(), -2);
+    let stored = blob::shifted(&packed, -2);
     let r = stream::inspect_reference(&stored).unwrap();
     assert_eq!(r.domain_base, -2);
-    assert_eq!(r.source, Source::Locator(at));
+    assert_eq!(r.source, packed);
     assert_eq!(sealed_rows(&packed, r.domain_base).unwrap()[0].domain, 0);
-    assert_eq!(stream::inspect_reference(&packed).unwrap().source, Source::Inline(&packed));
-    for cut in 0..stored.len() {
+    assert_eq!(stream::inspect_reference(&packed).unwrap().source, packed);
+    for cut in 0..blob::SHIFTED_TAG.len() + 8 + 4 {
         assert!(stream::inspect_reference(&stored[..cut]).is_err(), "cut {cut}");
     }
-    let mut extra = at.to_ref();
-    extra.push(0);
-    assert!(stream::inspect_reference(&extra).is_err());
+    assert!(stream::inspect_reference(&blob::shifted(&stored, 2)).is_err());
     assert!(stream::inspect_reference(b"not compressed").is_err());
 }
 

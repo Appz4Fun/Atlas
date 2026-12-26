@@ -1013,7 +1013,7 @@ fn inflate_counted(input: &[u8], limit: usize) -> (Vec<u8>, End, usize) {
     }
 }
 
-/// zstd, from the front, to `limit` bytes. The zstd library is already Atlas's, for the sealed log.
+/// zstd, from the front, to `limit` bytes.
 fn unzstd(input: &[u8], limit: usize) -> (Vec<u8>, End) {
     use zstd::stream::raw::{Decoder, InBuffer, Operation, OutBuffer};
     let mut out = Vec::new();

@@ -28,10 +28,10 @@ dispatch. Mixing one with a backup, replay, or pure reader cannot bypass refusal
 ## Retired storage commands
 
 The binary no longer dispatches shard conversion/compaction/reset, frozen storage,
-sealed-log moves, shared-catalog mirroring, legacy search-index construction, or
+shared-catalog mirroring, legacy search-index construction, or
 SQLite-to-PostgreSQL import/export commands:
 
-`--convert`, `--compact`, `--reset-shards`, `--sealed-log-move`,
+`--convert`, `--compact`, `--reset-shards`,
 `--shared-catalog-fill`, `--shared-catalog-check`, `--search-indexes`, `--thaw`,
 `--frozen-stats`, `--export-keep`, `--move-ext`, `--restore-keep`, `--import-main`,
 and `--import-history`.
