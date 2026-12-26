@@ -29,7 +29,7 @@ mod tests;
 mod tx;
 
 pub(crate) use reads::*;
-pub(crate) use runtime::{ensure_reader, ensure_writer};
+pub(crate) use runtime::{ensure_reader_snapshot, ensure_writer};
 pub(crate) use store::{Store, StoreOptions};
 
 /// What a nameless article said about itself, kept only for the article that won.

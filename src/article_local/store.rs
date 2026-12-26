@@ -56,154 +56,234 @@ pub(crate) struct RetentionReport {
     pub pruned_releases: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct BlockLoc {
-    pub key: SegmentKey,
-    pub seq: u32,
-    pub op_id: u64,
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SortedPostings {
+    ids: Box<[i64]>,
+    seqs: Box<[u32]>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct BlockMeta {
-    pub loc: BlockLoc,
-    pub entry: ManifestEntry,
-    pub releases: Vec<i64>,
-    pub files: Vec<i64>,
+impl SortedPostings {
+    fn from_pairs(mut pairs: Vec<(i64, u32)>) -> Self {
+        if pairs.is_empty() {
+            return Self::default();
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut ids = Vec::with_capacity(pairs.len());
+        let mut seqs = Vec::with_capacity(pairs.len());
+        for (id, seq) in pairs {
+            ids.push(id);
+            seqs.push(seq);
+        }
+        Self { ids: ids.into_boxed_slice(), seqs: seqs.into_boxed_slice() }
+    }
+
+    fn from_sorted_single_block(distinct_ids: &[i64], seq: u32) -> Self {
+        if distinct_ids.is_empty() {
+            return Self::default();
+        }
+        debug_assert!(distinct_ids.windows(2).all(|w| w[0] < w[1]));
+        let ids = distinct_ids.to_vec().into_boxed_slice();
+        let seqs = vec![seq; distinct_ids.len()].into_boxed_slice();
+        Self { ids, seqs }
+    }
+
+    fn seqs_for(&self, id: i64) -> &[u32] {
+        if self.ids.is_empty() || id < self.ids[0] || id > self.ids[self.ids.len() - 1] {
+            return &[];
+        }
+        let lo = self.ids.partition_point(|&x| x < id);
+        if lo == self.ids.len() || self.ids[lo] != id {
+            return &[];
+        }
+        let hi = lo + 1 + self.ids[lo + 1..].partition_point(|&x| x == id);
+        &self.seqs[lo..hi]
+    }
+
+    fn merge_two(a: &Self, b: &Self) -> Self {
+        if a.ids.is_empty() {
+            return b.clone();
+        }
+        if b.ids.is_empty() {
+            return a.clone();
+        }
+        let cap = a.ids.len() + b.ids.len();
+        let mut ids = Vec::with_capacity(cap);
+        let mut seqs = Vec::with_capacity(cap);
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < a.ids.len() && j < b.ids.len() {
+            let ka = (a.ids[i], a.seqs[i]);
+            let kb = (b.ids[j], b.seqs[j]);
+            match ka.cmp(&kb) {
+                std::cmp::Ordering::Less => {
+                    ids.push(ka.0);
+                    seqs.push(ka.1);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    ids.push(kb.0);
+                    seqs.push(kb.1);
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    ids.push(ka.0);
+                    seqs.push(ka.1);
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        if i < a.ids.len() {
+            ids.extend_from_slice(&a.ids[i..]);
+            seqs.extend_from_slice(&a.seqs[i..]);
+        }
+        if j < b.ids.len() {
+            ids.extend_from_slice(&b.ids[j..]);
+            seqs.extend_from_slice(&b.seqs[j..]);
+        }
+        Self { ids: ids.into_boxed_slice(), seqs: seqs.into_boxed_slice() }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct IndexChunk {
+    pub start_seq: u32,
+    pub entries: Box<[ManifestEntry]>,
+    pub rel_postings: SortedPostings,
+    pub file_postings: SortedPostings,
+}
+
+impl IndexChunk {
+    fn from_blocks(
+        start_seq: u32,
+        entries: Vec<ManifestEntry>,
+        rel_pairs: Vec<(i64, u32)>,
+        file_pairs: Vec<(i64, u32)>,
+    ) -> Self {
+        debug_assert!(entries.iter().enumerate().all(|(i, e)| e.seq == start_seq + i as u32));
+        Self {
+            start_seq,
+            entries: entries.into_boxed_slice(),
+            rel_postings: SortedPostings::from_pairs(rel_pairs),
+            file_postings: SortedPostings::from_pairs(file_pairs),
+        }
+    }
+
+    fn from_single_block(entry: ManifestEntry, distinct_releases: &[i64], distinct_files: &[i64]) -> Self {
+        Self {
+            start_seq: entry.seq,
+            entries: Box::new([entry]),
+            rel_postings: SortedPostings::from_sorted_single_block(distinct_releases, entry.seq),
+            file_postings: SortedPostings::from_sorted_single_block(distinct_files, entry.seq),
+        }
+    }
+
+    fn merge_adjacent(a: &Self, b: &Self) -> Self {
+        debug_assert_eq!(a.start_seq as usize + a.entries.len(), b.start_seq as usize);
+        let mut entries = Vec::with_capacity(a.entries.len() + b.entries.len());
+        entries.extend_from_slice(&a.entries);
+        entries.extend_from_slice(&b.entries);
+        Self {
+            start_seq: a.start_seq,
+            entries: entries.into_boxed_slice(),
+            rel_postings: SortedPostings::merge_two(&a.rel_postings, &b.rel_postings),
+            file_postings: SortedPostings::merge_two(&a.file_postings, &b.file_postings),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RoutingIndex {
-    pub by_release: HashMap<i64, Vec<BlockLoc>>,
-    pub by_file: HashMap<i64, Vec<BlockLoc>>,
-    pub blocks: BTreeMap<(SegmentKey, u32), BlockMeta>,
-    pub op_blocks: HashMap<u64, Vec<(SegmentKey, u32)>>,
+pub(crate) struct SegmentIndex {
+    chunks: Vec<Arc<IndexChunk>>,
+    entry_count: usize,
+    last_end_offset: u64,
 }
 
-impl RoutingIndex {
-    fn insert_block(
-        &mut self,
-        key: SegmentKey,
-        entry: ManifestEntry,
-        releases: Vec<i64>,
-        files: Vec<i64>,
-        aborted_ops: &HashSet<u64>,
-        retracted_releases: &HashMap<i64, u64>,
+impl SegmentIndex {
+    fn from_chunk(chunk: IndexChunk) -> Self {
+        if chunk.entries.is_empty() {
+            return Self::default();
+        }
+        let mut idx = Self::default();
+        idx.push_chunk(chunk);
+        idx
+    }
+
+    fn entry_count(&self) -> usize {
+        self.entry_count
+    }
+
+    fn last_end_offset(&self) -> u64 {
+        self.last_end_offset
+    }
+
+    fn push_chunk(&mut self, chunk: IndexChunk) {
+        if chunk.entries.is_empty() {
+            return;
+        }
+        debug_assert_eq!(chunk.start_seq as usize, self.entry_count);
+        let last = chunk.entries[chunk.entries.len() - 1];
+        debug_assert!(last.offset >= self.last_end_offset);
+        self.entry_count += chunk.entries.len();
+        self.last_end_offset = last.offset + u64::from(last.len);
+        self.chunks.push(Arc::new(chunk));
+        while self.chunks.len() >= 2 {
+            let len = self.chunks.len();
+            let prev_n = self.chunks[len - 2].entries.len();
+            let last_n = self.chunks[len - 1].entries.len();
+            if prev_n <= last_n.saturating_mul(2) {
+                let last = self.chunks.pop().expect("len >= 2");
+                let prev = self.chunks.pop().expect("len >= 2");
+                self.chunks.push(Arc::new(IndexChunk::merge_adjacent(&prev, &last)));
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn collect_release_targets(
+        &self,
+        file: &Arc<SegmentFile>,
+        rel: i64,
+        aborted: &HashSet<u64>,
+        retracted: &HashMap<i64, u64>,
+        out: &mut Vec<BlockTarget>,
     ) {
-        if aborted_ops.contains(&entry.op_id) {
-            return;
-        }
-        let loc = BlockLoc { key, seq: entry.seq, op_id: entry.op_id };
-        let active_releases: Vec<i64> = releases
-            .iter()
-            .copied()
-            .filter(|r| retracted_releases.get(r).is_none_or(|&max_op| entry.op_id > max_op))
-            .collect();
-        if active_releases.is_empty() && entry.row_count > 0 {
-            return;
-        }
-        for &r in &active_releases {
-            self.by_release.entry(r).or_default().push(loc);
-        }
-        for &f in &files {
-            self.by_file.entry(f).or_default().push(loc);
-        }
-        self.op_blocks.entry(entry.op_id).or_default().push((key, entry.seq));
-        self.blocks.insert((key, entry.seq), BlockMeta { loc, entry, releases, files });
-    }
-
-    fn prune_aborted(&mut self, op_id: u64) {
-        let Some(coords) = self.op_blocks.remove(&op_id) else { return };
-        for (key, seq) in coords {
-            if let Some(meta) = self.blocks.remove(&(key, seq)) {
-                for r in &meta.releases {
-                    if let Some(locs) = self.by_release.get_mut(r) {
-                        locs.retain(|l| !(l.key == key && l.seq == seq));
-                        if locs.is_empty() {
-                            self.by_release.remove(r);
-                        }
-                    }
-                }
-                for f in &meta.files {
-                    if let Some(locs) = self.by_file.get_mut(f) {
-                        locs.retain(|l| !(l.key == key && l.seq == seq));
-                        if locs.is_empty() {
-                            self.by_file.remove(f);
-                        }
-                    }
+        for chunk in &self.chunks {
+            for &seq in chunk.rel_postings.seqs_for(rel) {
+                let entry = chunk.entries[(seq - chunk.start_seq) as usize];
+                if is_row_active(aborted, retracted, rel, entry.op_id) {
+                    out.push(BlockTarget { file: Arc::clone(file), entry });
                 }
             }
         }
     }
 
-    fn prune_retracted(&mut self, releases_cutoff: &[(i64, u64)], retracted_releases: &HashMap<i64, u64>) {
-        let mut maybe_dead_blocks = HashSet::new();
-        for &(rel, cutoff) in releases_cutoff {
-            if let Some(locs) = self.by_release.get_mut(&rel) {
-                for loc in locs.iter() {
-                    if loc.op_id <= cutoff {
-                        maybe_dead_blocks.insert((loc.key, loc.seq));
-                    }
-                }
-                locs.retain(|loc| loc.op_id > cutoff);
-                if locs.is_empty() {
-                    self.by_release.remove(&rel);
-                }
-            }
-        }
-        for (key, seq) in maybe_dead_blocks {
-            let all_retracted = self.blocks.get(&(key, seq)).is_some_and(|meta| {
-                meta.releases.iter().all(|r| retracted_releases.get(r).is_some_and(|&max_op| meta.loc.op_id <= max_op))
-            });
-            if all_retracted && let Some(meta) = self.blocks.remove(&(key, seq)) {
-                if let Some(ops) = self.op_blocks.get_mut(&meta.loc.op_id) {
-                    ops.retain(|&c| c != (key, seq));
-                    if ops.is_empty() {
-                        self.op_blocks.remove(&meta.loc.op_id);
-                    }
-                }
-                for f in &meta.files {
-                    if let Some(locs) = self.by_file.get_mut(f) {
-                        locs.retain(|l| !(l.key == key && l.seq == seq));
-                        if locs.is_empty() {
-                            self.by_file.remove(f);
-                        }
-                    }
+    fn collect_file_targets(
+        &self,
+        file_arc: &Arc<SegmentFile>,
+        file_id: i64,
+        aborted: &HashSet<u64>,
+        out: &mut Vec<BlockTarget>,
+    ) {
+        for chunk in &self.chunks {
+            for &seq in chunk.file_postings.seqs_for(file_id) {
+                let entry = chunk.entries[(seq - chunk.start_seq) as usize];
+                if !aborted.contains(&entry.op_id) {
+                    out.push(BlockTarget { file: Arc::clone(file_arc), entry });
                 }
             }
         }
     }
 
-    fn remove_segment(&mut self, key: SegmentKey) -> Vec<u64> {
-        let keys: Vec<(SegmentKey, u32)> = self.blocks.range((key, 0)..=(key, u32::MAX)).map(|(&k, _)| k).collect();
-        let mut removed_ops = Vec::new();
-        for (seg_key, seq) in keys {
-            if let Some(meta) = self.blocks.remove(&(seg_key, seq)) {
-                removed_ops.push(meta.loc.op_id);
-                if let Some(ops) = self.op_blocks.get_mut(&meta.loc.op_id) {
-                    ops.retain(|&c| c != (seg_key, seq));
-                    if ops.is_empty() {
-                        self.op_blocks.remove(&meta.loc.op_id);
-                    }
-                }
-                for r in &meta.releases {
-                    if let Some(locs) = self.by_release.get_mut(r) {
-                        locs.retain(|l| !(l.key == seg_key && l.seq == seq));
-                        if locs.is_empty() {
-                            self.by_release.remove(r);
-                        }
-                    }
-                }
-                for f in &meta.files {
-                    if let Some(locs) = self.by_file.get_mut(f) {
-                        locs.retain(|l| !(l.key == seg_key && l.seq == seq));
-                        if locs.is_empty() {
-                            self.by_file.remove(f);
-                        }
-                    }
+    fn collect_all_active_blocks(&self, file: &Arc<SegmentFile>, aborted: &HashSet<u64>, out: &mut Vec<BlockTarget>) {
+        for chunk in &self.chunks {
+            for &entry in chunk.entries.iter() {
+                if !aborted.contains(&entry.op_id) {
+                    out.push(BlockTarget { file: Arc::clone(file), entry });
                 }
             }
         }
-        removed_ops
     }
 }
 
@@ -231,16 +311,19 @@ struct WriterSegment {
     last_write_ts: i64,
 }
 
-#[derive(Clone)]
+pub(crate) struct WriterSegmentIndex {
+    pub file: Arc<SegmentFile>,
+    pub index: SegmentIndex,
+}
+
 pub(crate) struct ReaderSegment {
     pub file: Arc<SegmentFile>,
-    pub entries: Vec<ManifestEntry>,
+    pub index: SegmentIndex,
     pub nxvi_len: u64,
 }
 
 pub(crate) struct WriterIndex {
-    segments: BTreeMap<SegmentKey, Arc<SegmentFile>>,
-    routing: RoutingIndex,
+    segments: BTreeMap<SegmentKey, WriterSegmentIndex>,
     aborted_ops: Arc<HashSet<u64>>,
     retracted_releases: Arc<HashMap<i64, u64>>,
 }
@@ -295,14 +378,12 @@ impl Drop for SweeperGuard {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct ReaderState {
     pub visibility_identity: Option<StatIdentity>,
     pub visibility_seq: u64,
     pub aborted_ops: Arc<HashSet<u64>>,
     pub retracted_releases: Arc<HashMap<i64, u64>>,
     pub segments: BTreeMap<SegmentKey, Arc<ReaderSegment>>,
-    pub routing: RoutingIndex,
 }
 
 struct ReaderInner {
@@ -419,15 +500,15 @@ impl Store {
             max_op_id = max_op_id.max(cutoff);
         }
 
-        let mut routing = RoutingIndex::default();
-        let mut seg_files: BTreeMap<SegmentKey, Arc<SegmentFile>> = BTreeMap::new();
+        let mut seg_indexes: BTreeMap<SegmentKey, WriterSegmentIndex> = BTreeMap::new();
         let mut segment_ops: HashMap<SegmentKey, Vec<u64>> = HashMap::new();
         let mut segment_releases: HashMap<SegmentKey, HashMap<i64, u64>> = HashMap::new();
 
         for (&key, seg) in &healed_segments {
-            seg_files.insert(key, Arc::clone(&seg.file));
             let ops_list = segment_ops.entry(key).or_default();
             let seg_rels = segment_releases.entry(key).or_default();
+            let mut rel_pairs = Vec::new();
+            let mut file_pairs = Vec::new();
             for &entry in &seg.entries {
                 max_op_id = max_op_id.max(entry.op_id);
                 ops_list.push(entry.op_id);
@@ -437,15 +518,26 @@ impl Store {
                     ops_by_xid.entry(xid.clone()).or_default().push(entry.op_id);
                     op_xids.insert(entry.op_id, xid);
                 }
+                let (rels, files) = format::read_block_indexes(&seg.file.nxv_read, &entry)?;
                 if !aborted_ops.contains(&entry.op_id) {
-                    let (rels, files) = format::read_block_indexes(&seg.file.nxv_read, &entry)?;
                     for &r in &rels {
                         let e = seg_rels.entry(r).or_insert(u64::MAX);
                         *e = (*e).min(entry.op_id);
                     }
-                    routing.insert_block(key, entry, rels, files, &aborted_ops, &retracted_releases);
+                }
+                for r in rels {
+                    rel_pairs.push((r, entry.seq));
+                }
+                for f in files {
+                    file_pairs.push((f, entry.seq));
                 }
             }
+            let index = if seg.entries.is_empty() {
+                SegmentIndex::default()
+            } else {
+                SegmentIndex::from_chunk(IndexChunk::from_blocks(0, seg.entries.clone(), rel_pairs, file_pairs))
+            };
+            seg_indexes.insert(key, WriterSegmentIndex { file: Arc::clone(&seg.file), index });
         }
 
         let next_op_id = max_op_id.saturating_add(1).max(1);
@@ -495,8 +587,7 @@ impl Store {
             write_lock: Mutex::new(()),
             tx: Mutex::new(tx_state),
             index: RwLock::new(WriterIndex {
-                segments: seg_files,
-                routing,
+                segments: seg_indexes,
                 aborted_ops: aborted_arc,
                 retracted_releases: retracted_arc,
             }),
@@ -719,6 +810,50 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(crate) fn segment_chunk_counts(&self) -> Vec<(SegmentKey, usize)> {
+        if let Some(w) = &self.writer {
+            return w
+                .index
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .segments
+                .iter()
+                .map(|(&k, s)| (k, s.index.chunks.len()))
+                .collect();
+        }
+        if let Some(pinned) = &self.pinned {
+            return pinned.segments.iter().map(|(&k, s)| (k, s.index.chunks.len())).collect();
+        }
+        if let Some(r) = &self.reader {
+            let _ = self.refresh_reader();
+            return r
+                .shared
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .segments
+                .iter()
+                .map(|(&k, s)| (k, s.index.chunks.len()))
+                .collect();
+        }
+        Vec::new()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reader_segment_ptrs(&self, key: SegmentKey) -> Option<(usize, Option<usize>)> {
+        let state = if let Some(pinned) = &self.pinned {
+            Arc::clone(pinned)
+        } else if let Some(r) = &self.reader {
+            Arc::clone(&r.shared.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+        } else {
+            return None;
+        };
+        let seg = state.segments.get(&key)?;
+        let seg_ptr = Arc::as_ptr(seg) as usize;
+        let first_chunk_ptr = seg.index.chunks.first().map(|c| Arc::as_ptr(c) as usize);
+        Some((seg_ptr, first_chunk_ptr))
+    }
+
+    #[cfg(test)]
     pub(crate) fn segment_keys(&self) -> Vec<SegmentKey> {
         if let Some(w) = &self.writer {
             return w
@@ -835,19 +970,18 @@ impl Store {
             let idx = w.index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut rel_targets: HashMap<i64, Vec<BlockTarget>> = HashMap::new();
             for &r in &encoded.distinct_releases {
-                if let Some(locs) = idx.routing.by_release.get(&r) {
-                    let list: Vec<BlockTarget> = locs
-                        .iter()
-                        .filter(|l| is_row_active(&idx.aborted_ops, &idx.retracted_releases, r, l.op_id))
-                        .filter_map(|l| {
-                            let file = idx.segments.get(&l.key)?;
-                            let meta = idx.routing.blocks.get(&(l.key, l.seq))?;
-                            Some(BlockTarget { file: Arc::clone(file), entry: meta.entry })
-                        })
-                        .collect();
-                    if !list.is_empty() {
-                        rel_targets.insert(r, list);
-                    }
+                let mut list = Vec::new();
+                for seg in idx.segments.values() {
+                    seg.index.collect_release_targets(
+                        &seg.file,
+                        r,
+                        &idx.aborted_ops,
+                        &idx.retracted_releases,
+                        &mut list,
+                    );
+                }
+                if !list.is_empty() {
+                    rel_targets.insert(r, list);
                 }
             }
             let mut f_targets: HashMap<i64, Vec<BlockTarget>> = HashMap::new();
@@ -855,19 +989,12 @@ impl Store {
                 if fresh.contains(&f) {
                     continue;
                 }
-                if let Some(locs) = idx.routing.by_file.get(&f) {
-                    let list: Vec<BlockTarget> = locs
-                        .iter()
-                        .filter(|l| !idx.aborted_ops.contains(&l.op_id))
-                        .filter_map(|l| {
-                            let file = idx.segments.get(&l.key)?;
-                            let meta = idx.routing.blocks.get(&(l.key, l.seq))?;
-                            Some(BlockTarget { file: Arc::clone(file), entry: meta.entry })
-                        })
-                        .collect();
-                    if !list.is_empty() {
-                        f_targets.insert(f, list);
-                    }
+                let mut list = Vec::new();
+                for seg in idx.segments.values() {
+                    seg.index.collect_file_targets(&seg.file, f, &idx.aborted_ops, &mut list);
+                }
+                if !list.is_empty() {
+                    f_targets.insert(f, list);
                 }
             }
             (rel_targets, f_targets, Arc::clone(&idx.aborted_ops), Arc::clone(&idx.retracted_releases))
@@ -1010,18 +1137,14 @@ impl Store {
         {
             let mut idx = w.index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(sf) = new_seg_file {
-                idx.segments.insert(seg_key, sf);
+                idx.segments.insert(seg_key, WriterSegmentIndex { file: sf, index: SegmentIndex::default() });
             }
-            let aborted_arc = Arc::clone(&idx.aborted_ops);
-            let retracted_arc = Arc::clone(&idx.retracted_releases);
-            idx.routing.insert_block(
-                seg_key,
+            let seg_idx = idx.segments.get_mut(&seg_key).expect("writer segment index present");
+            seg_idx.index.push_chunk(IndexChunk::from_single_block(
                 entry,
-                encoded.distinct_releases,
-                encoded.distinct_files,
-                &aborted_arc,
-                &retracted_arc,
-            );
+                &encoded.distinct_releases,
+                &encoded.distinct_files,
+            ));
         }
         drop(tx);
         self.wrote(xid);
@@ -1046,7 +1169,6 @@ impl Store {
         tx.buffered_confirms.remove(xid);
 
         let mut vis_dirty = false;
-        let mut newly_retracted = Vec::new();
         if let Some(ops) = tx.ops_by_xid.remove(xid) {
             for op_id in ops {
                 tx.pending_ops.remove(&op_id);
@@ -1059,12 +1181,11 @@ impl Store {
             for r in releases {
                 let e = tx.retracted_releases.entry(r).or_insert(0);
                 *e = (*e).max(cutoff);
-                newly_retracted.push((r, *e));
             }
             vis_dirty = true;
         }
         if vis_dirty {
-            publish_and_update_index(w, &mut tx, &[], &newly_retracted)?;
+            publish_and_update_index(w, &mut tx)?;
         }
         Ok(())
     }
@@ -1127,13 +1248,11 @@ impl Store {
         if let Some((cutoff, releases)) = tx.pending_retracts.remove(xid)
             && tx.wal.append(&WalRecord::CommitRetract { xid: xid.to_owned() }, false).is_ok()
         {
-            let mut newly_retracted = Vec::with_capacity(releases.len());
             for r in releases {
                 let e = tx.retracted_releases.entry(r).or_insert(0);
                 *e = (*e).max(cutoff);
-                newly_retracted.push((r, *e));
             }
-            let _ = publish_and_update_index(w, &mut tx, &[], &newly_retracted);
+            let _ = publish_and_update_index(w, &mut tx);
         }
 
         if tx.ops_by_xid.contains_key(xid) {
@@ -1184,8 +1303,7 @@ impl Store {
 
         let _write_guard = w.write_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut tx = w.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut newly_aborted = Vec::new();
-        let mut newly_retracted = Vec::new();
+        let mut vis_dirty = false;
         for (xid, how) in answers {
             self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&xid);
             tx.buffered_confirms.remove(&xid);
@@ -1203,8 +1321,8 @@ impl Store {
                         for r in releases {
                             let e = tx.retracted_releases.entry(r).or_insert(0);
                             *e = (*e).max(cutoff);
-                            newly_retracted.push((r, *e));
                         }
+                        vis_dirty = true;
                     }
                 }
                 Ended::RolledBack => {
@@ -1213,7 +1331,7 @@ impl Store {
                             tx.pending_ops.remove(&op_id);
                             tx.aborted_ops.insert(op_id);
                             tx.wal.append(&WalRecord::AbortOp { op_id, xid: xid.clone() }, false)?;
-                            newly_aborted.push(op_id);
+                            vis_dirty = true;
                         }
                     }
                     if tx.pending_retracts.remove(&xid).is_some() {
@@ -1223,8 +1341,8 @@ impl Store {
                 Ended::Running => {}
             }
         }
-        if !newly_aborted.is_empty() || !newly_retracted.is_empty() {
-            publish_and_update_index(w, &mut tx, &newly_aborted, &newly_retracted)?;
+        if vis_dirty {
+            publish_and_update_index(w, &mut tx)?;
         }
         Ok(())
     }
@@ -1307,18 +1425,14 @@ impl Store {
         {
             let mut idx = w.index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(sf) = new_seg_file {
-                idx.segments.insert(seg_key, sf);
+                idx.segments.insert(seg_key, WriterSegmentIndex { file: sf, index: SegmentIndex::default() });
             }
-            let aborted_arc = Arc::clone(&idx.aborted_ops);
-            let retracted_arc = Arc::clone(&idx.retracted_releases);
-            idx.routing.insert_block(
-                seg_key,
+            let seg_idx = idx.segments.get_mut(&seg_key).expect("writer segment index present");
+            seg_idx.index.push_chunk(IndexChunk::from_single_block(
                 entry,
-                encoded.distinct_releases,
-                encoded.distinct_files,
-                &aborted_arc,
-                &retracted_arc,
-            );
+                &encoded.distinct_releases,
+                &encoded.distinct_files,
+            ));
         }
         Ok(added)
     }
@@ -1360,13 +1474,11 @@ impl Store {
             false,
         )?;
         tx.wal.append(&WalRecord::CommitRetract { xid }, false)?;
-        let mut newly_retracted = Vec::with_capacity(releases.len());
         for &r in releases {
             let e = tx.retracted_releases.entry(r).or_insert(0);
             *e = (*e).max(cutoff);
-            newly_retracted.push((r, *e));
         }
-        publish_and_update_index(w, &mut tx, &[], &newly_retracted)?;
+        publish_and_update_index(w, &mut tx)?;
         Ok(gone)
     }
 
@@ -1380,21 +1492,14 @@ impl Store {
             self.refresh_reader()?;
         }
         let mut out = HashMap::new();
-        let (aborted, retracted) = self.with_index(|routing, segments, aborted, retracted| {
+        let (aborted, retracted) = self.with_segments(|segments, aborted, retracted| {
             for &rel in releases {
-                if let Some(locs) = routing.by_release.get(&rel) {
-                    let list: Vec<BlockTarget> = locs
-                        .iter()
-                        .filter(|l| is_row_active(aborted, retracted, rel, l.op_id))
-                        .filter_map(|l| {
-                            let file = segments.get(&l.key)?;
-                            let meta = routing.blocks.get(&(l.key, l.seq))?;
-                            Some(BlockTarget { file: Arc::clone(file), entry: meta.entry })
-                        })
-                        .collect();
-                    if !list.is_empty() {
-                        out.insert(rel, list);
-                    }
+                let mut list = Vec::new();
+                for seg in segments.values() {
+                    seg.segment_index().collect_release_targets(seg.segment_file(), rel, aborted, retracted, &mut list);
+                }
+                if !list.is_empty() {
+                    out.insert(rel, list);
                 }
             }
             (Arc::clone(aborted), Arc::clone(retracted))
@@ -1410,24 +1515,17 @@ impl Store {
             self.refresh_reader()?;
         }
         let mut out = HashMap::new();
-        let (aborted, retracted) = self.with_index(|routing, segments, aborted, retracted| {
+        let (aborted, retracted) = self.with_segments(|segments, aborted, retracted| {
             for &f in files {
                 if out.contains_key(&f) {
                     continue;
                 }
-                if let Some(locs) = routing.by_file.get(&f) {
-                    let list: Vec<BlockTarget> = locs
-                        .iter()
-                        .filter(|l| !aborted.contains(&l.op_id))
-                        .filter_map(|l| {
-                            let file = segments.get(&l.key)?;
-                            let meta = routing.blocks.get(&(l.key, l.seq))?;
-                            Some(BlockTarget { file: Arc::clone(file), entry: meta.entry })
-                        })
-                        .collect();
-                    if !list.is_empty() {
-                        out.insert(f, list);
-                    }
+                let mut list = Vec::new();
+                for seg in segments.values() {
+                    seg.segment_index().collect_file_targets(seg.segment_file(), f, aborted, &mut list);
+                }
+                if !list.is_empty() {
+                    out.insert(f, list);
                 }
             }
             (Arc::clone(aborted), Arc::clone(retracted))
@@ -1435,52 +1533,76 @@ impl Store {
         Ok((out, aborted, retracted))
     }
 
-    pub(super) fn snapshot_all_blocks(
-        &self,
-    ) -> Result<(Vec<(BlockTarget, Vec<i64>)>, Arc<HashSet<u64>>, Arc<HashMap<i64, u64>>)> {
+    pub(super) fn snapshot_all_blocks(&self) -> Result<(Vec<BlockTarget>, Arc<HashSet<u64>>, Arc<HashMap<i64, u64>>)> {
         if self.reader.is_some() && self.pinned.is_none() {
             self.refresh_reader()?;
         }
         let mut blocks = Vec::new();
-        let (aborted, retracted) = self.with_index(|routing, segments, aborted, retracted| {
-            for meta in routing.blocks.values() {
-                if aborted.contains(&meta.loc.op_id) {
-                    continue;
-                }
-                if let Some(file) = segments.get(&meta.loc.key) {
-                    blocks.push((BlockTarget { file: Arc::clone(file), entry: meta.entry }, meta.releases.clone()));
-                }
+        let (aborted, retracted) = self.with_segments(|segments, aborted, retracted| {
+            for seg in segments.values() {
+                seg.segment_index().collect_all_active_blocks(seg.segment_file(), aborted, &mut blocks);
             }
             (Arc::clone(aborted), Arc::clone(retracted))
         })?;
         Ok((blocks, aborted, retracted))
     }
 
-    fn with_index<T>(
+    fn with_segments<T>(
         &self,
-        f: impl FnOnce(
-            &RoutingIndex,
-            &BTreeMap<SegmentKey, Arc<SegmentFile>>,
-            &Arc<HashSet<u64>>,
-            &Arc<HashMap<i64, u64>>,
-        ) -> T,
+        f: impl FnOnce(SegmentMapRef<'_>, &Arc<HashSet<u64>>, &Arc<HashMap<i64, u64>>) -> T,
     ) -> Result<T> {
         if let Some(w) = &self.writer {
             let idx = w.index.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            return Ok(f(&idx.routing, &idx.segments, &idx.aborted_ops, &idx.retracted_releases));
+            return Ok(f(SegmentMapRef::Writer(&idx.segments), &idx.aborted_ops, &idx.retracted_releases));
         }
         if let Some(pinned) = &self.pinned {
-            let segs: BTreeMap<SegmentKey, Arc<SegmentFile>> =
-                pinned.segments.iter().map(|(&k, s)| (k, Arc::clone(&s.file))).collect();
-            return Ok(f(&pinned.routing, &segs, &pinned.aborted_ops, &pinned.retracted_releases));
+            return Ok(f(SegmentMapRef::Reader(&pinned.segments), &pinned.aborted_ops, &pinned.retracted_releases));
         }
         if let Some(r) = &self.reader {
             let state = r.shared.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let segs: BTreeMap<SegmentKey, Arc<SegmentFile>> =
-                state.segments.iter().map(|(&k, s)| (k, Arc::clone(&s.file))).collect();
-            return Ok(f(&state.routing, &segs, &state.aborted_ops, &state.retracted_releases));
+            return Ok(f(SegmentMapRef::Reader(&state.segments), &state.aborted_ops, &state.retracted_releases));
         }
         bail!("store has neither writer nor reader state")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SegmentMapRef<'a> {
+    Writer(&'a BTreeMap<SegmentKey, WriterSegmentIndex>),
+    Reader(&'a BTreeMap<SegmentKey, Arc<ReaderSegment>>),
+}
+
+impl<'a> SegmentMapRef<'a> {
+    fn values(self) -> Box<dyn Iterator<Item = &'a dyn SegmentEntryRef> + 'a> {
+        match self {
+            SegmentMapRef::Writer(map) => Box::new(map.values().map(|v| v as &dyn SegmentEntryRef)),
+            SegmentMapRef::Reader(map) => Box::new(map.values().map(|v| v as &dyn SegmentEntryRef)),
+        }
+    }
+}
+
+trait SegmentEntryRef {
+    fn segment_file(&self) -> &Arc<SegmentFile>;
+    fn segment_index(&self) -> &SegmentIndex;
+}
+
+impl SegmentEntryRef for WriterSegmentIndex {
+    fn segment_file(&self) -> &Arc<SegmentFile> {
+        &self.file
+    }
+
+    fn segment_index(&self) -> &SegmentIndex {
+        &self.index
+    }
+}
+
+impl SegmentEntryRef for Arc<ReaderSegment> {
+    fn segment_file(&self) -> &Arc<SegmentFile> {
+        &self.file
+    }
+
+    fn segment_index(&self) -> &SegmentIndex {
+        &self.index
     }
 }
 
@@ -1522,12 +1644,7 @@ fn flush_buffered_confirms_locked(tx: &mut WriterTxState) -> Result<()> {
     Ok(())
 }
 
-fn publish_and_update_index(
-    w: &WriterInner,
-    tx: &mut WriterTxState,
-    newly_aborted: &[u64],
-    newly_retracted: &[(i64, u64)],
-) -> Result<()> {
+fn publish_and_update_index(w: &WriterInner, tx: &mut WriterTxState) -> Result<()> {
     tx.visibility_seq = tx.visibility_seq.saturating_add(1);
     tx::publish_visibility(&w.root.join("tx"), tx.visibility_seq, &tx.aborted_ops, &tx.retracted_releases)?;
     let aborted_arc = Arc::new(tx.aborted_ops.clone());
@@ -1535,12 +1652,6 @@ fn publish_and_update_index(
     let mut idx = w.index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     idx.aborted_ops = aborted_arc;
     idx.retracted_releases = retracted_arc;
-    for &op_id in newly_aborted {
-        idx.routing.prune_aborted(op_id);
-    }
-    if !newly_retracted.is_empty() {
-        idx.routing.prune_retracted(newly_retracted, &tx.retracted_releases);
-    }
     Ok(())
 }
 
@@ -1575,7 +1686,6 @@ fn retention_sweep_inner(w: &WriterInner, now_unix: i64) -> Result<RetentionRepo
         let mut idx = w.index.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         for &key in &expired_keys {
             idx.segments.remove(&key);
-            idx.routing.remove_segment(key);
         }
     }
 
@@ -1649,7 +1759,7 @@ fn retention_sweep_inner(w: &WriterInner, now_unix: i64) -> Result<RetentionRepo
         && (report.pruned_ops + report.pruned_releases >= 64
             || (tx.aborted_ops.is_empty() && tx.retracted_releases.is_empty()))
     {
-        publish_and_update_index(w, &mut tx, &[], &[])?;
+        publish_and_update_index(w, &mut tx)?;
     } else if vis_changed {
         let aborted_arc = Arc::new(tx.aborted_ops.clone());
         let retracted_arc = Arc::new(tx.retracted_releases.clone());
@@ -1913,16 +2023,16 @@ fn reader_needs_refresh(root: &Path, prev: &ReaderState) -> Result<bool> {
 fn load_reader_state(root: &Path, prev: Option<&ReaderState>) -> Result<ReaderState> {
     let vis_path = tx::visibility_path(&root.join("tx"));
     let vis_id = StatIdentity::of_path(&vis_path)?;
-    let (visibility_seq, aborted_ops, retracted_releases, vis_changed) = match prev {
+    let (visibility_seq, aborted_ops, retracted_releases) = match prev {
         Some(p)
             if vis_id == p.visibility_identity
                 && (vis_id.is_none() || tx::read_visibility_seq(&vis_path) == Some(p.visibility_seq)) =>
         {
-            (p.visibility_seq, Arc::clone(&p.aborted_ops), Arc::clone(&p.retracted_releases), false)
+            (p.visibility_seq, Arc::clone(&p.aborted_ops), Arc::clone(&p.retracted_releases))
         }
         _ => match tx::read_visibility(&vis_path)? {
-            Some((seq, aborted, retracted)) => (seq, Arc::new(aborted), Arc::new(retracted), true),
-            None => (0, Arc::new(HashSet::new()), Arc::new(HashMap::new()), true),
+            Some((seq, aborted, retracted)) => (seq, Arc::new(aborted), Arc::new(retracted)),
+            None => (0, Arc::new(HashSet::new()), Arc::new(HashMap::new())),
         },
     };
 
@@ -1951,110 +2061,66 @@ fn load_reader_state(root: &Path, prev: Option<&ReaderState>) -> Result<ReaderSt
     }
 
     let mut segments = BTreeMap::new();
-    let mut routing = RoutingIndex::default();
-
-    if !vis_changed && let Some(prev) = prev {
-        routing = prev.routing.clone();
-        for &old_key in prev.segments.keys() {
-            if !disk_keys.contains_key(&old_key) {
-                routing.remove_segment(old_key);
-            }
-        }
-        for (key, (nxv_path, nxvi_path)) in disk_keys {
-            let Some((nxv_file, nxvi_file, identity, nxv_len, nxvi_len)) = open_segment_pair(&nxv_path, &nxvi_path)?
-            else {
-                if prev.segments.contains_key(&key) {
-                    routing.remove_segment(key);
-                }
-                continue;
-            };
-
-            if let Some(old_seg) = prev.segments.get(&key)
-                && old_seg.file.identity == identity
-                && nxvi_len >= old_seg.nxvi_len
-            {
-                if nxvi_len == old_seg.nxvi_len {
-                    segments.insert(key, Arc::clone(old_seg));
-                    continue;
-                }
-                // Incremental tail read on `.nxvi`.
-                let old_count = old_seg.entries.len();
-                let new_total_entries = (nxvi_len / ENTRY_LEN as u64) as usize;
-                let mut entries = old_seg.entries.clone();
-                let mut end = entries.last().map_or(0, |e| e.offset + u64::from(e.len));
-                if new_total_entries > old_count {
-                    let delta_bytes = (new_total_entries - old_count) * ENTRY_LEN;
-                    let mut buf = vec![0u8; delta_bytes];
-                    old_seg.file.nxvi_read.read_exact_at(&mut buf, (old_count * ENTRY_LEN) as u64)?;
-                    for (idx, chunk) in buf.as_chunks::<ENTRY_LEN>().0.iter().enumerate() {
-                        let seq = (old_count + idx) as u32;
-                        let Some(e) = ManifestEntry::from_bytes(chunk) else { break };
-                        if e.offset != end || e.seq != seq || e.offset + u64::from(e.len) > nxv_len {
-                            break;
-                        }
-                        end += u64::from(e.len);
-                        if !aborted_ops.contains(&e.op_id) {
-                            let (rels, files) = format::read_block_indexes(&old_seg.file.nxv_read, &e)?;
-                            routing.insert_block(key, e, rels, files, &aborted_ops, &retracted_releases);
-                        }
-                        entries.push(e);
-                    }
-                }
-                let parsed_len = (entries.len() * ENTRY_LEN) as u64;
-                segments.insert(
-                    key,
-                    Arc::new(ReaderSegment { file: Arc::clone(&old_seg.file), entries, nxvi_len: parsed_len }),
-                );
-                continue;
-            }
-
-            // Segment is new or replaced/healed: remove any stale routing from `old_key` and index fresh.
-            if prev.segments.contains_key(&key) {
-                routing.remove_segment(key);
-            }
-            let rseg = open_reader_segment(key, nxv_path, nxvi_path, nxv_file, nxvi_file, identity, nxv_len, nxvi_len)?;
-            for &e in &rseg.entries {
-                if !aborted_ops.contains(&e.op_id) {
-                    let (rels, files) = format::read_block_indexes(&rseg.file.nxv_read, &e)?;
-                    routing.insert_block(key, e, rels, files, &aborted_ops, &retracted_releases);
-                }
-            }
-            segments.insert(key, Arc::new(rseg));
-        }
-        return Ok(ReaderState {
-            visibility_identity: vis_id,
-            visibility_seq,
-            aborted_ops,
-            retracted_releases,
-            segments,
-            routing,
-        });
-    }
-
-    // Full build (initial open or visibility.bin changed).
     for (key, (nxv_path, nxvi_path)) in disk_keys {
         let Some((nxv_file, nxvi_file, identity, nxv_len, nxvi_len)) = open_segment_pair(&nxv_path, &nxvi_path)? else {
             continue;
         };
-        let rseg = if let Some(prev) = prev
+        if let Some(prev) = prev
             && let Some(old_seg) = prev.segments.get(&key)
             && old_seg.file.identity == identity
-            && nxvi_len == old_seg.nxvi_len
+            && nxvi_len >= old_seg.nxvi_len
         {
-            Arc::clone(old_seg)
-        } else {
-            Arc::new(open_reader_segment(key, nxv_path, nxvi_path, nxv_file, nxvi_file, identity, nxv_len, nxvi_len)?)
-        };
-        for &e in &rseg.entries {
-            if !aborted_ops.contains(&e.op_id) {
-                let (rels, files) = format::read_block_indexes(&rseg.file.nxv_read, &e)?;
-                routing.insert_block(key, e, rels, files, &aborted_ops, &retracted_releases);
+            if nxvi_len == old_seg.nxvi_len {
+                segments.insert(key, Arc::clone(old_seg));
+                continue;
             }
+            // Incremental tail read on `.nxvi`, sharing unchanged base chunks even across visibility updates.
+            let old_count = old_seg.index.entry_count();
+            let new_total_entries = (nxvi_len / ENTRY_LEN as u64) as usize;
+            if new_total_entries > old_count {
+                let delta_bytes = (new_total_entries - old_count) * ENTRY_LEN;
+                let mut buf = vec![0u8; delta_bytes];
+                old_seg.file.nxvi_read.read_exact_at(&mut buf, (old_count * ENTRY_LEN) as u64)?;
+                let mut end = old_seg.index.last_end_offset();
+                let mut new_entries = Vec::with_capacity(new_total_entries - old_count);
+                let mut rel_pairs = Vec::new();
+                let mut file_pairs = Vec::new();
+                for (idx, chunk) in buf.as_chunks::<ENTRY_LEN>().0.iter().enumerate() {
+                    let seq = (old_count + idx) as u32;
+                    let Some(e) = ManifestEntry::from_bytes(chunk) else { break };
+                    if e.offset != end || e.seq != seq || e.offset + u64::from(e.len) > nxv_len {
+                        break;
+                    }
+                    end += u64::from(e.len);
+                    let (rels, files) = format::read_block_indexes(&old_seg.file.nxv_read, &e)?;
+                    for r in rels {
+                        rel_pairs.push((r, seq));
+                    }
+                    for f in files {
+                        file_pairs.push((f, seq));
+                    }
+                    new_entries.push(e);
+                }
+                if !new_entries.is_empty() {
+                    let mut index = old_seg.index.clone();
+                    index.push_chunk(IndexChunk::from_blocks(old_count as u32, new_entries, rel_pairs, file_pairs));
+                    let parsed_len = (index.entry_count() * ENTRY_LEN) as u64;
+                    segments.insert(
+                        key,
+                        Arc::new(ReaderSegment { file: Arc::clone(&old_seg.file), index, nxvi_len: parsed_len }),
+                    );
+                    continue;
+                }
+            }
+            segments.insert(key, Arc::clone(old_seg));
+            continue;
         }
-        segments.insert(key, rseg);
+
+        let rseg = open_reader_segment(key, nxv_path, nxvi_path, nxv_file, nxvi_file, identity, nxv_len, nxvi_len)?;
+        segments.insert(key, Arc::new(rseg));
     }
 
-    Ok(ReaderState { visibility_identity: vis_id, visibility_seq, aborted_ops, retracted_releases, segments, routing })
+    Ok(ReaderState { visibility_identity: vis_id, visibility_seq, aborted_ops, retracted_releases, segments })
 }
 
 fn open_reader_segment(
@@ -2083,6 +2149,22 @@ fn open_reader_segment(
         entries.push(e);
     }
     let parsed_len = (entries.len() * ENTRY_LEN) as u64;
+    let mut rel_pairs = Vec::new();
+    let mut file_pairs = Vec::new();
+    for &e in &entries {
+        let (rels, files) = format::read_block_indexes(&nxv_file, &e)?;
+        for r in rels {
+            rel_pairs.push((r, e.seq));
+        }
+        for f in files {
+            file_pairs.push((f, e.seq));
+        }
+    }
+    let index = if entries.is_empty() {
+        SegmentIndex::default()
+    } else {
+        SegmentIndex::from_chunk(IndexChunk::from_blocks(0, entries, rel_pairs, file_pairs))
+    };
     let file = Arc::new(SegmentFile {
         key,
         nxv_path,
@@ -2091,7 +2173,7 @@ fn open_reader_segment(
         nxvi_read: Arc::new(nxvi_file),
         identity,
     });
-    Ok(ReaderSegment { file, entries, nxvi_len: parsed_len })
+    Ok(ReaderSegment { file, index, nxvi_len: parsed_len })
 }
 
 fn encode_hex(bytes: &[u8]) -> String {

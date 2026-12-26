@@ -34,7 +34,27 @@ pub(crate) struct ReadView<'client> {
 impl<'client> ReadView<'client> {
     /// This is read data, not a runtime/startup/activation capability. The
     /// outer fresh runtime separately binds its actual owner and cache import.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn open(client: &'client mut Client, schema: &str, budget: Budget, until: Instant) -> Result<Self> {
+        Self::open_with_local(client, schema, budget, until, crate::article_local::of_schema(schema))
+    }
+
+    pub(crate) fn open_without_local(
+        client: &'client mut Client,
+        schema: &str,
+        budget: Budget,
+        until: Instant,
+    ) -> Result<Self> {
+        Self::open_with_local(client, schema, budget, until, None)
+    }
+
+    pub(crate) fn open_with_local(
+        client: &'client mut Client,
+        schema: &str,
+        budget: Budget,
+        until: Instant,
+        local: Option<std::sync::Arc<crate::article_local::Store>>,
+    ) -> Result<Self> {
         ensure!(
             super::valid_schema(schema) && budget.rows > 0 && budget.bytes >= 131_072,
             "invalid native reader admission"
@@ -45,7 +65,7 @@ impl<'client> ReadView<'client> {
             budget,
             until,
             owned: Cell::new(0),
-            local: crate::article_local::of_schema(schema),
+            local,
             #[cfg(test)]
             guard_queries: Cell::new(0),
         };
@@ -294,6 +314,42 @@ impl<'client> ReadView<'client> {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn open_without_local_ignores_registered_article_store() {
+        let Some(schema) = super::super::testing::Schema::native_writer() else { return };
+        let registered_here = crate::article_local::of_schema(&schema.name).is_none();
+        let dir = tempfile::tempdir().unwrap();
+        if registered_here {
+            let store = crate::article_local::Store::open_writer(dir.path(), "test").unwrap();
+            crate::article_local::register(&schema.name, store).unwrap();
+        }
+
+        let mut client = schema.pool.get().unwrap();
+        let with_local =
+            ReadView::open(&mut client, &schema.name, Budget::default(), Instant::now() + Duration::from_secs(5))
+                .unwrap();
+        assert!(with_local.local.is_some());
+        drop(with_local);
+
+        let without_local = ReadView::open_without_local(
+            &mut client,
+            &schema.name,
+            Budget::default(),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(without_local.local.is_none());
+        let args = std::collections::HashMap::from([("t".to_string(), "caps".to_string())]);
+        let caps = crate::api::fresh::dispatch(&without_local, &args, "http://127.0.0.1:9090", "k").unwrap();
+        assert_eq!(caps.status, 200);
+        assert!(caps.body.contains("<caps>"));
+        drop(without_local);
+
+        if registered_here {
+            crate::article_local::unregister(&schema.name);
+        }
+    }
+
     // Real empty SQL results are the baseline. This does not insert a nonce,
     // epoch, historical generation, receipt or hand-written ready flag.
     #[test]

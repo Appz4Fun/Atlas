@@ -311,13 +311,17 @@ impl Store {
     /// Whether the store holds no article and no envelope at all.
     pub(crate) fn holds_nothing(&self) -> Result<bool> {
         let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
-        for (target, releases) in blocks {
-            if aborted.contains(&target.entry.op_id) {
+        for target in blocks {
+            if aborted.contains(&target.entry.op_id)
+                || (target.entry.row_count == 0 && target.entry.envelope_count == 0)
+            {
                 continue;
             }
-            let has_retracted =
-                releases.iter().any(|r| retracted.get(r).is_some_and(|&max_op| target.entry.op_id <= max_op));
-            if !has_retracted && (target.entry.row_count > 0 || target.entry.envelope_count > 0) {
+            let maybe_retracted = !retracted.is_empty()
+                && retracted.iter().any(|(&r, &max_op)| {
+                    r >= target.entry.min_release_id && r <= target.entry.max_release_id && target.entry.op_id <= max_op
+                });
+            if !maybe_retracted {
                 return Ok(false);
             }
             let bytes = format::read_block_bytes(&target.file.nxv_read, &target.entry)?;
@@ -344,13 +348,15 @@ impl Store {
     pub(crate) fn segment_count(&self) -> Result<i64> {
         let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
         let mut count = 0i64;
-        for (target, releases) in blocks {
+        for target in blocks {
             if aborted.contains(&target.entry.op_id) {
                 continue;
             }
-            let has_retracted =
-                releases.iter().any(|r| retracted.get(r).is_some_and(|&max_op| target.entry.op_id <= max_op));
-            if !has_retracted {
+            let maybe_retracted = !retracted.is_empty()
+                && retracted.iter().any(|(&r, &max_op)| {
+                    r >= target.entry.min_release_id && r <= target.entry.max_release_id && target.entry.op_id <= max_op
+                });
+            if !maybe_retracted {
                 count = count.saturating_add(i64::from(target.entry.row_count));
                 continue;
             }
@@ -394,7 +400,7 @@ impl Store {
             Some(store) => {
                 let (blocks, aborted, retracted) = store.snapshot_all_blocks().unwrap();
                 let mut rows = Vec::new();
-                for (target, _rels) in blocks {
+                for target in blocks {
                     if aborted.contains(&target.entry.op_id) {
                         continue;
                     }
