@@ -50,6 +50,12 @@ jobs:
       # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check shared release naming
+        working-directory: src/release-name
+        run: |
+          cargo fmt --check
+          cargo clippy --offline --all-targets -- -D warnings
+          cargo test --offline
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
       # here
       - name: Start Postgres

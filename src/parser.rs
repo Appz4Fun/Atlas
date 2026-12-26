@@ -169,7 +169,8 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
     let filename = caps.get(1)?.as_str().to_string();
 
     // strip .part1/.r00 type shi soo every part of a release maps to one name
-    let mut release_name = strip_release_suffixes(&filename);
+    let mut release_name =
+        release_name::requested_title(subject).map(str::to_owned).unwrap_or_else(|| strip_release_suffixes(&filename));
 
     // some formats only give a filename, no part numbers
     let (part, total_parts) = match (caps.get(2), caps.get(3)) {
