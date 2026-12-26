@@ -114,7 +114,11 @@ fn check_archive_writes(ctx: &StepCtx<'_>) {
 #[test]
 #[ignore = "requires an isolated PostgreSQL catalogue and native owner"]
 fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
-    let (_schema, native, _root, _store, _headers) = crate::inferred::native::tests::fixture();
+    use crate::raw_store::native_pg_opensubtitles_cache_tests::{WorkerCase, native_worker_parent};
+    native_worker_parent(WorkerCase::ArchiveListing);
+}
+
+pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
     let group = "alt.binaries.fixture";
     let id = native
         .owner
@@ -173,10 +177,10 @@ fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
         assert_eq!(left, budget);
     }
     check_archive_writes(&ctx);
+    check_cached_extraction(&mut ctx);
     check_nested_zip(&mut ctx, files);
     assert_eq!(ctx.used_bodies, 0);
     assert!(!pool.is_connected());
-    native.owner.close();
 }
 
 fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
@@ -212,4 +216,26 @@ fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
         }
     }
     assert!(kept.is_empty());
+}
+
+fn check_cached_extraction(ctx: &mut StepCtx<'_>) {
+    let limits = ArchiveConfig::default();
+    let step = ListStep { limits: Mutex::new(limits.clone()), next_probe: Mutex::new(None) };
+    // Missing volume one and no cache must not invent an archive listing.
+    let cold = step.run(ctx).unwrap();
+    assert!(!cold.matched && cold.writes.is_empty());
+    let wrapper = finish(ctx, SOURCE_ZIP, listing("inside.nzb"), &limits).unwrap();
+    let nested = Some((listing("Feature.mkv"), Some("fixture-key".into())));
+    let fresh = with_nzb(ctx, wrapper, nested, false, true, false, &limits).unwrap();
+    let restored = step.run(ctx).unwrap();
+    for outcome in [fresh, restored] {
+        assert!(outcome.matched);
+        assert_eq!(outcome.rerun, RERUN_ON_INNER_FILES);
+        for (source, name) in [(SOURCE_ZIP, "inside.nzb"), (SOURCE_NZB, "Feature.mkv")] {
+            assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+                StepMutation::KeepArchiveFile { source: actual, file, .. } if *actual == source && file.name == name)));
+        }
+        assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+            StepMutation::SetNfoPassword { password } if password == "fixture-key")));
+    }
 }
