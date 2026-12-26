@@ -607,6 +607,8 @@ The screenshots come from a real instance, with its address, host name and news 
 | `ATLAS_NO_KEYRING` | Skips the OS keyring and keeps passwords in `config.toml`. |
 | `ATLAS_MANAGED_KEYS` | Comma-separated `config.toml` keys something outside Atlas writes (a container's start script, say), such as `api_key,groups,parallel_groups`. The Web UI's Settings page shows them read-only. |
 | `ATLAS_PROFILE` | Set to `1` to log a timing breakdown of the indexer every 30 seconds. |
+| `ATLAS_SAB_HOST`, `ATLAS_SAB_PORT` | Address of a running SABnzbd instance for the library’s `download_release` function. Atlas and SABnzbd must share the configuration and watched folder. |
+| `ATLAS_SAB_DIR`, `ATLAS_PYTHON` | To let Atlas launch a separate SABnzbd installation, set `ATLAS_SAB_DIR` to the directory containing `SABnzbd.py`. Set `ATLAS_PYTHON` to override the Python interpreter. |
 
 ## Development
 
@@ -629,7 +631,7 @@ See the [contributor guide](AGENTS.md) for toolchain setup, test databases and C
 
 ## License
 
-[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.txt) ([local copy](LICENSE)). The bundled SABnzbd uses GPL-2.0 or later and keeps its own license.
+[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.txt) ([local copy](LICENSE)).
 
 ---
 
