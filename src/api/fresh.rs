@@ -71,11 +71,23 @@ pub(crate) fn handle(
         Some("caps" | "get" | "files" | "search" | "tvsearch" | "movie" | "music" | "audio" | "book") => {}
         Some(_) => return ApiResponse::error(203, "Function not available"),
     }
-    read(storage, |view| dispatch(view, args, base, key)).unwrap_or_else(|_| unavailable())
+    let res = if args.get("t").map(String::as_str) == Some("caps") {
+        read_without_local(storage, |view| dispatch(view, args, base, key))
+    } else {
+        read(storage, |view| dispatch(view, args, base, key))
+    };
+    res.unwrap_or_else(|_| unavailable())
 }
 
 pub(crate) fn read<T>(storage: &pg::StorageConfig, work: impl FnOnce(&ReadView<'_>) -> Result<T>) -> Result<T> {
     read_with_budget(storage, Budget { rows: 100, ..Budget::default() }, work)
+}
+
+pub(crate) fn read_without_local<T>(
+    storage: &pg::StorageConfig,
+    work: impl FnOnce(&ReadView<'_>) -> Result<T>,
+) -> Result<T> {
+    read_inner(storage, Budget { rows: 100, ..Budget::default() }, false, work)
 }
 
 pub(crate) fn read_with_budget<T>(
@@ -83,11 +95,24 @@ pub(crate) fn read_with_budget<T>(
     budget: Budget,
     work: impl FnOnce(&ReadView<'_>) -> Result<T>,
 ) -> Result<T> {
+    read_inner(storage, budget, true, work)
+}
+
+fn read_inner<T>(
+    storage: &pg::StorageConfig,
+    budget: Budget,
+    with_local: bool,
+    work: impl FnOnce(&ReadView<'_>) -> Result<T>,
+) -> Result<T> {
     let until = Instant::now() + Duration::from_secs(10);
     let pool = pg::Pool::new(storage)?;
     let mut connection = pool.get_before(until)?;
-    crate::article_local::ensure_reader(&mut *connection, &storage.schema)?;
-    let view = ReadView::open(&mut connection, &storage.schema, budget, until)?;
+    let view = if with_local {
+        let local = crate::article_local::ensure_reader_snapshot(&mut *connection, &storage.schema)?;
+        ReadView::open_with_local(&mut connection, &storage.schema, budget, until, local)?
+    } else {
+        ReadView::open_without_local(&mut connection, &storage.schema, budget, until)?
+    };
     view.header_config(&crate::config::header_store_config())?;
     work(&view)
 }

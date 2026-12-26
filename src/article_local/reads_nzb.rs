@@ -342,7 +342,7 @@ impl Store {
         let (blocks, aborted, retracted) = self.snapshot_all_blocks()?;
         let forgotten = self.test_overlay.forgotten_envelopes.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut count = 0i64;
-        for (target, _releases) in blocks {
+        for target in blocks {
             if target.entry.envelope_count == 0 || aborted.contains(&target.entry.op_id) {
                 continue;
             }

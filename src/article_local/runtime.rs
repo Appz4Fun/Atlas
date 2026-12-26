@@ -138,26 +138,47 @@ fn ensure_writer_with_root_and_options(
 /// The store a reading process uses for `schema`, opened on first use when
 /// config.toml turns it on. Until the indexer has created/cut over to an
 /// `nxv:` store, reads never open SQLite. A store filled for another catalogue is refused.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ensure_reader(client: &mut impl postgres::GenericClient, schema: &str) -> Result<()> {
     let root = configured().map(|(root, _)| root);
     ensure_reader_with_root(client, schema, root.as_deref())
 }
 
+/// Ensure the local reader store for `schema` is opened, validated, and return a
+/// single request-scoped pinned snapshot without refreshing twice per request.
+pub(crate) fn ensure_reader_snapshot(
+    client: &mut impl postgres::GenericClient,
+    schema: &str,
+) -> Result<Option<Arc<Store>>> {
+    let root = configured().map(|(root, _)| root);
+    ensure_reader_snapshot_with_root(client, schema, root.as_deref())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn ensure_reader_with_root(
     client: &mut impl postgres::GenericClient,
     schema: &str,
     configured_root: Option<&Path>,
 ) -> Result<()> {
+    let _ = ensure_reader_snapshot_with_root(client, schema, configured_root)?;
+    Ok(())
+}
+
+pub(super) fn ensure_reader_snapshot_with_root(
+    client: &mut impl postgres::GenericClient,
+    schema: &str,
+    configured_root: Option<&Path>,
+) -> Result<Option<Arc<Store>>> {
     if let Some(store) = super::of_schema_raw(schema) {
-        if !store.is_writer() {
-            store.refresh_reader()?;
+        if store.is_writer() {
+            return Ok(Some(store));
         }
-        return Ok(());
+        return Ok(Some(Arc::new(store.snapshot()?)));
     }
-    let Some(root) = configured_root else { return Ok(()) };
-    let Some(named) = named(client)? else { return Ok(()) };
+    let Some(root) = configured_root else { return Ok(None) };
+    let Some(named) = named(client)? else { return Ok(None) };
     if !named.starts_with("nxv:") {
-        return Ok(());
+        return Ok(None);
     }
     let store = Store::open_reader(root).context("opening the local article store the catalogue names")?;
     ensure!(
@@ -168,7 +189,7 @@ pub(super) fn ensure_reader_with_root(
         store.path().display()
     );
     let _ = super::register(schema, store);
-    Ok(())
+    Ok(super::of_schema(schema))
 }
 
 #[cfg(not(test))]
