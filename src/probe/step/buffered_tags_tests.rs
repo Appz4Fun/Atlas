@@ -123,6 +123,16 @@ fn with_no_fetch<T>(parts: i64, run: impl FnOnce(&mut StepCtx<'_>, &FileInfo) ->
     };
     let headers = crate::config::HeaderStoreConfig { enabled: true, dir: header_dir.path().to_str().unwrap().into() };
     let native = crate::pg::indexer_runtime::Runtime::open(&config, storage, headers, &[], &mut None).unwrap();
+    let result = with_inventory(&native, parts, run);
+    native.owner.close();
+    result
+}
+
+fn with_inventory<T>(
+    native: &crate::pg::indexer_runtime::Runtime,
+    parts: i64,
+    run: impl FnOnce(&mut StepCtx<'_>, &FileInfo) -> T,
+) -> T {
     let id = native
         .owner
         .with(|client| {
@@ -188,7 +198,6 @@ fn with_no_fetch<T>(parts: i64, run: impl FnOnce(&mut StepCtx<'_>, &FileInfo) ->
     assert!(ctx.crcs.is_empty());
     assert_eq!(stats.bodies.load(Ordering::Relaxed), 0);
     assert!(!pool.is_connected());
-    native.owner.close();
     result
 }
 
@@ -267,4 +276,69 @@ fn invalid_seek_and_declared_file_bounds_do_not_parse_or_fetch() {
     let mut info = inspected_article(&front, tags_at, true);
     assert!(with_no_fetch(2, |ctx, file| read_tail_tags(ctx, file, &front, None, &mut info).unwrap()));
     assert!(info.media.as_ref().unwrap().video[0].stats.is_none(), "declared file ends before Tags");
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for native probe processing"]
+fn saved_probe_restores_hash_and_password_when_both_ends_are_missing() {
+    use crate::raw_store::native_pg_opensubtitles_cache_tests::{WorkerCase, native_worker_parent};
+    native_worker_parent(WorkerCase::MissingEnds);
+}
+
+pub(crate) fn run_missing(native: &crate::pg::indexer_runtime::Runtime) {
+    with_inventory(native, 3, |ctx, _| {
+        ctx.release.name = "Buffered.Tags.Fixture".into();
+        let step = ProbeStep { on: Mutex::new(true) };
+        assert!(matches!(step.run(ctx), Err(StepError::Permanent(reason)) if reason.contains("fetch bodies")));
+        let id = ctx.data().release_content_id(ctx.release.id).unwrap().unwrap_or_default();
+        let hash = "0123456789abcdef";
+        let info = ProbeInfo { moviehash: Some(hash.into()), ..Default::default() };
+        let json = serde_json::to_string(&info).unwrap();
+        crate::raw_store::put_probe_checked(&crate::raw_store::ProbeRecord {
+            name: &ctx.release.name,
+            group_name: &ctx.release.group,
+            content_id: &id,
+            crc32: None,
+            agent: None,
+            info: &json,
+            moviehash: Some(hash),
+            parts: ctx.release.parts,
+            complete: ctx.release.complete,
+            config_stamp: step.config_stamp(),
+            nfo_password: Some("fixture-key"),
+            cover: None,
+        })
+        .unwrap();
+        let outcome = step.run(ctx).unwrap();
+        assert!(outcome.matched);
+        assert_eq!(outcome.facts, [(MOVIEHASH_FACT, hash.to_owned())]);
+        assert_ne!(outcome.rerun & mask(super::super::opensubtitles::OPENSUBTITLES_STEP), 0);
+        assert!(outcome.writes.iter().any(|w| matches!(w.mutation(), StepMutation::ClearCover)));
+        assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+            StepMutation::SetNfoPassword { password } if password == "fixture-key")));
+        assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+            StepMutation::KeepProbe { json: saved, moviehash: Some(h), .. } if saved == &json && h == hash)));
+    });
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for native probe processing"]
+fn buffered_moviehash_requires_the_complete_tail() {
+    let (mut front, _) = matroska(None);
+    front.resize(moviehash::CHUNK, 0);
+    let tail = vec![7; moviehash::CHUNK];
+    let whole = [front.as_slice(), tail.as_slice()].concat();
+    let info = inspected_article(&front, whole.len(), true);
+    let complete = inspected_article(&whole, whole.len(), false);
+    let expected = moviehash::moviehash(whole.len() as u64, &front, &tail).unwrap();
+    with_no_fetch(2, |ctx, file| {
+        let files = std::slice::from_ref(file);
+        let direct = moviehash_of(ctx, file, files, &whole, &complete, None).unwrap();
+        assert_eq!(direct.as_ref(), Some(&expected));
+        let mut short = tail.clone();
+        short.pop();
+        assert!(moviehash_of(ctx, file, files, &front, &info, Some((2, short))).unwrap().is_none());
+        let split = moviehash_of(ctx, file, files, &front, &info, Some((2, tail))).unwrap();
+        assert_eq!(split, direct);
+    });
 }

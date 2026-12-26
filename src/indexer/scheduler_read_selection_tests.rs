@@ -69,11 +69,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_timeout(Duration::from_millis(200))
+    }
+    fn with_timeout(timeout: Duration) -> Self {
         let schema = crate::pg::testing::Schema::new().expect("explicit isolated PostgreSQL required");
         let runtime = crate::pg::stage_queue_tests::runtime(&schema);
         assert!(runtime.owner.epoch().is_some());
-        // No DNS or real provider can be reached. These early paths must not
-        // open even this owned loopback listener; a wrong branch fails quickly.
+        // Selection tests forbid even loopback I/O. Execution tests serve a fixed GROUP reply.
         let unused_provider = TcpListener::bind("127.0.0.1:0").unwrap();
         unused_provider.set_nonblocking(true).unwrap();
         let mut server = crate::config::UsenetServer::new(
@@ -85,7 +87,7 @@ impl Fixture {
         server.connections = Some(1);
         server.ssl = Some(false);
         server.compress = Some(false);
-        let pool = Arc::new(Pool::new(&[server]).with_timeout(Duration::from_millis(200)));
+        let pool = Arc::new(Pool::new(&[server]).with_timeout(timeout));
         let host = pool.host(0);
         runtime
             .owner
@@ -223,5 +225,116 @@ fn replacing_a_retired_provider_discards_its_runner_up_without_network_io() {
     });
     fixture.no_provider_io();
     assert_eq!(fixture.runtime.owner.failure(), None);
+    fixture.runtime.owner.close();
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for chunk execution"]
+fn only_the_current_claim_can_prune_older_days_on_an_empty_result() {
+    let fixture = Fixture::new();
+    let db = &fixture.runtime.db;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let (old, current) = on_db(db, |sql| {
+            let groups = [(EMPTY.to_owned(), i64::MIN)];
+            let now = chrono::Utc::now().timestamp();
+            assert_eq!(crate::chunks::add(sql, EMPTY, 20_000, 19_998)?, 3);
+            let old = crate::chunks::claim(sql, &groups, "first.invalid", now)?.unwrap();
+            assert!(crate::chunks::release(sql, &old)?);
+            let current = crate::chunks::claim(sql, &groups, "second.invalid", now + 1)?.unwrap();
+            assert_eq!(current.day, old.day);
+            Ok((old, current))
+        })
+        .await
+        .unwrap();
+        let pending = || {
+            on_db(db, |sql| {
+                Ok(sql.exists(
+                    "select 1 from backfill_chunks where grp = $1 and day < 20000 and state = 0",
+                    vals![EMPTY],
+                )?)
+            })
+        };
+        finish_chunk(db, &old, (true, None, None), 0).await.unwrap();
+        assert!(pending().await.unwrap());
+        finish_chunk(db, &current, (true, None, None), 0).await.unwrap();
+        assert!(!pending().await.unwrap());
+    });
+    fixture.no_provider_io();
+    fixture.runtime.owner.close();
+}
+
+async fn serve_group(listener: tokio::net::TcpListener, response: &'static [u8]) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut socket = BufReader::new(socket);
+    socket.get_mut().write_all(b"200 fixture\r\n").await.unwrap();
+    let mut line = String::new();
+    socket.read_line(&mut line).await.unwrap();
+    assert!(line.starts_with("AUTHINFO USER "));
+    socket.get_mut().write_all(b"281 authenticated\r\n").await.unwrap();
+    line.clear();
+    socket.read_line(&mut line).await.unwrap();
+    assert_eq!(line.trim_end(), format!("GROUP {CACHED}"));
+    socket.get_mut().write_all(response).await.unwrap();
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for day claims"]
+fn missing_group_releases_the_day_without_retry_delay_and_forgets_the_deepest_provider() {
+    let fixture = Fixture::with_timeout(Duration::from_secs(5));
+    let db = &fixture.runtime.db;
+    let ctx = &fixture.ctx;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let now = chrono::Utc::now().timestamp();
+        let host = ctx.pool.host(0);
+        let claim = on_db(db, move |sql| {
+            assert_eq!(crate::chunks::deepest(sql, CACHED)?, Some(host.clone()));
+            assert_eq!(crate::chunks::add(sql, CACHED, 20_000, 20_000)?, 1);
+            Ok(crate::chunks::claim(sql, &[(CACHED.to_owned(), i64::MIN)], &host, now)?.unwrap())
+        })
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::from_std(fixture.unused_provider).unwrap();
+        let server = tokio::spawn(serve_group(listener, b"411 no such group\r\n"));
+        let result = run_chunk(ctx, &PassSettings::default(), db, &claim, 0, &mut |_| {}).await;
+        assert!(result.is_err_and(|err| err.is::<NotCarried>()));
+        server.await.unwrap();
+        let retry = on_db(db, move |sql| {
+            assert_eq!(crate::chunks::deepest(sql, CACHED)?, None);
+            Ok(crate::chunks::claim(sql, &[(CACHED.to_owned(), i64::MIN)], "alternate.invalid", now + 1)?.unwrap())
+        })
+        .await
+        .unwrap();
+        assert_eq!(retry.day, claim.day);
+    });
+    fixture.runtime.owner.close();
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for sweep execution"]
+fn empty_group_initializes_the_cursor_and_finishes_only_this_providers_sweep() {
+    let fixture = Fixture::with_timeout(Duration::from_secs(5));
+    let db = &fixture.runtime.db;
+    let ctx = &fixture.ctx;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(fixture.unused_provider).unwrap();
+        let server = tokio::spawn(serve_group(listener, b"211 0 101 100 example.scheduler.cached\r\n"));
+        run_sweep(ctx, &PassSettings::default(), db, CACHED, 0, &mut |_| panic!("unexpected range")).await.unwrap();
+        server.await.unwrap();
+        let key = cursor_key(&ctx.pool, 0, CACHED);
+        let saved = load_cursors(ctx, db, &key, CACHED, 0).await.unwrap().unwrap();
+        assert_eq!(saved.backfill_cursor, 100);
+        let host = ctx.pool.host(0);
+        on_db(db, move |sql| {
+            assert!(crate::chunks::swept(sql, CACHED, &host)?);
+            assert!(!crate::chunks::swept(sql, CACHED, "alternate.invalid")?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
     fixture.runtime.owner.close();
 }
