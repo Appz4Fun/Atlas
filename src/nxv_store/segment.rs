@@ -477,6 +477,10 @@ impl Segment {
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         w.in_flight = w.in_flight.saturating_sub(1);
         w.last_write = Instant::now();
+        drop(w);
+        if std::env::var_os("ATLAS_OVERVIEW_SOURCES").is_some() {
+            let _ = crate::api::lookup::note(self, r.entry);
+        }
         Ok(())
     }
 
