@@ -1,36 +1,60 @@
-/* Local Oxide tokens for offline use. See https://appz4fun.github.io/oxide/oxide.css */
+/* Use these tokens when the shared Oxide styles are unavailable. */
+@layer oxide-fallback {
+  :root {
+    color-scheme: light;
+    --paper: #f7f4ef;
+    --surface: #ffffff;
+    --sunken: #f0eae2;
+    --ink: #1c1916;
+    --muted: #5c534b;
+    --line: #e4dcd2;
+    --line-strong: #cfc4b8;
+    --accent: #566810;
+    --accent-soft: #ebede2;
+    --patina: #1d6f60;
+    --patina-soft: #dcefe9;
+    --steel: #3d5a73;
+    --steel-soft: #e1e9f0;
+    --amber: #8a5a00;
+    --amber-soft: #f6ebd2;
+    --ember: #b02a1f;
+    --ember-soft: #f8e1de;
+    --on-accent: #ffffff;
+    --shadow: 0 1px 2px #1c19160d, 0 8px 24px #1c19160a;
 
-:root {
-  color-scheme: light;
-  --paper: #f7f4ef;
-  --surface: #ffffff;
-  --sunken: #f0eae2;
-  --ink: #1c1916;
-  --muted: #5c534b;
-  --line: #e4dcd2;
-  --line-strong: #cfc4b8;
-  --accent: #566810;
-  --accent-soft: #ebede2;
-  --patina: #1d6f60;
-  --patina-soft: #dcefe9;
-  --steel: #3d5a73;
-  --steel-soft: #e1e9f0;
-  --amber: #8a5a00;
-  --amber-soft: #f6ebd2;
-  --ember: #b02a1f;
-  --ember-soft: #f8e1de;
-  --on-accent: #ffffff;
-  --shadow: 0 1px 2px #1c19160d, 0 8px 24px #1c19160a;
+    --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    --radius: 10px;
+    --radius-sm: 6px;
+    --masthead: 60px;
+  }
 
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
-  --radius: 10px;
-  --radius-sm: 6px;
-  --masthead: 60px;
-}
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --paper: #12100e;
+      --surface: #1b1714;
+      --sunken: #1e1915;
+      --ink: #f1eae2;
+      --muted: #b3a79b;
+      --line: #352e28;
+      --line-strong: #4a4038;
+      --accent: #bfd36a;
+      --accent-soft: #353720;
+      --patina: #6cc9b4;
+      --patina-soft: #16302a;
+      --steel: #9ab8d1;
+      --steel-soft: #1d2a35;
+      --amber: #e3b45a;
+      --amber-soft: #352914;
+      --ember: #f2867a;
+      --ember-soft: #3a1c18;
+      --on-accent: #12100e;
+      --shadow: 0 1px 2px #0006, 0 8px 24px #0004;
+    }
+  }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root[data-theme="dark"] {
     color-scheme: dark;
     --paper: #12100e;
     --surface: #1b1714;
@@ -52,29 +76,6 @@
     --on-accent: #12100e;
     --shadow: 0 1px 2px #0006, 0 8px 24px #0004;
   }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #12100e;
-  --surface: #1b1714;
-  --sunken: #1e1915;
-  --ink: #f1eae2;
-  --muted: #b3a79b;
-  --line: #352e28;
-  --line-strong: #4a4038;
-  --accent: #bfd36a;
-  --accent-soft: #353720;
-  --patina: #6cc9b4;
-  --patina-soft: #16302a;
-  --steel: #9ab8d1;
-  --steel-soft: #1d2a35;
-  --amber: #e3b45a;
-  --amber-soft: #352914;
-  --ember: #f2867a;
-  --ember-soft: #3a1c18;
-  --on-accent: #12100e;
-  --shadow: 0 1px 2px #0006, 0 8px 24px #0004;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -334,7 +335,7 @@ details.add summary .host { color: var(--accent); }
 .path a { color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.footer { margin-top: 26px; padding-top: 14px; font-size: .82rem; color: var(--muted); border-top: 1px solid var(--line); }
+.footer { margin-top: 26px; padding: 14px 0 0; font-size: .82rem; color: var(--muted); border-top: 1px solid var(--line); }
 
 .site-footer {
   position: sticky; bottom: 0; z-index: 15;
