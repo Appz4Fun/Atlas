@@ -50,6 +50,12 @@ jobs:
       # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check shared release naming
+        working-directory: src/release-name
+        run: |
+          cargo fmt --check
+          cargo clippy --offline --all-targets -- -D warnings
+          cargo test --offline
       - name: Check streaming yEnc crate
         working-directory: yenc_avx512
         run: |
