@@ -1,4 +1,57 @@
-# Agent Rules (`AGENTS.md`)
+# Atlas contributor guide
+
+Atlas is a Rust Usenet indexer. Start at `src/main.rs` for CLI dispatch and `src/app.rs` for native
+startup and retired commands. Follow the path affected by your change.
+
+- `src/bg_indexer.rs` schedules group work. `src/nntp.rs` pools connections per provider.
+  Live yEnc payloads use `nntp_rs::yenc_simd::LineDecoder`. The standalone `yenc_avx512/` crate
+  has separate wire tests. Keep overview article numbers scoped to provider and group.
+  `src/indexer.rs`, `src/parser.rs` and `src/naming/` turn overviews into catalogue data.
+- `src/pg/` owns PostgreSQL migrations and native reads and writes. Check
+  `docs/POSTGRES_FRONTDOORS.md` and `docs/postgresql-outages.md` before changing startup or retries.
+- `src/web.rs` serves the UI. Check `src/api.rs` and `src/nzb.rs` for Newznab and NZB contracts.
+  Keep configuration, CLI help, `config.example.toml` and `README.md` consistent with runtime behavior.
+- Follow surrounding `Result` propagation and `ui::warn` / `ui::error` conventions. Preserve actionable
+  context without logging credentials, provider payloads or connection strings. Keep personal names,
+  host paths, internal infrastructure, machine settings and secrets out of files, commits and GitHub posts.
+- Regenerate `src/ptt/rules.rs` via `scripts/gen_ptt.py` and imported tables in `data/` via their
+  converters in `scripts/`. Review generated diffs and parity fixtures. Never hand-edit generated rules,
+  Cargo lockfiles or the managed Oxide block. Keep `CLAUDE.md` importing this file.
+
+## Setup and validation
+
+Use Git and rustup. Run `rustup toolchain install` from the root for Rust 1.100.0, edition 2024,
+rustfmt and Clippy. Use authorized read access to the pinned private Git dependencies (`nntp-rs`,
+`par-rs` and `zipfast`). Run `cargo fetch --locked` at the root and in `nntp-xover-engine/`.
+Keep revisions and each crate's lockfile in sync on deliberate dependency updates. Preserve the
+`vendor/tiny_http` request-drain and response patch.
+
+Set `ATLAS_HOME` to a disposable directory before running Atlas. Cargo defaults it to the checkout
+via `.cargo/config.toml`. See `src/paths.rs` for standalone and legacy locations. Use
+`config.example.toml` as a template. Use mocks and fixtures in `tests/common/` and `tests/fixtures/`.
+Get explicit authorization for live provider checks (including `--selftest`), paid API calls,
+production data changes, restores, replay, destructive maintenance, releases and deployments.
+
+- **Fast checks** — `cargo fmt --check` and `cargo check --locked`. For targeted tests use
+  `cargo test --locked --test date_search` or `cargo test --locked --test pg_only_frontdoors`.
+  Verify the expected tests actually ran.
+- **Full CI** — follow `.github/workflows/ci.yml` on Linux and macOS. Run `cargo fmt --check`,
+  `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-fail-fast`
+  at the root. Repeat formatting, lint and `cargo test --locked` separately in `yenc_avx512/`,
+  `sealed-log/` and `nntp-xover-engine/`. Give sealed-log a fresh temporary directory and reclaim
+  its preallocated segments after testing.
+- **PostgreSQL integration** — before the root suite, set `ATLAS_PG_TEST_URL` to a disposable
+  PostgreSQL 18 database with schema creation rights. Follow the Linux job's lock and connection
+  settings. Never apply its reduced durability settings to persistent data. Tests can return early
+  without this variable, including on macOS. Also run the two Linux-only serial `--ignored` commands
+  in that workflow for worker assets and catalogue reads/NZB generation. Keep their exact filters.
+- **Build and performance** — `cargo build --release --locked` or `just build-no-ac3` for the
+  variant without AC-3/E-AC-3 audio prints. Use `cargo run --release --locked --example bench_filters`
+  for ingest filters. On Apple Silicon test with `RUSTFLAGS="-C target-cpu=apple-m1"` as in CI
+  and releases. Local native builds can require newer instructions.
+- **Delivery** — main pushes run CI and publish the Docker image. Check `docker.yml` and
+  `build-executables.yml` under `.github/workflows/` before tagging. A `v*` tag triggers both.
+  Preserve deployment behavior and GitHub Pages settings.
 
 ## Persistent Web UI Footer & Attribution Rule
 
@@ -38,6 +91,132 @@ What the data folder still holds and Atlas still uses:
   costs Usenet and API reads.
 - **`ext-dumps/`**: dumps of slow-to-refetch data that `--dump-ext` writes and `--restore-ext` reads.
 - **`overview/`**, **`nzb-spool/`**, `server-bans`, `bg_indexer.pid`, `status.json`, `stats.json`, and the logs.
+
+With `remux_tiers_only` enabled, both local retention windows are capped at eight hours,
+even when configured as unlimited. Shorter windows still apply. PostgreSQL catalogue
+retention is independent. Check `tests/rolling_retention.rs` for expiry changes and verify
+that tier filtering precedes counts and pagination.
+
+## Code Review Rules
+
+Report concrete regressions with the triggering input, affected path, impact and missing test.
+Prioritize data loss, security and user-visible failures.
+
+- Flag cursor advancement before durable saves, duplicate writes after a lost commit reply, or
+  cross-catalogue queries that escape the selected schema. Check migration ordering, upgrade
+  compatibility and replay safety under `Pool::with_retry`. Require fresh ownership after session
+  loss and reject replay of the old attempt. A still needs a public release association before
+  serving it, even when its file and receipt exist.
+- Flag reopening retired stores, expiry that strands live references, or publishing segment
+  indexes before their data. Check interrupted writes, restart, concurrent readers and sweeps.
+- Trace NNTP dot termination, dot unstuffing, split CRLF, size limits, CRC errors and the
+  next pipelined reply through timeouts and cancellation.
+  Flag returning a desynchronized connection to a pool, leaking permits or blocking shutdown.
+  Check scalar parity and CPU feature guards before accepting SIMD paths.
+- Flag whole-index copies per lookup, unbounded body buffering, retries that spin during outages
+  and locks held across slow provider I/O. Ask for representative measurements on hot paths.
+- Check Newznab authentication, escaping of provider metadata in HTML and XML, stable pagination
+  and NZB segment ordering. Flag leaked API keys, broken clients, missing footers, unreadable
+  tables or controls inaccessible by keyboard or lacking contrast in either Oxide theme.
+- Flag tests that silently lose their PostgreSQL coverage, weakened parity assertions, missing
+  independent crate checks or native-only release binaries. Protect self-hosted runner labels,
+  the same-repository and `xbmc4lyfe` author/actor/trigger checks, full PR head history and
+  removal of temporary dependency keys before builds. Never expose private sources via caches.
+
+## Development Workflow and Definition of Done
+
+Apply the Appz4Fun lifecycle to every repository change, including docs, dependencies, fixes,
+features, refactors and performance work. Respect explicit narrower scope such as local-only,
+review-only, no merge or no deployment. Within authorization own delivery end to end. Decide
+routine matters independently and continue through waits, corrections and verification.
+
+1. **Claim before implementation.** Search GitHub issues, existing work, branches and PRs.
+   Coordinate with the current owner and avoid duplication. Reuse an appropriate issue or create
+   one with a meaningful title, problem, expected behavior, acceptance criteria and reproduction
+   steps for bugs where applicable. Comment that you are working on it. Claim only the current
+   queue item and reference it throughout delivery.
+2. **Start current.** Inspect `git status`, preserve all unrelated and uncommitted work, fetch
+   origin and create a dedicated branch following repository naming conventions from the latest
+   `origin/main`. Isolate concurrent or unrelated work in a separate worktree. Never interfere
+   with another contributor's branch or push development changes directly to main.
+3. **Plan and implement.** Check acceptance criteria against the implementation, tests, downstream
+   dependencies and compatibility risks. For complex work plan implementation and validation first.
+   Fix the root cause. Follow existing architecture and conventions with straightforward, maintainable
+   production code. Avoid unrelated refactors and unnecessary dependencies. Preserve compatibility
+   unless a break is explicitly authorized. Handle edge cases and failures, preserve observability,
+   privacy, security and data integrity, update affected docs and examples and remove debug code.
+4. **Validate locally.** Run applicable formatting, lint, static and type checks, builds, unit,
+   integration, end-to-end, regression, coverage, platform and performance checks above or in the
+   affected component. Add or update tests. For bugs reproduce and show the regression test failing
+   before the fix where practical, then passing. Test features with normal, invalid, boundary and
+   failure inputs and existing integrations. For performance compare baseline and candidate with
+   equivalent hardware and inputs, measure improvement and check correctness and resource use.
+   Investigate unexpected failures, distinguish pre-existing problems, fix regressions and rerun
+   affected checks. Report skipped, unavailable and failed checks accurately.
+5. **Self-review before committing.** Read the entire diff against acceptance criteria. Check for
+   unintended behavior, unrelated files, sensitive data, generated artifacts and missing tests or
+   documentation. Run `git diff --check` and correct issues. Stage only task changes.
+6. **Commit and publish.** Use descriptive messages following repository conventions. Only the maintainer authorized
+   to use the following identity and key may publish these branches. Author each branch commit
+   as `xbmc4lyfe <273732874+xbmc4lyfe@users.noreply.github.com>` and SSH-sign it
+   with ED25519 (`git commit -S`). After every commit, including rewrites, run
+   `cargo test --locked --test privacy_guardrails` with real Git history and `origin/main`.
+   Require success before pushing. Push the branch to GitHub and verify the expected remote commits
+   and head. Never overwrite anyone else's work.
+7. **Open a focused PR to main.** Use a descriptive title and link the issue. Explain the problem,
+   implementation, architectural decisions, validation, compatibility and remaining risks. Include
+   measurements for performance work and screenshots or demos for visual changes.
+8. **Obtain independent review.** Request Codex review on the published head unless automatic or
+   existing review already covers it or is running. Avoid duplicate requests. Run review and CI
+   concurrently when practical. Wait for completed review and verify the exact SHA. Self-review,
+   timeouts and silence never count. Only if Codex is demonstrably unavailable, malfunctioning or
+   out of tokens, use an independent cleanroom reviewer in a fresh context. Give them the original
+   issue and criteria. Have them read applicable instructions, inspect the full changes, surrounding
+   code and tests, independently assess correctness and regressions and report actionable findings
+   without the implementer's conclusions. Record the fallback reason and results in the PR.
+9. **Address every human and automated comment.** Investigate each. Fix valid findings, add
+   regression coverage where applicable, revalidate, commit and push, then reply directly explaining
+   the fix. Verify disputed behavior and reply with supporting evidence. Resolve each thread only
+   after addressing it. Acknowledge general comments even when GitHub offers no resolution control.
+   After each push verify the remote head, obtain fresh independent review and repeat until the
+   latest revision is reviewed, all findings addressed, all comments answered and all threads resolved.
+10. **Require green CI/CD.** Monitor every applicable check to successful completion. Read actual
+    failure logs, investigate flakiness instead of blind retries, fix causes, revalidate and push
+    corrections through review. Resume after monitoring timeouts. Never weaken tests, skip required
+    checks or bypass protections or approvals.
+11. **Recheck immediately before merge.** Fetch origin, verify the branch includes latest main
+    and check for conflicts. If main moved, update the branch, resolve conflicts carefully, rerun
+    affected local checks and repeat publication, independent review and CI. Repeat if another PR
+    lands first. Confirm the current head is the reviewed and validated SHA, all feedback is handled,
+    checks are green, required approvals and protections are satisfied and the PR is mergeable.
+12. **Squash through GitHub.** Use server-side Squash and merge into main via GitHub UI, API or CLI
+    with a meaningful title and description. Never squash locally, push a local merge to main or
+    use administrative overrides. Confirm GitHub reports the PR merged.
+13. **Verify delivery.** Record the squash SHA, fetch remote main and verify the commit, GitHub
+    signature and expected content there. Monitor applicable post-merge workflows through success.
+    Investigate and address failures through this workflow. Do not initiate extra deployments
+    outside scope or claim deployment without verifying it.
+14. **Close the issue.** Even after automatic closure, comment on the original issue with the
+    change, cause where relevant, how it works, validation results, behavior or performance impact,
+    PR link, squash SHA and follow-ups. Close it after verification and confirm closed status.
+
+### Definition of Done
+
+Check every applicable item before declaring delivery complete.
+
+- [ ] Issue identified and claimed by comment. Dedicated branch started from current main.
+- [ ] Implementation and acceptance criteria complete. Tests and docs updated as needed.
+- [ ] Local validation passed and entire diff self-reviewed. Commits pushed and PR linked.
+- [ ] Latest head independently reviewed. Findings addressed, comments answered and threads resolved.
+- [ ] Latest main included, CI/CD green, protections and required approvals satisfied.
+- [ ] GitHub squash merged, SHA and changes verified on remote main and post-merge checks passed.
+- [ ] Completion posted and issue confirmed closed.
+- [ ] Final report delivered with issue and PR URLs, changes, tests and results, independent review
+      outcome, findings and resolutions, CI/CD status, squash SHA, merge verification, issue status
+      and remaining limitations or follow-ups.
+
+If genuinely blocked, report completed work, the blocker, attempts, remaining work and required
+intervention. Keep ownership through routine waits and never report incomplete work as done.
 
 <!-- oxide:start -->
 ## Design system (Oxide)
