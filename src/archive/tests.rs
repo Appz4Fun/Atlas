@@ -1281,7 +1281,14 @@ fn rar5_hp_keeps_its_salt_and_check_as_the_twin() {
 }
 
 /// A stored ZIP entry with a DOS time and the given extras, local header first, its directory entry second.
-fn zip_with(name: &[u8], data: &[u8], time: u16, date: u16, extra: &[u8], made_by: u16) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn zip_with(
+    name: &[u8],
+    data: &[u8],
+    time: u16,
+    date: u16,
+    extra: &[u8],
+    made_by: u16,
+) -> (Vec<u8>, Vec<u8>) {
     let crc = crc32(data);
     let local = [
         &b"PK\x03\x04\x14\x00\x00\x00\x00\x00"[..],

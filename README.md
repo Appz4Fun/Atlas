@@ -17,7 +17,12 @@ A high-performance, self-hosted Usenet indexer, Web UI, and Newznab server writt
 
 [Installation](#installation) · [Configuration](#configure-atlas-configtoml) · [Web UI](#web-ui) · [Newznab API](#newznab-api) · [Metrics](#metrics) · [Development](#development)
 
-![Atlas search and category filters](docs/images/search.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.png">
+  <img src="docs/images/search.png" alt="Atlas search and category filters with the build footer">
+</picture>
+
+[Light screenshot](docs/images/search.png) · [Dark screenshot](docs/images/search-dark.png)
 
 </div>
 
@@ -182,7 +187,12 @@ Open `http://HOST:PORT/` in a browser to search and browse releases, filter by c
 
 Sign in with the `api_key` from `config.toml`. The browser keeps a cookie for 30 days, derived from the key rather than the key itself, and changing the key signs everyone out. Traffic is plain HTTP, like the API, so keep it on a network you trust.
 
-![Atlas sign-in and Newznab setup](docs/images/sign-in.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sign-in-dark.png">
+  <img src="docs/images/sign-in.png" alt="Atlas sign-in and Newznab setup with the build footer">
+</picture>
+
+[Light screenshot](docs/images/sign-in.png) · [Dark screenshot](docs/images/sign-in-dark.png)
 
 A release's page lists its other copies, once Atlas has read both: a **twin** is the same posting, with the same files, PAR2 set, recovery volumes and article counts, and an **alt** holds files of the same exact sizes packed differently, such as RAR5 and 7z. A release needs its archive or PAR2 set read to take part. A **file twin** is another posting, by anyone, under any names, whose PAR2 set describes one or more of this release's files the same way (the same size, first-16-KiB MD5 and whole-file MD5): it counts as a twin on the page, file by file. Every NZB Atlas serves, from the API's `t=get` and the web UI alike, has its gaps filled from its twins and file twins where their articles fit (the same part count, and the same size for every part both have), under this release's own names, so a download of an incomplete posting borrows what another posting of the same bytes still has. A twin lends every file; a file twin lends only the files its set vouches for, so two postings that share an NFO never swap archive parts. A part both postings have, that a step has read on both sides (`segment_crc`), has to hold the same bytes, or the other posting lends nothing of that file. Check such a download with its PAR2 set.
 
@@ -638,7 +648,9 @@ See the [contributor guide](AGENTS.md) for toolchain setup, test databases and C
 <div align="center">
 
 **Atlas - Rust Edition.** Authored by: [Eraxty](https://github.com/Eraxty) and [xbmc4lyfe](https://github.com/xbmc4lyfe)<br>
-Version: `v0.0.0.1` · source revision: [`9abb499`](https://github.com/Appz4Fun/Atlas/commit/9abb499c202d60c8fa5a8b52b89032ee16ec2bfc) · © 2026 · License: [GPL v3 (GNU General Public License v3.0)](https://www.gnu.org/licenses/gpl-3.0.txt) · Rust Version: `1.100.0`\
+© 2026 · License: [GPL v3 (GNU General Public License v3.0)](https://www.gnu.org/licenses/gpl-3.0.txt)<br>
+Each Web UI footer shows the version (the Rust tag or `v0.0.0.1` for an untagged build), links the source commit, and reports the Rust toolchain and UTC compilation date for that build.<br>
+Documentation capture example: `v0.0.0.1` · base revision [`85f1c23`](https://github.com/Appz4Fun/Atlas/commit/85f1c23eafb64b836d49e5ab64f1b114885821fd) · Rust `1.100.0` · reproducible timestamp `2026-12-26 09:28:14 UTC`.<br>
 Donate to my Patreon to help with AI token cost and get prioritized features and personal support:<br>
 [![Patreon - xbmc4lyfe](https://img.shields.io/badge/Patreon-xbmc4lyfe-566810?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/cw/xbmc4lyfe)<br>
 **[https://www.patreon.com/cw/xbmc4lyfe](https://www.patreon.com/cw/xbmc4lyfe)**

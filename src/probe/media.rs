@@ -3064,6 +3064,38 @@ impl MkvMetadata {
 mod tests {
     use super::*;
 
+    #[test]
+    fn chunk_extent_tracks_sample_runs_and_clips_the_last_chunk() {
+        let runs = &[(1, 2), (3, 3)];
+        let fixed = [0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 6];
+        let extent = |chunk, limit| mp4_chunk_extent(chunk, runs, Some(&fixed), None, limit);
+        assert_eq!(extent(3, 20), Some((18, true)));
+        assert_eq!(extent(3, 17), Some((17, false)));
+        assert_eq!(extent(4, 20), Some((0, true)));
+
+        let sizes: Vec<_> = [0u32, 0, 6, 1, 2, 3, 4, 5, 6].into_iter().flat_map(u32::to_be_bytes).collect();
+        let variable = |chunk, limit| mp4_chunk_extent(chunk, runs, Some(&sizes), None, limit);
+        assert_eq!(variable(2, 20), Some((7, true)));
+        assert_eq!(variable(3, 20), Some((11, true)));
+        assert_eq!(variable(3, 9), Some((9, false)));
+        assert_eq!(variable(4, 20), Some((0, true)));
+        assert_eq!(mp4_chunk_extent(3, runs, Some(&sizes[..35]), None, 20), None);
+    }
+
+    #[test]
+    fn compact_sample_tables_can_begin_a_chunk_in_the_low_nibble() {
+        for (width, data) in [(4, &[0x12, 0x30][..]), (8, &[1, 2, 3]), (16, &[0, 1, 0, 2, 0, 3])] {
+            let mut table = vec![0, 0, 0, 0, 0, 0, 0, width, 0, 0, 0, 3];
+            table.extend_from_slice(data);
+            let extent = |chunk, limit| mp4_chunk_extent(chunk, &[(1, 1), (2, 2)], None, Some(&table), limit);
+            assert_eq!(extent(2, 6), Some((5, true)));
+            assert_eq!(extent(2, 4), Some((4, false)));
+            assert_eq!(extent(3, 6), Some((0, true)));
+            table.pop();
+            assert_eq!(mp4_chunk_extent(2, &[(1, 1), (2, 2)], None, Some(&table), 6), None);
+        }
+    }
+
     /// Length-prefixed (4 bytes) HEVC NAL units, each a two-byte header of `kind` and then `body`.
     fn hevc_frame(nals: &[(u8, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
