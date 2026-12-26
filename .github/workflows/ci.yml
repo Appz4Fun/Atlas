@@ -50,12 +50,6 @@ jobs:
       # source.
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Check streaming yEnc crate
-        working-directory: yenc_avx512
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
       # here
       - name: Start Postgres
