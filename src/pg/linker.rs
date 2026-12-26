@@ -474,13 +474,32 @@ mod tests {
         ] {
             c.batch_execute(&format!("create trigger audit after insert or update or delete on {table} for each row execute function audit_chain()" )).unwrap();
         }
+        // Keep single-step resumes at both ends of expiry. In between, use the
+        // normal planner budget so we don't recheck the completed file sort for
+        // every chain. Each plan_one still commits separately under the audit.
+        const HISTORY: usize = 10_000;
+        let page = super::super::linker_stage::Budget::default().rows;
+        let mut expired = 0;
         for turn in 0..11000 {
             assert!(turn < 10999, "chain reducer did not advance");
-            assert!(!plan_files(&mut c, epoch, 1).unwrap());
-            if c.query_one("select planned from linker_files where epoch=$1 and id=0", &[&epoch])
-                .unwrap()
-                .get::<_, bool>(0)
-            {
+            let budget = if expired == 0 || expired >= HISTORY - 1 { 1 } else { page.min(HISTORY - 1 - expired) };
+            assert!(!plan_files(&mut c, epoch, budget).unwrap());
+            let progress = c
+                .query_one(
+                    "select planned, (select count(*) from linker_chains where epoch=$1 and expired)
+                     from linker_files where epoch=$1 and id=0",
+                    &[&epoch],
+                )
+                .unwrap();
+            let now = usize::try_from(progress.get::<_, i64>(1)).unwrap();
+            if expired == 0 {
+                assert!(now <= 1);
+            } else {
+                assert_eq!(now, (expired + budget).min(HISTORY));
+            }
+            expired = now;
+            if progress.get::<_, bool>(0) {
+                assert_eq!(expired, HISTORY);
                 break;
             }
         }
