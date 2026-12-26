@@ -70,12 +70,10 @@ pub fn encode(segs: &[Seg]) -> Vec<u8> {
     zstd::bulk::compress(&raw, LEVEL).expect("zstd compress of an in memory buffer")
 }
 
-/// A sealed-log place of a blob restored under other domain numbers (`remap_blob`): the segments in the log carry
-/// the numbers they were sealed with, which this copy keeps on from `base`. `SHIFTED_TAG`, `base` (8 bytes, little endian),
-/// then the place. A blob kept here is renumbered as it's copied instead (`remap_blob`).
+/// A domain adjustment encoded as this tag, a little-endian i64 and the original blob.
 pub const SHIFTED_TAG: [u8; 5] = *b"\xFFSHF1";
 
-/// `place` (a sealed-log place) with its segments' domains to be read on from `base`.
+/// Wrap a blob with a domain adjustment.
 pub fn shifted(place: &[u8], base: i64) -> Vec<u8> {
     let mut out = Vec::with_capacity(SHIFTED_TAG.len() + 8 + place.len());
     out.extend_from_slice(&SHIFTED_TAG);
@@ -95,7 +93,6 @@ fn unshifted(blob: &[u8]) -> (i64, &[u8]) {
     }
 }
 
-/// What is stored without the base a remap put on it: the blob, or its sealed-log place.
 pub fn inner(blob: &[u8]) -> &[u8] {
     unshifted(blob).1
 }
@@ -108,14 +105,8 @@ fn shift(segs: &mut [Seg], base: i64) {
     }
 }
 
-/// A stored blob moved under other domain numbers: one kept here is written again with its domains taken from
-/// `map` (the id the target uses for the same suffix; one not in it moved on by `base`), a sealed-log place is marked
-/// to be read on from `base` (`shifted`), as what's in the log can't be rewritten. One shifted already is shifted again.
+/// Remap nonzero domains using the target IDs or the supplied base.
 pub fn remap_blob(blob: &[u8], base: i64, map: &std::collections::HashMap<i64, i64>) -> Result<Vec<u8>> {
-    let (had, rest) = unshifted(blob);
-    if sealed_log::Locator::from_ref(rest).is_some() {
-        return Ok(shifted(rest, had + base));
-    }
     let mut segs = decode(blob)?;
     for s in segs.iter_mut().filter(|s| s.domain != 0) {
         s.domain = map.get(&s.domain).copied().unwrap_or(s.domain.wrapping_add(base));
@@ -123,23 +114,10 @@ pub fn remap_blob(blob: &[u8], base: i64, map: &std::collections::HashMap<i64, i
     Ok(encode(&segs))
 }
 
-/// Inline historical bytes only. Resolving a remote locator requires an explicitly admitted consumer.
-fn resolved(blob: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
-    match sealed_log::Locator::from_ref(blob) {
-        Some(_) => Err(Error::new(ErrorKind::Unsupported, "remote sealed blob requires explicit resolution")),
-        None => Ok(std::borrow::Cow::Borrowed(blob)),
-    }
-}
-
-/// Whether this is a place in the sealed log rather than a blob.
-pub fn is_remote(blob: &[u8]) -> bool {
-    sealed_log::Locator::from_ref(inner(blob)).is_some()
-}
-
 /// Unpacks a blob made by `encode`. Truncated or corrupt input is an error.
 pub fn decode(blob: &[u8]) -> Result<Vec<Seg>> {
     let (base, blob) = unshifted(blob);
-    let mut segs = parse(&zstd::stream::decode_all(&*resolved(blob)?)?, usize::MAX)?;
+    let mut segs = parse(&zstd::stream::decode_all(blob)?, usize::MAX)?;
     shift(&mut segs, base);
     Ok(segs)
 }
@@ -147,9 +125,9 @@ pub fn decode(blob: &[u8]) -> Result<Vec<Seg>> {
 /// How many segments a blob holds, unpacking only its start.
 pub fn count(blob: &[u8]) -> Result<usize> {
     use std::io::Read;
-    let blob = resolved(inner(blob))?;
+    let blob = inner(blob);
     let mut start = Vec::with_capacity(16);
-    zstd::stream::read::Decoder::new(&*blob)?.take(16).read_to_end(&mut start)?;
+    zstd::stream::read::Decoder::new(blob)?.take(16).read_to_end(&mut start)?;
     if start.first() != Some(&VERSION) {
         return Err(Error::new(ErrorKind::InvalidData, "unknown blob version"));
     }
@@ -177,8 +155,7 @@ pub fn decode_capped(blob: &[u8], max: usize) -> Result<Vec<Seg>> {
     let limit = (max as u64).saturating_mul(MAX_SEG_RAW as u64).saturating_add(16);
     let mut raw = Vec::new();
     let (base, blob) = unshifted(blob);
-    let blob = resolved(blob)?;
-    zstd::stream::read::Decoder::new(&*blob)?.take(limit).read_to_end(&mut raw)?;
+    zstd::stream::read::Decoder::new(blob)?.take(limit).read_to_end(&mut raw)?;
     if raw.len() as u64 >= limit {
         return Err(Error::new(ErrorKind::InvalidData, "blob unpacks to more than its cap"));
     }
@@ -286,22 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_references_require_explicit_resolution_without_io_or_allocation() {
-        let mut place = sealed_log::REF_TAG.to_vec();
-        place.resize(sealed_log::REF_BYTES, 7);
-        assert!(sealed_log::Locator::from_ref(&place).is_some());
-        for reference in [place.clone(), shifted(&place, i64::MIN)] {
-            assert!(is_remote(&reference));
-            assert_eq!(decode(&reference).unwrap_err().kind(), ErrorKind::Unsupported);
-            assert_eq!(decode_capped(&reference, 1).unwrap_err().kind(), ErrorKind::Unsupported);
-            assert_eq!(count(&reference).unwrap_err().kind(), ErrorKind::Unsupported);
-        }
-        // Corruption is still an error, rather than an attempted service fetch or an empty inventory.
-        assert!(decode(&place[..place.len() - 1]).is_err());
-        assert!(decode_capped(&place[..place.len() - 1], 1).is_err());
-    }
-
-    #[test]
     fn truncated_or_corrupt_input_is_an_error() {
         let segs: Vec<Seg> = (1..=50).map(|p| seg(Some(p), 1000 + p, 2, b"\x01abcdef")).collect();
         let blob = encode(&segs);
@@ -349,13 +310,6 @@ mod tests {
         // kept here: the target's id where the map has one, moved on by the base where not, a whole id left alone
         let moved = decode(&remap_blob(&encode(&segs), base, &map).unwrap()).unwrap();
         assert_eq!(moved.iter().map(|s| s.domain).collect::<Vec<_>>(), [17, 4 + base, 0]);
-        // a place in the sealed log: marked, still remote, its place unchanged
-        let mut place = sealed_log::REF_TAG.to_vec();
-        place.resize(sealed_log::REF_BYTES, 7);
-        let marked = remap_blob(&place, base, &map).unwrap();
-        assert!(is_remote(&marked));
-        assert_eq!(inner(&marked), &place[..]);
-        assert_eq!(unshifted(&marked).0, base);
-        assert_eq!(unshifted(&remap_blob(&marked, 1, &map).unwrap()).0, base + 1, "shifted again adds up");
+        assert!(remap_blob(&shifted(b"invalid", base), base, &map).is_err());
     }
 }

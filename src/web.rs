@@ -58,8 +58,8 @@ const SHOW: &str = "show";
 /// how long the choice is kept
 const INCOMPLETE_DAYS: i64 = 365;
 
-/// Everything comes from this origin, soo a release name that got past escaping still can't run.
-const CSP: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/// Keep scripts and other resources same-origin, with an exception for shared Oxide styles.
+const CSP: &str = "default-src 'self'; style-src 'self' https://appz4fun.github.io/oxide/; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// no eval, no requests elsewhere, and no copy of the results in localStorage
 const HTMX_CONFIG: &str =
@@ -1393,7 +1393,7 @@ fn site_footer() -> String {
 
 pub(crate) fn page(title: &str, content: &str) -> String {
     format!(
-        "<!doctype html>\n<html lang=\"en\" data-product=\"atlas\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"htmx-config\" content=\"{}\"><title>{}</title><link rel=\"icon\" href=\"/static/atlas.svg?v={v}\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"/static/atlas.css?v={v}\"><script src=\"/static/atlas.js?v={v}\"></script><script src=\"/static/htmx.min.js?v={v}\"></script></head><body>{content}{}</body></html>",
+        "<!doctype html>\n<html lang=\"en\" data-product=\"atlas\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"htmx-config\" content=\"{}\"><title>{}</title><link rel=\"icon\" href=\"/static/atlas.svg?v={v}\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"https://appz4fun.github.io/oxide/oxide.css\" referrerpolicy=\"no-referrer\"><link rel=\"stylesheet\" href=\"/static/atlas.css?v={v}\"><script src=\"/static/atlas.js?v={v}\"></script><script src=\"/static/htmx.min.js?v={v}\"></script></head><body>{content}{}</body></html>",
         attr(HTMX_CONFIG),
         escape(title),
         site_footer(),
@@ -3900,6 +3900,8 @@ mod tests {
         let settings =
             presentation_get("/ui/settings", "", Some(&cookie()), "http://127.0.0.1:9090", KEY).unwrap().body;
         for html in [&sign_in, &settings] {
+            assert!(html.contains("data-product=\"atlas\""));
+            assert!(html.contains("https://appz4fun.github.io/oxide/oxide.css\" referrerpolicy=\"no-referrer\""));
             assert!(html.contains("class=\"site-footer\""), "{html}");
             assert!(html.contains("Atlas - Rust Edition."), "{html}");
             assert!(html.contains("https://github.com/Eraxty") && html.contains(">Eraxty<"), "{html}");

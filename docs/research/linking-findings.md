@@ -20,7 +20,7 @@
 - ngPost per-file group = _grpList.at(std::rand() % nbGroups) (src/PostingJob.cpp _initPosting), seed std::srand(QUuid::createUuid().data1) (src/NgPost.cpp): uniform random, 32-bit seed per run, not round-robin. Seed recovery would predict every file's group in the run.
 - ARTICLE/HEAD/STAT by <message-id> never depend on the selected group (RFC 3977 6.2.1), so predicted sibling IDs can be STATed directly. No evidence of provider STAT throttling found.
 - Default group pools collide (Nyuu/Postie a.b.test; ngPost sample a.b.test,a.b.misc), so pool membership is weak except for unusual pools. Real case of RARs in a.b.misc and PAR2 in a.b.moovee: forums.newsbin.com/viewtopic.php?p=220769
-- No public real binary header dumps or NZBs exist (only synthetic crate fixtures). Validate on Atlas's own overview rows and sealed log.
+- No public real binary header dumps or NZBs exist (only synthetic crate fixtures). Validate on authorized overview and article fixtures.
 - Details: research/posting-behavior/haiku/wave03-*.md
 
 ### Wave 4 (2026-11-02 08:30Z)

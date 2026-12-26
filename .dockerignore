@@ -1,5 +1,5 @@
 # build context is the repo root, the image only needs Cargo.toml, Cargo.lock,
-# build.rs, .cargo/, assets/, data/, sealed-log/, src/,
+# build.rs, .cargo/, assets/, data/, src/,
 # vendor/ and the entrypoint
 *
 !Cargo.toml
@@ -8,7 +8,6 @@
 !.cargo/
 !assets/
 !data/
-!sealed-log/
 !src/
 !vendor/
 !docker/docker-entrypoint.sh

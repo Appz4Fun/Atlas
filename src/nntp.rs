@@ -1060,6 +1060,26 @@ impl Conn {
     /// No payload growth past the caller's limit; only the possible CRLF
     /// is additional. Refusal leaves unread bytes and poisons this connection.
     async fn read_line_capped(&mut self, max: usize) -> Result<Option<Vec<u8>>> {
+        self.with_line_capped(max, |line| line.into_owned()).await
+    }
+
+    /// Visit complete lines in place. Charge their exact wire length and
+    /// advance once even if the visitor stops early or rejects the row.
+    async fn with_line_capped<T>(
+        &mut self,
+        max: usize,
+        visit: impl FnOnce(std::borrow::Cow<'_, [u8]>) -> T,
+    ) -> Result<Option<T>> {
+        let buf = self.io.buffer();
+        let buffered = nntp_rs::bytes::complete_line(&buf[..buf.len().min(max.saturating_add(2))]);
+        if let Some((bytes, used)) = buffered.filter(|(line, _)| line.len() <= max) {
+            self.rate_limiter.acquire(used).await;
+            let result = visit(std::borrow::Cow::Borrowed(bytes));
+            self.io.consume(used);
+            self.wire += used as u64;
+            self.text += used as u64;
+            return Ok(Some(result));
+        }
         let mut buf = Vec::new();
         loop {
             let (used, ended) = {
@@ -1092,7 +1112,7 @@ impl Conn {
                     self.poisoned = true;
                     return Ok(None);
                 }
-                return Ok(Some(buf));
+                return Ok(Some(visit(std::borrow::Cow::Owned(buf))));
             }
         }
     }
@@ -1411,10 +1431,8 @@ impl Conn {
         loop {
             if !terminated {
                 let mut scanned = 0;
-                while let Some(nl) = text[scanned..].iter().position(|b| *b == b'\n') {
-                    let raw = &text[scanned..scanned + nl];
-                    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-                    scanned += nl + 1;
+                while let Some((raw, used)) = nntp_rs::bytes::complete_line(&text[scanned..]) {
+                    scanned += used;
                     if raw == b"." {
                         terminated = true;
                         break;
@@ -5090,7 +5108,9 @@ pub fn decode_xzver_lines(lines: &[Vec<u8>]) -> Result<Vec<Overview>> {
 
 /// The rows of an inflated `XZVER` stream: CR stripped, empty lines and the terminating dot left out.
 fn xzver_rows(inflated: &[u8]) -> impl Iterator<Item = &[u8]> {
-    inflated.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).filter(|l| !l.is_empty() && *l != b".")
+    nntp_rs::bytes::split_lf(inflated)
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .filter(|l| !l.is_empty() && *l != b".")
 }
 
 fn decode_xzver_bounded(lines: &[Vec<u8>], start: u64, end: u64) -> Result<Vec<Vec<u8>>> {

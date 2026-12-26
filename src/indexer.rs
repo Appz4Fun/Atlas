@@ -3013,6 +3013,30 @@ mod tests {
     use crate::parser::Article;
 
     #[test]
+    fn reset_discards_pass_state_across_workers_but_preserves_tracked_groups() {
+        let states = RunStates::default();
+        let worker = states.clone();
+        let groups = ["alt.example.one".to_string(), "alt.example.two".to_string()];
+        states.set_tracked(&groups);
+        let group = &groups[0];
+        worker.with(group, |s| s.idle = true);
+        assert!(!states.all_idle(&groups));
+        worker.with(&groups[1], |s| s.idle = true);
+        assert!(states.all_idle(&groups));
+        worker.keep_from(group, "a", 12345);
+        worker.saw_rows(group, "a", 10000, 0);
+        assert_eq!(states.kept_days("a").get(group), Some(&12345));
+        assert!(states.kept_days("b").is_empty());
+        assert!(states.slice_size(group, "a", 5000) > 5000);
+
+        states.reset();
+        assert!(!worker.is_idle(group));
+        assert!(worker.kept_days("a").is_empty());
+        assert_eq!(worker.slice_size(group, "a", 5000), 5000);
+        assert_eq!(worker.groups(), groups.into_iter().collect());
+    }
+
+    #[test]
     fn an_already_durable_slice_saves_without_another_header_store_tick() {
         const CHILD: &str = "ATLAS_TEST_DURABLE_SLICE_SAVE";
         if std::env::var_os(CHILD).is_none() {
