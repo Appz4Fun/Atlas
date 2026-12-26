@@ -18,6 +18,7 @@ ARG CI_CACHE_URL=""
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo ./.cargo
 COPY vendor ./vendor
+COPY src/release-name ./src/release-name
 RUN mkdir -p src && printf 'fn main() {}\n' > src/main.rs && touch src/lib.rs
 # With deps_keys, the keys live in a temp dir only for `cargo fetch` and are removed before exiting.
 RUN --mount=type=secret,id=github_token,required=false \

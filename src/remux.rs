@@ -188,6 +188,19 @@ mod remux_ingest {
     }
 
     #[test]
+    fn requested_title_keeps_payload_and_tier_checks() {
+        let title = "Example.Movie.2025.1080p.BluRay.REMUX-FraMeSToR";
+        let post = format!(r#"{title}-AsRequested [1/15] "CNvg.mkv" yEnc (42/17976)"#);
+        let rows = ingest(&[&post]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, title);
+        let a = &rows[0].articles[0];
+        assert_eq!(a.filename.as_deref(), Some("CNvg.mkv"));
+        assert_eq!((a.part, a.total_parts), (Some(42), Some(17976)));
+        assert!(ingest(&[&post.replace("FraMeSToR", "Other")]).is_empty());
+    }
+
+    #[test]
     fn sized_volumes_and_archives_keep_their_positions() {
         assert_eq!(crate::parser::strip_release_suffixes("Series.vol-01.rar"), "Series.vol-01");
         let rows = ingest(&[

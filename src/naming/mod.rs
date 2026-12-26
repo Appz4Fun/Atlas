@@ -1,10 +1,8 @@
 //! Better names for releases from what Atlas already knows: naming regexes over subjects,
 //! posted filenames, and what the archive steps read.
 
-pub mod clean;
 pub mod decide;
-pub mod judge;
-pub mod obfuscation;
+pub use release_name::{clean, judge, obfuscation};
 pub mod regexes;
 pub mod steps;
 
