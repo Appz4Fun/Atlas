@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use postgres::{Client, IsolationLevel, Transaction};
 use std::{
     cell::{Cell, RefCell},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy)]
@@ -24,6 +24,7 @@ pub(crate) struct ReadView<'client> {
     pub(super) tx: RefCell<Transaction<'client>>,
     pub(super) budget: Budget,
     until: Instant,
+    statement_limit: Duration,
     pub(crate) remux_tiers_only: bool,
     owned: Cell<u64>,
     /// The local article store of this schema, when its articles are kept there and not in PostgreSQL.
@@ -65,6 +66,7 @@ impl<'client> ReadView<'client> {
             tx: RefCell::new(tx),
             budget,
             until,
+            statement_limit: Duration::MAX,
             owned: Cell::new(0),
             remux_tiers_only: crate::config::remux_tiers_only(),
             local,
@@ -158,13 +160,17 @@ impl<'client> ReadView<'client> {
         Ok(())
     }
 
+    pub(super) fn limit_statement_time(&mut self, limit: Duration) {
+        self.statement_limit = limit;
+    }
+
     pub(super) fn before_query(&self) -> Result<()> {
         let remaining = self
             .until
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
             .ok_or(super::outage::ReadExpired)?;
-        let timeout = remaining.as_millis().clamp(1, i32::MAX as u128).to_string();
+        let timeout = remaining.min(self.statement_limit).as_millis().clamp(1, i32::MAX as u128).to_string();
         self.tx.borrow_mut().query_one("select set_config('statement_timeout',$1,true)", &[&timeout])?;
         #[cfg(test)]
         self.guard_queries.set(self.guard_queries.get() + 1);

@@ -100,7 +100,7 @@ Atlas skips named releases outside the selected tiers before saving. It still re
 > [!WARNING]
 > Enabling this option caps the rolling retention window for local articles and headers at **eight hours**, even if you configured unlimited retention. Shorter windows stay in effect. Segments span at most one hour and are reclaimed by the background sweeps, so actual disk use depends on traffic and sweep timing. Expired data cannot be recovered by disabling the option. PostgreSQL catalogue cleanup remains controlled separately by `[retention]`.
 
-This upgrade rebuilds the word index once, even with the option off. Switching the option later reuses the index.
+This upgrade rebuilds the word index once, even with the option off. Switching the option later reuses the index. During a rebuild, recent results remain available but keyword searches return HTTP 503 until the indexer publishes the complete index. The initial build uses a 15-minute snapshot budget with a two-minute limit per statement.
 
 ### Post-processing keys
 

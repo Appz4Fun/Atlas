@@ -221,15 +221,8 @@ impl SearchSource for OwnedBuild<'_, '_, '_> {
 }
 impl native::BuildSource for OwnedBuild<'_, '_, '_> {
     fn expected_documents(&mut self) -> Result<u64> {
-        let mut after = 0;
-        let mut count = 0u64;
-        loop {
-            self.check()?;
-            let rows = self.source.page(after, Budget::default())?;
-            let Some(last) = rows.last() else { return Ok(count) };
-            after = last.id;
-            count = count.checked_add(rows.len() as u64).context("native word count overflow")?;
-        }
+        self.check()?;
+        self.source.expected_documents()
     }
     fn build_page(&mut self, after: i64, budget: Budget) -> Result<Vec<Record>> {
         self.check()?;
@@ -263,13 +256,16 @@ pub(super) fn open_index(
                 && super::migrate::version(&mut client, &destination.storage.schema)? == destination.version,
             "native word build destination changed"
         );
-        let budget = Budget::default();
-        let view = ReadView::open(
+        // Amortize owner admission and metadata joins across larger pages
+        // only during bootstrap. Keep the same per-row byte allowance.
+        let budget = Budget { rows: 512, bytes: 32 * 1024 * 1024, commit_bytes: 32 * 1024 * 1024 };
+        let mut view = ReadView::open(
             &mut client,
             &destination.storage.schema,
             ReadBudget { rows: budget.rows, bytes: budget.bytes },
-            Instant::now() + Duration::from_secs(120),
+            Instant::now() + Duration::from_secs(15 * 60),
         )?;
+        view.limit_statement_time(Duration::from_secs(120));
         let source = super::fresh_words::Search::open(&view)?;
         let mut source = OwnedBuild { owner, stop, source };
         ensure!(source.stamp()? == stamp, "native word build catalog changed");
