@@ -1,6 +1,6 @@
 # Grafana dashboards
 
-Seven dashboards for Atlas's [Prometheus metrics](../README.md#metrics), exported for sharing. Six are also on the [dashboards page](https://appz4fun.github.io/Atlas/); the backfill and realtime dashboard has no screenshot yet.
+The [dashboard gallery](https://atlas.xbmc4lyfe.com/) links to seven Grafana dashboards for Atlas's [Prometheus metrics](../README.md#metrics). All except the backfill and realtime dashboard have screenshots.
 
 `atlas-progress.json`, "Atlas: Backfill and realtime", answers two questions: how far the backfill has come (per group and overall: article numbers indexed against each group's first and last on its server, the oldest post and day chunk reached, the pace and an ETA), and whether live indexing keeps up (articles behind each group's last number, the age of its newest indexed post, the indexing and processing queues, net lane claims per shard, errors and panics). Its `Atlas` variable picks one scrape target, since the same process can be scraped at two addresses.
 
@@ -14,8 +14,4 @@ The screenshots cover 50 minutes of a real instance, 03:25 to 04:15 UTC on 2 Nov
 
 ## The page
 
-GitHub Pages serves this folder from the `gh-pages` branch. After changing anything here and merging it, publish it from an up-to-date `main`:
-
-```bash
-git push --force origin "$(git subtree split --prefix grafana main):refs/heads/gh-pages"
-```
+The dashboards workflow checks the JSON exports and the screenshot links on pull requests. On main it publishes the HTML, dashboard JSON and screenshots to Cloudflare and checks the live site over HTTPS.

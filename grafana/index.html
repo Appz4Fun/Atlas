@@ -1,31 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-product="atlas">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atlas dashboards</title>
 <meta name="description" content="Grafana dashboards for Atlas, a self-hosted Usenet indexer and Newznab server.">
+<link rel="stylesheet" href="https://appz4fun.xbmc4lyfe.com/oxide/oxide.css">
+<link rel="icon" href="https://appz4fun.xbmc4lyfe.com/assets/glyphs/atlas.svg">
 <style>
-  :root { color-scheme: dark; --bg: #111217; --text: #d8d9da; --muted: #9a9ca3; --line: #2c2e36; --link: #6e9fff; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 var(--font-sans); }
   header, main { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
   header { padding-top: 40px; }
   h1 { margin: 0 0 8px; font-size: 32px; }
   h2 { margin: 0 0 4px; font-size: 22px; }
   p { margin: 0 0 12px; color: var(--muted); }
-  a { color: var(--link); }
-  nav { position: sticky; top: 0; z-index: 1; margin-top: 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  a { color: var(--accent); }
+  nav { position: relative; z-index: 1; margin-top: 16px; background: var(--paper); border-bottom: 1px solid var(--line); }
   nav ul { display: flex; flex-wrap: wrap; gap: 4px 20px; max-width: 1240px; margin: 0 auto; padding: 10px 16px; list-style: none; }
-  section { padding: 32px 0 8px; scroll-margin-top: 56px; }
-  img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+  section { padding: 32px 0 8px; scroll-margin-top: 11rem; }
+  section img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius); }
   footer { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; color: var(--muted); font-size: 14px; }
 </style>
 </head>
 <body>
 <header>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://appz4fun.xbmc4lyfe.com/assets/glyphs/atlas-dark.svg">
+    <img src="https://appz4fun.xbmc4lyfe.com/assets/glyphs/atlas.svg" width="44" height="44" alt="">
+  </picture>
   <h1>Atlas dashboards</h1>
   <p>Grafana dashboards for <a href="https://github.com/Appz4Fun/Atlas">Atlas</a>, a self-hosted Usenet indexer and Newznab server. Select a dashboard to see it full size.</p>
+  <p>Download the <a href="atlas-progress.json">backfill and realtime dashboard</a> (no screenshot).</p>
 </header>
 <nav aria-label="Dashboards">
   <ul>
