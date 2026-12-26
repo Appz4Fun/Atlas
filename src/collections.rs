@@ -83,7 +83,13 @@ static BRACKET_COUNTER_RE: LazyLock<Regex> =
 pub fn subject_base(subject: &str) -> Cow<'_, str> {
     let base = BASE_RE.captures(subject).and_then(|c| c.get(1)).map_or(subject.trim(), |m| m.as_str());
     if subject.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"yenc")) {
-        Cow::Borrowed(base)
+        // A yEnc byte count describes one file, not the collection.
+        static BYTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)( yenc)\s+[0-9]+$").unwrap());
+        if base.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+            BYTES.replace(base, "$1")
+        } else {
+            Cow::Borrowed(base)
+        }
     } else {
         Cow::Owned(format!("{base} yEnc"))
     }
@@ -290,6 +296,10 @@ impl<'g> Collections<'g> {
     }
 
     fn cleaned(&self, base: &str, release_name: &str) -> Option<Cleaned> {
+        // Only recovery filenames lose the volume number. Media volumes are separate posts.
+        static RECOVERY: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.vol-\d+\.par2(["\s]|$)"#));
+        let normalized = RECOVERY.replace(base, ".par2$1");
+        let base = normalized.as_ref();
         let counter = file_counter(base);
         let files = counter.map_or(0, |(_, files)| files);
         if counter.is_some_and(|(n, files)| files < 2 || n > files || files > MAX_COLLECTION_FILES) {
@@ -354,6 +364,15 @@ pub fn group_articles(group: &str, articles: Vec<Article>) -> IndexMap<String, R
 mod tests {
     use super::*;
     use crate::parser::is_complete;
+
+    #[test]
+    fn media_volume_numbers_distinguish_collections() {
+        let subjects = [
+            r#"[1/2] "Documentary.Collection.vol-01.mkv" yEnc (1/10)"#,
+            r#"[1/2] "Documentary.Collection.vol-02.mkv" yEnc (1/10)"#,
+        ];
+        assert_eq!(names("alt.binaries.test", &subjects).len(), 2);
+    }
 
     #[test]
     fn every_regex_compiles() {

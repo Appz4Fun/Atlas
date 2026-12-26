@@ -37,6 +37,23 @@ pub(crate) fn matches(name: &str) -> bool {
         && if EPISODE.is_match(name) { SHOW.is_match(name) } else { FILM.is_match(name) }
 }
 
+// In these posts a new random filename appears on each article. A mirrored
+// file/part counter cannot describe successive parts of the same file.
+fn isolated_bin(r: &Release) -> bool {
+    let [article] = r.articles.as_slice() else { return false };
+    if !r.is_obfuscated || !article.subject.contains(".bin\"") {
+        return false;
+    }
+    static BIN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:\[([0-9]+)/([0-9]+)\] )?"[a-zA-Z0-9]{12,20}\.bin" yEnc \(([0-9]+)/([0-9]+)\)$"#).unwrap()
+    });
+    let Some(c) = BIN.captures(article.subject.as_bytes()) else { return false };
+    match c.get(1) {
+        None => &c[3] == b"1" && &c[4] == b"1",
+        Some(_) => c[1] == c[3] && c[2] == c[4] && c[2].len() >= 4,
+    }
+}
+
 // An opaque post can still acquire a name from its PAR2/NFO or the linker.
 // A recovered name takes precedence, just as it does on the public read path.
 pub(crate) fn retain(releases: &mut Vec<Release>) -> i64 {
@@ -45,6 +62,7 @@ pub(crate) fn retain(releases: &mut Vec<Release>) -> i64 {
         let keep = match &r.display_name {
             Some(name) => matches(name),
             None if matches(&r.name) => true,
+            None if isolated_bin(r) => false,
             None if r.collection.is_some() => {
                 // A short sample can win the collection's shortest-name rule.
                 // Check each distinct parsed filename once, not every segment.
@@ -154,5 +172,57 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].display_name.is_none());
         assert!(matches(rows[1].display_name.as_ref().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod remux_ingest {
+    use super::*;
+    use crate::parser::{Article, parse_subject};
+
+    fn ingest(subjects: &[&str]) -> Vec<Release> {
+        let articles = subjects.iter().map(|s| Article { subject: s.to_string(), ..Default::default() }).collect();
+        let mut rows = crate::collections::group_articles("alt.binaries.movies", articles).into_values().collect();
+        retain(&mut rows);
+        rows
+    }
+
+    #[test]
+    fn sized_volumes_and_archives_keep_their_positions() {
+        assert_eq!(crate::parser::strip_release_suffixes("Series.vol-01.rar"), "Series.vol-01");
+        let rows = ingest(&[
+            r#"[001/106] - "Film.REMUX-BMF.vol-01.par2" yEnc  65400 (1/1)"#,
+            r#"[002/106] - "Film.REMUX-BMF.part01.rar" yEnc  95420416 (42/134)"#,
+        ]);
+        assert_eq!(rows.len(), 1, "{:?}", rows.iter().map(|r| (&r.name, &r.collection)).collect::<Vec<_>>());
+        assert_eq!(rows.iter().map(|r| r.articles.len()).sum::<usize>(), 2);
+        let part = rows.iter().flat_map(|r| &r.articles).find(|a| a.file_index == Some(2)).unwrap();
+        assert_eq!((part.part, part.total_parts), (Some(42), Some(134)));
+    }
+
+    #[test]
+    fn empty_quotes_keep_distinct_files_and_tier_scope() {
+        let rows = ingest(&[
+            r#"[Post]-[Film.REMUX-BMF.mkv]-[1/2] - "" yEnc  14925964644 (1/20824)"#,
+            r#"[Post]-[Film.REMUX-BMF.mkv]-[2/2] - "" yEnc  9925095676 (1/13847)"#,
+            r#"[Post]-[Film.REMUX-Unknown.mkv]-[1/2] - "" yEnc  123 (1/2)"#,
+        ]);
+        assert_eq!(rows.len(), 1);
+        let a = &rows[0].articles;
+        assert_eq!(a.len(), 2);
+        assert_ne!(a[0].filename, a[1].filename);
+        assert_eq!(a[1].total_parts, Some(13847));
+        assert!(parse_subject(r#"[Film.REMUX-BMF.mkv]-[3/2] - "" yEnc 123 (1/2)"#).is_none());
+    }
+
+    #[test]
+    fn skip_isolated_bins_but_keep_real_multipart_candidates() {
+        let rows = ingest(&[
+            r#""aZ4tB3nH6sP8kX2r.bin" yEnc (1/1)"#,
+            r#"[17/58208] "dR3uF8rE1wZ5jV6x.bin" yEnc (17/58208)"#,
+            r#""yB4tC3pH6sQ8kX2r.bin" yEnc (2/42)"#,
+        ]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].articles[0].total_parts, Some(42));
     }
 }
