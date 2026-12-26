@@ -65,11 +65,6 @@ impl Bounds {
 
 pub const MAX_FILTER_OFFSET: i64 = 10_000;
 
-pub struct CatPage {
-    pub rows: Vec<ReleaseRow>,
-    pub scanned: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,7 +36,6 @@ pub(crate) struct ReadView<'client> {
 impl<'client> ReadView<'client> {
     /// This is read data, not a runtime/startup/activation capability. The
     /// outer fresh runtime separately binds its actual owner and cache import.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn open(client: &'client mut Client, schema: &str, budget: Budget, until: Instant) -> Result<Self> {
         Self::open_with_local(client, schema, budget, until, crate::article_local::of_schema(schema))
     }

@@ -25,16 +25,6 @@ pub(crate) const SET: &str = "insert into sidecars
         segment_uid = case when excluded.kind = 'unread' then sidecars.segment_uid else excluded.segment_uid end,
         text = coalesce(excluded.text, sidecars.text), at = excluded.at";
 
-/// Frozen v1 result-digest compatibility label, not a storage entrypoint.
-/// After `SET` for release ?1: while the shard's texts hold more than ?2 bytes, the oldest texts but ?1's go, just
-/// enough of them; their names and UIDs stay. Soo the newest sidecars always have their text, and the total holds.
-pub(crate) const EVICT: &str = "update sidecars set text = null where release_id in (
-    select release_id from (
-        select release_id, length(cast(text as blob)) as len,
-            sum(length(cast(text as blob))) over (order by at, release_id rows unbounded preceding) as run
-        from sidecars indexed by sidecars_text_at where text is not null and release_id != ?1)
-    where run - len < coalesce((select value from meta where key = 'sidecar_text_bytes'), 0) - ?2)";
-
 /// What a release name read from a sidecar is kept to: a real one is far shorter, and these rows outlive releases
 pub const MAX_NAME: usize = 255;
 

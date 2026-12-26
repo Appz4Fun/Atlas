@@ -36,8 +36,6 @@ pub mod ubb;
 
 /// Where spots are posted.
 pub const SPOT_GROUP: &str = "free.pt";
-/// Where a spot's NZB and image are posted.
-pub const NZB_GROUP: &str = "alt.binaries.ftd";
 
 /// The longest spot XML read: Spotweb skips larger spots as spam, and so does this.
 pub const MAX_XML_BYTES: usize = 50 * 1024;

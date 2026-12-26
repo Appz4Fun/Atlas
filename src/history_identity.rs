@@ -29,7 +29,6 @@ impl std::fmt::Display for HistoryError {
     }
 }
 impl std::error::Error for HistoryError {}
-pub type ImportId = [u8; 32];
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Column {
     Id,
@@ -103,8 +102,5 @@ pub struct Metadata {
 impl Metadata {
     pub fn field(&self, column: Column) -> Option<&Value> {
         self.fields.iter().find(|(c, _)| *c == column).map(|(_, v)| v)
-    }
-    pub fn effective_name(&self) -> Option<&Value> {
-        self.field(Column::Display).filter(|v| !matches!(v, Value::Null)).or_else(|| self.field(Column::Name))
     }
 }

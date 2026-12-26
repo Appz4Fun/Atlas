@@ -358,23 +358,6 @@ pub(crate) fn render_checked(
     NzbBuild { xml, gaps }
 }
 
-/// Count and log an NZB built with gaps. One for a release flagged complete means the flag and the articles disagree.
-pub(crate) fn note_gaps(release: &ReleaseRow, built: &NzbBuild) {
-    if built.complete() {
-        return;
-    }
-    let flag = if release.complete { "complete" } else { "incomplete" };
-    crate::metrics::names::NZB_GAPS.inc(&[("flag", flag)], 1);
-    if release.complete {
-        let first = built.gaps.first().map(describe).unwrap_or_default();
-        eprintln!(
-            "nzb for release {} is flagged complete but {} file(s) miss parts (first: {first})",
-            release.id,
-            built.gaps.len()
-        );
-    }
-}
-
 pub fn render_nzb(release: &ReleaseRow, articles: &[ArticleRow]) -> String {
     render_nzb_in(release, articles, std::slice::from_ref(&release.group_name))
 }

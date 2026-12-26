@@ -138,11 +138,6 @@ impl NntpError {
         matches!(self, NntpError::Reply { code: 430, message } if message.to_lowercase().contains("forward"))
     }
 
-    /// 4xx
-    pub fn is_temporary(&self) -> bool {
-        self.code().is_some_and(|c| (400..500).contains(&c))
-    }
-
     /// 5xx
     pub fn is_permanent(&self) -> bool {
         self.code().is_some_and(|c| (500..600).contains(&c))
@@ -263,11 +258,6 @@ impl TokenBucket {
             state: Mutex::new(BucketState { tokens: burst_bytes, nanos_remainder: 0, last_update: Instant::now() }),
             waiters: Semaphore::new(1),
         }
-    }
-
-    /// Default 750 Mbit/s rate limiter with 10 MB burst buffer.
-    pub fn default_750_mbit() -> Self {
-        Self::new(RATE_750_MBIT, DEFAULT_BURST_BYTES)
     }
 
     pub fn rate_bytes_per_sec(&self) -> u64 {
@@ -450,7 +440,9 @@ enum Ask {
     No,
     Use,
     /// held for its `Drop`
-    Probe(#[allow(dead_code)] Probe),
+    Probe {
+        _guard: Probe,
+    },
 }
 
 /// The one listing asking a server for `XZVER` while it is untried. A probe dropped without an answer either way
@@ -949,17 +941,6 @@ impl Conn {
         Ok(conn)
     }
 
-    pub async fn open_with_limiter(
-        server: &UsenetServer,
-        timeout: Duration,
-        compress: bool,
-        limiter: Arc<TokenBucket>,
-    ) -> Result<Conn> {
-        let mut conn = Conn::open(server, timeout, compress).await?;
-        conn.rate_limiter = limiter;
-        Ok(conn)
-    }
-
     pub fn rate_limiter(&self) -> &Arc<TokenBucket> {
         &self.rate_limiter
     }
@@ -1335,14 +1316,6 @@ impl Conn {
         let line = format!("{code} {message}");
         crate::discovery::ServerClock::parse_nntp_date(&line)
             .ok_or_else(|| NntpError::Protocol(format!("invalid DATE response: {line}")))
-    }
-
-    /// Measures the server's clock skew (`server_utc - local_utc`) in seconds via `DATE`.
-    /// Positive skew means the provider clock runs ahead of UTC (e.g. Giganews `+5.74s`).
-    pub async fn clock_skew_seconds(&mut self) -> Result<f64> {
-        let server_dt = self.server_date_utc().await?;
-        let now = chrono::Utc::now();
-        Ok((server_dt.timestamp_millis() - now.timestamp_millis()) as f64 / 1_000.0)
     }
 
     /// `XZVER` compressed overview fetch (yEnc-encoded deflate/zlib stream) for providers
@@ -2330,14 +2303,6 @@ pub struct Pool {
     rate_limiter: Arc<TokenBucket>,
 }
 
-/// A partition of the unsaved budget dedicated to one storage shard.
-pub struct ShardBudget {
-    pub permits: Arc<Semaphore>,
-    pub cap: usize,
-    pub now: AtomicUsize,
-    pub peak: AtomicUsize,
-}
-
 /// Headers fetched (or on their way) and not saved yet, over every pass on a
 /// pool: what bounds the indexer's memory. A slice takes its article numbers
 /// from it before its XOVER goes out, gives back what didnt come (gaps, an
@@ -2345,11 +2310,8 @@ pub struct ShardBudget {
 struct UnsavedBudget {
     permits: Arc<Semaphore>,
     cap: usize,
-    /// held right now, and the most ever held at once
+    /// headers currently held
     now: AtomicUsize,
-    peak: AtomicUsize,
-    /// per-shard partitioned budgets (crate::store::SHARDS = 8)
-    shards: Vec<Arc<ShardBudget>>,
     /// what backfill, day chunks and sweeps may hold at most (`BULK_SHARE` of the cap): the rest is live's, soo new
     /// posts are never stuck behind old days
     bulk: Arc<Semaphore>,
@@ -2369,24 +2331,11 @@ pub fn unsaved_cap(headers: usize) -> usize {
 impl UnsavedBudget {
     fn new(cap: usize) -> Arc<Self> {
         let cap = unsaved_cap(cap);
-        let per_shard = (cap / crate::store::SHARDS).max(1);
-        let shards = (0..crate::store::SHARDS)
-            .map(|_| {
-                Arc::new(ShardBudget {
-                    permits: Arc::new(Semaphore::new(per_shard)),
-                    cap: per_shard,
-                    now: AtomicUsize::new(0),
-                    peak: AtomicUsize::new(0),
-                })
-            })
-            .collect();
         let bulk_cap = ((cap as f64 * BULK_SHARE) as usize).max(1);
         Arc::new(UnsavedBudget {
             permits: Arc::new(Semaphore::new(cap)),
             cap,
             now: AtomicUsize::new(0),
-            peak: AtomicUsize::new(0),
-            shards,
             bulk: Arc::new(Semaphore::new(bulk_cap)),
             bulk_cap,
         })
@@ -2397,9 +2346,8 @@ impl UnsavedBudget {
 pub struct Unsaved {
     permit: OwnedSemaphorePermit,
     budget: Arc<UnsavedBudget>,
-    shard_info: Option<(Arc<ShardBudget>, OwnedSemaphorePermit)>,
     /// headers held past the room (a slice bigger than the whole budget),
-    /// counted soo `now` and `peak` show what is really held
+    /// counted so `now` shows what is really held
     over: usize,
     /// the slice's place among its pass's `STREAM_SLICES`
     _slot: Option<OwnedSemaphorePermit>,
@@ -2423,23 +2371,9 @@ impl Unsaved {
             self.budget.now.fetch_sub(extra, Ordering::Relaxed);
             drop(back);
         }
-        if let Some((ref sb, ref mut sp)) = self.shard_info {
-            let s_extra = sp.num_permits().saturating_sub(headers);
-            if s_extra > 0
-                && let Some(back) = sp.split(s_extra)
-            {
-                sb.now.fetch_sub(s_extra, Ordering::Relaxed);
-                drop(back);
-            }
-        }
         self.over = headers.saturating_sub(self.permit.num_permits());
         if self.over > 0 {
-            let now = self.budget.now.fetch_add(self.over, Ordering::Relaxed) + self.over;
-            self.budget.peak.fetch_max(now, Ordering::Relaxed);
-            if let Some((ref sb, _)) = self.shard_info {
-                let s_now = sb.now.fetch_add(self.over, Ordering::Relaxed) + self.over;
-                sb.peak.fetch_max(s_now, Ordering::Relaxed);
-            }
+            self.budget.now.fetch_add(self.over, Ordering::Relaxed);
         }
     }
 }
@@ -2449,9 +2383,6 @@ impl Drop for Unsaved {
         // counted down before the permit goes back (right after this), soo
         // `now` never shows more than is held
         self.budget.now.fetch_sub(self.permit.num_permits() + self.over, Ordering::Relaxed);
-        if let Some((ref sb, ref sp)) = self.shard_info {
-            sb.now.fetch_sub(sp.num_permits() + self.over, Ordering::Relaxed);
-        }
     }
 }
 
@@ -2835,56 +2766,9 @@ impl Pool {
         self.unsaved.now.load(Ordering::Relaxed)
     }
 
-    /// the most headers that were ever unsaved at once
-    pub fn unsaved_peak(&self) -> usize {
-        self.unsaved.peak.load(Ordering::Relaxed)
-    }
-
-    /// the cap on headers for a specific shard
-    pub fn shard_max_unsaved(&self, shard: usize) -> usize {
-        self.unsaved.shards.get(shard).map(|s| s.cap).unwrap_or(0)
-    }
-
-    /// headers currently held in a specific shard's budget
-    pub fn shard_unsaved_headers(&self, shard: usize) -> usize {
-        self.unsaved.shards.get(shard).map(|s| s.now.load(Ordering::Relaxed)).unwrap_or(0)
-    }
-
-    /// the most headers ever held in a specific shard's budget at once
-    pub fn shard_unsaved_peak(&self, shard: usize) -> usize {
-        self.unsaved.shards.get(shard).map(|s| s.peak.load(Ordering::Relaxed)).unwrap_or(0)
-    }
-
-    /// Room for a slice of `numbers` article numbers partitioned for `shard`.
-    pub async fn reserve_unsaved_shard(&self, shard: usize, numbers: u64) -> Unsaved {
-        let budget = self.unsaved.clone();
-        let shard_idx = shard.checked_rem(crate::store::SHARDS).unwrap_or(0);
-        if let Some(sb) = budget.shards.get(shard_idx).cloned() {
-            let n = usize::try_from(numbers).unwrap_or(usize::MAX).clamp(1, sb.cap);
-            let shard_permit = sb.permits.clone().acquire_many_owned(n as u32).await.expect("semaphore closed");
-            let s_now = sb.now.fetch_add(n, Ordering::Relaxed) + n;
-            sb.peak.fetch_max(s_now, Ordering::Relaxed);
-
-            let global_n = usize::try_from(numbers).unwrap_or(usize::MAX).clamp(1, budget.cap);
-            let permit = budget.permits.clone().acquire_many_owned(global_n as u32).await.expect("semaphore closed");
-            let now = budget.now.fetch_add(global_n, Ordering::Relaxed) + global_n;
-            budget.peak.fetch_max(now, Ordering::Relaxed);
-            Unsaved { permit, budget, shard_info: Some((sb, shard_permit)), over: 0, _slot: None, bulk: None }
-        } else {
-            self.reserve_unsaved(numbers).await
-        }
-    }
-
-    /// Room for a slice of `numbers` article numbers in the unsaved budget,
-    /// waiting until there is. A slice bigger than the whole budget waits for
-    /// all of it.
-    async fn reserve_unsaved(&self, numbers: u64) -> Unsaved {
-        self.reserve_unsaved_for(numbers, false).await
-    }
-
-    /// `reserve_unsaved`; `bulk` (a pass other than live) also takes its room in the bulk share first, soo old days
-    /// never hold all of the budget
-    async fn reserve_unsaved_for(&self, numbers: u64, bulk: bool) -> Unsaved {
+    /// Reserve room for a slice. Bulk passes also take a share of the bulk
+    /// budget first so they always leave capacity for live work.
+    pub(crate) async fn reserve_unsaved_for(&self, numbers: u64, bulk: bool) -> Unsaved {
         let budget = self.unsaved.clone();
         // a bulk slice never holds more than the bulk share, even one bigger than it (it then holds past its room, as
         // a slice bigger than the whole budget does)
@@ -2896,9 +2780,8 @@ impl Pool {
             None
         };
         let permit = budget.permits.clone().acquire_many_owned(n as u32).await.expect("semaphore closed");
-        let now = budget.now.fetch_add(n, Ordering::Relaxed) + n;
-        budget.peak.fetch_max(now, Ordering::Relaxed);
-        Unsaved { permit, budget, shard_info: None, over: 0, _slot: None, bulk }
+        budget.now.fetch_add(n, Ordering::Relaxed);
+        Unsaved { permit, budget, over: 0, _slot: None, bulk }
     }
 
     pub fn len(&self) -> usize {
@@ -4263,11 +4146,6 @@ impl Pool {
         }
     }
 
-    /// The Message-IDs numbered `start..=end` in `group` on server `i`, by number.
-    pub async fn ids_on(&self, i: usize, group: &str, start: u64, end: u64) -> Result<Vec<(u64, String)>> {
-        Ok(self.xover_on(i, group, start, end).await?.into_iter().map(|o| (o.number, o.message_id)).collect())
-    }
-
     pub(crate) async fn ids_on_with_fetch(
         &self,
         i: usize,
@@ -4383,7 +4261,7 @@ impl Pool {
                 Some(c) if xzver_allowed => self.wants_xzver(&lease.server, c),
                 _ => Ask::No,
             };
-            let probing = matches!(ask, Ask::Probe(_));
+            let probing = matches!(ask, Ask::Probe { .. });
             let wide = end.saturating_sub(start) + 1 >= 2 * MIN_CHUNK;
             let mut requests = 1;
             let (method, r) = if matches!(ask, Ask::No) {
@@ -4528,7 +4406,7 @@ impl Pool {
                     println!("{}: asking for XZVER headers again", server.cfg.host);
                 }
                 *state = Xzver::Probing;
-                Ask::Probe(Probe(server.clone()))
+                Ask::Probe { _guard: Probe(server.clone()) }
             }
         }
     }
@@ -5226,12 +5104,6 @@ pub fn is_highwinds_xzver_hang_host(host: &str) -> bool {
 pub fn decode_xzver_lines(lines: &[Vec<u8>]) -> Result<Vec<Overview>> {
     let inflated = inflate_xzver(lines)?;
     Ok(xzver_rows(&inflated).filter_map(parse_overview).collect())
-}
-
-/// The overview rows of an `XZVER` body as the server compressed them, before any parsing (for the archive).
-pub fn decode_xzver_raw(lines: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
-    let inflated = inflate_xzver(lines)?;
-    Ok(xzver_rows(&inflated).map(<[u8]>::to_vec).collect())
 }
 
 /// The rows of an inflated `XZVER` stream: CR stripped, empty lines and the terminating dot left out.

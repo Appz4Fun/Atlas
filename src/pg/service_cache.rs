@@ -63,15 +63,6 @@ impl Cache {
     pub(crate) fn predb_advance(&self, page_titles: u16) -> Result<super::predb_cache::BuildStatus> {
         self.with(|tx| super::predb_cache::advance_in(tx, page_titles))
     }
-    pub(crate) fn predb_import(
-        &self,
-        source: i64,
-        entries: &[crate::predb::import::Entry],
-        now: i64,
-        cursor: Option<(i64, i64)>,
-    ) -> Result<super::predb_cache::ImportStatus> {
-        self.with(|tx| super::predb_cache::import_in(tx, source, entries, now, cursor))
-    }
     pub(crate) fn title(&self, key: i64) -> Result<Option<TitleRow>> {
         self.with(|tx| title_in(tx, key))
     }
