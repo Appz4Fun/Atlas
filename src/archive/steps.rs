@@ -1712,3 +1712,7 @@ impl Step for ListStep {
         Ok(Outcome { wait_until: xref_again, ..Default::default() })
     }
 }
+
+#[cfg(test)]
+#[path = "steps_tests.rs"]
+mod tests;

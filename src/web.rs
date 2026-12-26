@@ -2849,6 +2849,35 @@ fn seven_z_first_file(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn plan_arguments_and_description_match_the_visible_search() {
+        let mut plan = crate::gemini::Plan {
+            q: "Fixture".into(),
+            cat: "2040".into(),
+            filters: vec!["DV".into(), "Remux".into()],
+            group: "alt.test".into(),
+            sort: "size".into(),
+            dir: "asc".into(),
+            ..Default::default()
+        };
+        let args = super::plan_args(&plan);
+        assert_eq!(args["cat"], "2040");
+        assert_eq!(args["filters"], "DV,Remux");
+        assert!(!args.contains_key("poster"));
+        let text = super::described(&super::Search::from_args(&args));
+        assert!(text.contains("Fixture") && text.contains("alt.test") && text.contains("DV, Remux"), "{text}");
+        assert!(text.ends_with("smallest first"), "{text}");
+
+        plan.cat = "unknown".into();
+        plan.dir = "unknown".into();
+        let args = super::plan_args(&plan);
+        assert!(!args.contains_key("cat"));
+        assert!(super::described(&super::Search::from_args(&args)).ends_with("biggest first"));
+        plan.sort = "unknown".into();
+        let args = super::plan_args(&plan);
+        assert!(!args.contains_key("sort") && !args.contains_key("dir"));
+    }
+
+    #[test]
     fn a_spot_shows_as_a_tag() {
         let t = super::spot_tag("NUKE", "Movie <2026> & co");
         assert!(t.contains(">SPOT</span>") && t.contains("Spotnet spot by NUKE: Movie &lt;2026&gt; &amp; co"), "{t}");
