@@ -4,10 +4,10 @@
 
 A high-performance, self-hosted Usenet indexer, Web UI, and Newznab server written in Rust
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://appz4fun.github.io/assets/cards/atlas-dark.svg">
-  <img src="https://appz4fun.github.io/assets/cards/atlas-light.svg" width="49%" alt="Atlas">
-</picture>
+<a href="https://atlas.xbmc4lyfe.com/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://appz4fun.xbmc4lyfe.com/assets/cards/atlas-dark.svg">
+  <img src="https://appz4fun.xbmc4lyfe.com/assets/cards/atlas-light.svg" width="49%" alt="Atlas Grafana dashboard gallery">
+</picture></a>
 
 [![Rust 1.100.0](https://img.shields.io/badge/Rust-1.100.0-566810?logo=rust&logoColor=white)](https://www.rust-lang.org)
 ![Edition 2024](https://img.shields.io/badge/edition-2024-566810?logo=rust&logoColor=white)
@@ -214,7 +214,7 @@ Where something outside Atlas owns a setting, the page shows it read-only instea
 
 Every page in the Web UI includes a persistent footer displaying the compile-time build metadata (`Atlas - Rust Edition`, authors, latest tag/version, git commit link, copyright year, GPL v3.0 license link, compiled Rust version, UTC compilation timestamp, and Patreon support link).
 
-[htmx](https://htmx.org) (0BSD) is built into the binary from `assets/`, so the page needs no internet access. The look is [Oxide](https://appz4fun.github.io/design-system.html), the design system of RustyGet, in light and dark.
+[htmx](https://htmx.org) (0BSD) is built into the binary from `assets/`, so the page needs no internet access. The look is [Oxide](https://appz4fun.xbmc4lyfe.com/design-system.html), the design system of RustyGet, in light and dark.
 
 ## Newznab API
 
@@ -558,7 +558,7 @@ python3 deploy/grafana/dashboards.py build
 GRAFANA_USER=admin GRAFANA_PASSWORD=... python3 deploy/grafana/dashboards.py push http://grafana:3000
 ```
 
-You can also import them by hand from [`grafana/`](grafana/); `python3 deploy/grafana/dashboards.py export` writes those copies again after a change. The [dashboards page](https://appz4fun.github.io/Atlas/) shows six of them.
+You can also import them by hand from [`grafana/`](grafana/); `python3 deploy/grafana/dashboards.py export` writes those copies again after a change. The [dashboard gallery](https://atlas.xbmc4lyfe.com/) links to all seven exports and shows screenshots of six.
 
 The screenshots come from a real instance, with its address, host name and news server names replaced by placeholders.
 

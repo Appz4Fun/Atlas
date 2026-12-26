@@ -1,0 +1,16 @@
+{
+  "name": "appz4fun-atlas",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "atlas.xbmc4lyfe.com",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./dashboard-site",
+    "html_handling": "auto-trailing-slash"
+  }
+}
