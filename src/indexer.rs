@@ -381,6 +381,7 @@ const MAX_BATCH: usize = 32;
 /// Cursor writes and slice admission retain the original native destination.
 #[derive(Clone)]
 pub struct Db {
+    pub(crate) remux_tiers_only: bool,
     conn: Arc<MainConnection>,
     native: Option<crate::pg::ingest::Native>,
 }
@@ -466,6 +467,7 @@ pub fn shared_postgres_db(
         anyhow::ensure!(version == latest, "native indexer storage requires the current migrated schema");
     }
     Ok(Db {
+        remux_tiers_only: false,
         conn: Arc::new(MainConnection::Postgres(pool.clone())),
         native: Some(crate::pg::ingest::Native::new(pool, limits)?),
     })
@@ -2733,7 +2735,7 @@ async fn parse_and_save(
             anyhow::Ok((releases, skipped))
         }
     };
-    let (mut releases, skipped) =
+    let (mut releases, mut skipped) =
         tokio::task::spawn_blocking(parsing).await.map_err(|e| anyhow!("parse task failed: {e}"))??;
     crate::profile::PARSE.add_since(t);
     crate::profile::Load::add_since(&crate::profile::LOAD.parse_ns, t);
@@ -2753,6 +2755,11 @@ async fn parse_and_save(
     let mut bytes = 0;
     for (i, release) in releases.iter_mut().enumerate() {
         release.display_name = names.get(i).cloned().flatten();
+    }
+    if db.remux_tiers_only {
+        skipped += crate::remux::retain(&mut releases);
+    }
+    for release in &mut releases {
         release.complete = is_complete(&release.articles);
         release.group = group.to_string();
         release.poster = release.articles[0].author.clone();
@@ -3054,6 +3061,7 @@ mod tests {
             .unwrap(),
         );
         let db = Db {
+            remux_tiers_only: false,
             conn: Arc::new(MainConnection::Postgres(pg.clone())),
             native: Some(crate::pg::ingest::Native::new(pg, PgWriteLimits::default()).unwrap()),
         };

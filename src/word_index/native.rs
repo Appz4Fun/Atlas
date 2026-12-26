@@ -87,6 +87,9 @@ pub(crate) struct Changes {
 /// Build pages/count are one authenticated immutable source epoch; changes
 /// are compare-version receipts from its owning native queue.
 pub(crate) trait SearchSource {
+    fn remux_tiers_only(&self) -> bool {
+        false
+    }
     fn stamp(&mut self) -> Result<[u8; 32]>;
     fn pending(&mut self) -> Result<bool>;
     fn visible_rows(&mut self, ids: &[i64], budget: Budget) -> Result<Vec<ReleaseRow>>;
@@ -669,7 +672,7 @@ impl WordIndex {
             Self::numeric_workspace(&searcher, budget.rows)? <= budget.bytes,
             "native membership collector exceeds admission"
         );
-        let mut query = self.query_in(&searcher, words, filter, tags, PREFIX_POSTINGS);
+        let mut query = self.query_in(&searcher, words, filter, &scoped_tags(source, tags), PREFIX_POSTINGS);
         if let Some(group) = group {
             query = Box::new(BooleanQuery::new(vec![
                 (Occur::Must, query),
@@ -719,7 +722,7 @@ impl WordIndex {
             Self::numeric_workspace(&searcher, span)? <= budget.bytes,
             "native numeric collector exceeds request admission"
         );
-        let mut query = self.query_in(&searcher, words, filter, tags, PREFIX_POSTINGS);
+        let mut query = self.query_in(&searcher, words, filter, &scoped_tags(source, tags), PREFIX_POSTINGS);
         if let Some(group) = group {
             let scoped = TermQuery::new(Term::from_field_text(self.fields.group, group), IndexRecordOption::Basic);
             query = Box::new(BooleanQuery::new(vec![(Occur::Must, query), (Occur::Must, Box::new(scoped))]));
@@ -742,7 +745,19 @@ impl WordIndex {
         if !words.trim().is_empty() {
             self.native_catch_up(source.pending()?);
         }
-        self.count_indexed(words, filter, tags)
+        let scoped = scoped_tags(source, tags);
+        self.count_indexed(words, filter, &scoped)
+    }
+}
+
+// Apply the scope before counting and paging, including facet counts.
+fn scoped_tags<'a>(source: &impl SearchSource, tags: &'a [&'a str]) -> std::borrow::Cow<'a, [&'a str]> {
+    if source.remux_tiers_only() {
+        let mut scoped = tags.to_vec();
+        scoped.push(crate::remux::TAG);
+        std::borrow::Cow::Owned(scoped)
+    } else {
+        std::borrow::Cow::Borrowed(tags)
     }
 }
 

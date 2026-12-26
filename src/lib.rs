@@ -61,6 +61,7 @@ pub mod ptt;
 pub mod raw_store;
 pub mod release_info;
 pub mod release_tags;
+mod remux;
 pub mod repair;
 pub mod repost_split;
 pub mod sab;

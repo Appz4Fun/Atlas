@@ -174,6 +174,7 @@ pub struct Config {
     pub servers: Vec<UsenetServer>,
     pub group: String,
     pub groups: Vec<String>,
+    pub remux_tiers_only: bool,
     pub index_mode: String,
     pub api_port: Option<u16>,
     pub api_host: String,
@@ -896,9 +897,33 @@ impl ArticleStoreConfig {
     }
 }
 
+fn remux_mode(root: &Value) -> bool {
+    root.get("remux_tiers_only").and_then(as_bool).unwrap_or(false)
+}
+
+pub(crate) fn remux_tiers_only() -> bool {
+    read_file().as_ref().is_some_and(remux_mode)
+}
+
+// Never let an unlimited age or a day-sized segment defeat rolling
+// retention in remux mode. Preserve shorter operator-selected windows.
+fn remux_hours(hours: f64) -> f64 {
+    if hours > 0.0 { hours.min(8.0) } else { 8.0 }
+}
+
+fn article_settings(root: &Value) -> ArticleStoreConfig {
+    let mut cfg = ArticleStoreConfig::from_value(root.get("article_store"));
+    if remux_mode(root) {
+        cfg.retention_hours = remux_hours(cfg.retention_hours);
+        cfg.segment_hours = cfg.segment_hours.min(1.0);
+        cfg.sweep_interval_secs = cfg.sweep_interval_secs.min(60);
+    }
+    cfg
+}
+
 /// The file's `article_store` object: no keyring.
 pub fn article_store_config() -> ArticleStoreConfig {
-    read_file().map_or_else(ArticleStoreConfig::default, |v| ArticleStoreConfig::from_value(v.get("article_store")))
+    read_file().as_ref().map_or_else(ArticleStoreConfig::default, article_settings)
 }
 
 fn parse_positive_hours(v: Option<&Value>) -> Option<f64> {
@@ -976,7 +1001,16 @@ pub fn retention_config() -> RetentionConfig {
 /// How long the header store keeps a segment file after its last write (`header_store.retention_hours`, default 8;
 /// 0 or less keeps everything). Read apart from `HeaderStoreConfig` so a change doesn't restart the indexer's store.
 pub fn header_store_retention() -> Option<std::time::Duration> {
-    header_store_retention_from(read_file().as_ref().and_then(|v| v.get("header_store")))
+    header_retention(&read_file().unwrap_or_default())
+}
+
+fn header_retention(root: &Value) -> Option<std::time::Duration> {
+    let table = root.get("header_store");
+    if remux_mode(root) {
+        let hours = table.and_then(|t| t.get("retention_hours")).and_then(as_f64).unwrap_or_default();
+        return Some(std::time::Duration::from_secs_f64(remux_hours(hours) * 3600.0));
+    }
+    header_store_retention_from(table)
 }
 
 fn header_store_retention_from(v: Option<&Value>) -> Option<std::time::Duration> {
@@ -990,7 +1024,9 @@ fn header_store_retention_from(v: Option<&Value>) -> Option<std::time::Duration>
 /// Sub-day segment bucket duration in seconds for the header store (`header_store.segment_hours`, default 1.0h,
 /// clamped 5m..=12h). Read apart from `HeaderStoreConfig` so its shape remains invariant.
 pub fn header_store_segment_secs() -> i64 {
-    header_store_segment_secs_from(read_file().as_ref().and_then(|v| v.get("header_store")))
+    let root = read_file().unwrap_or_default();
+    let secs = header_store_segment_secs_from(root.get("header_store"));
+    if remux_mode(&root) { secs.min(3600) } else { secs }
 }
 
 fn header_store_segment_secs_from(v: Option<&Value>) -> i64 {
@@ -1442,6 +1478,7 @@ impl Default for Config {
             servers: Vec::new(),
             group: String::new(),
             groups: Vec::new(),
+            remux_tiers_only: false,
             index_mode: "dynamic".into(),
             api_port: None,
             api_host: DEFAULT_API_HOST.into(),
@@ -1584,11 +1621,21 @@ impl Config {
 
     /// groups the indexer should walk, falls back to the single `group` field
     pub fn tracked_groups(&self) -> Vec<String> {
-        let groups: Vec<String> =
+        let mut groups: Vec<String> =
             self.groups.iter().filter(|g| !g.is_empty() && !crate::filters::group_blocked(g)).cloned().collect();
 
         if groups.is_empty() && !self.group.is_empty() && !crate::filters::group_blocked(&self.group) {
-            return vec![self.group.clone()];
+            groups.push(self.group.clone());
+        }
+        if self.remux_tiers_only {
+            let mut seen = std::collections::HashSet::new();
+            groups.extend(
+                include_str!("remux_groups.txt")
+                    .lines()
+                    .filter(|g| !g.is_empty() && !crate::filters::group_blocked(g))
+                    .map(str::to_owned),
+            );
+            groups.retain(|g| seen.insert(g.to_ascii_lowercase()));
         }
 
         groups
@@ -1624,6 +1671,7 @@ impl Config {
         let mut cfg = Config {
             servers,
             group: s("group"),
+            remux_tiers_only: remux_mode(v),
             groups: v
                 .get("groups")
                 .and_then(Value::as_array)
@@ -1983,6 +2031,9 @@ fn config_value(
 
     out.insert("group".into(), json!(cfg.group));
     out.insert("groups".into(), json!(cfg.groups.iter().filter(|g| !g.is_empty()).collect::<Vec<_>>()));
+    if cfg.remux_tiers_only || out.contains_key("remux_tiers_only") {
+        out.insert("remux_tiers_only".into(), json!(cfg.remux_tiers_only));
+    }
     out.insert("index_mode".into(), json!(cfg.index_mode));
 
     if let Some(port) = api_port {
@@ -2804,6 +2855,36 @@ mod tests {
         assert!(managed_keys_of(None).is_empty());
         assert!(managed_keys_of(Some(" , ")).is_empty());
         assert_eq!(managed_keys_of(Some("api_key, Groups ,parallel_groups")), ["api_key", "groups", "parallel_groups"]);
+    }
+
+    #[test]
+    fn remux_scope_round_trip_preserves_custom_groups_and_shorter_windows() {
+        let mut root = json!({"group":"custom.group", "article_store":{"retention_hours":0,"segment_hours":4,"sweep_interval_secs":800}, "header_store":{"retention_hours":0}});
+        assert_eq!(Config::from_value(&root).tracked_groups(), ["custom.group"]);
+        assert_eq!(article_settings(&root).retention_hours, 0.0);
+        assert_eq!(header_retention(&root), None);
+        root["remux_tiers_only"] = json!(true);
+        let config = Config::from_value(&root);
+        assert_eq!(config.tracked_groups()[0], "custom.group");
+        let a = article_settings(&root);
+        assert_eq!((a.retention_hours, a.segment_hours, a.sweep_interval_secs), (8.0, 1.0, 60));
+        assert_eq!(header_retention(&root).unwrap().as_secs(), 28800);
+        root["article_store"]["retention_hours"] = json!(2.5);
+        root["header_store"]["retention_hours"] = json!(3);
+        assert_eq!(article_settings(&root).retention_hours, 2.5);
+        assert_eq!(header_retention(&root).unwrap().as_secs(), 10800);
+        let (value, _) = config_value(&config, None, false, &no_store);
+        let mut back = Config::from_value(&value);
+        assert!(back.remux_tiers_only);
+        assert_eq!(back.groups, ["custom.group"]);
+        back.groups.extend(["ALT.BINARIES.FLOWED".into(), "alt.binaries.flowed".into()]);
+        let tracked = back.tracked_groups();
+        assert_eq!(tracked.len(), 83);
+        assert!(tracked.iter().any(|g| g == "alt.binaries.wtfnzb.novemeber"));
+        assert!(tracked.iter().all(|g| !crate::filters::group_blocked(g)));
+        back.remux_tiers_only = false;
+        let (value, _) = config_value(&back, Some(value), false, &no_store);
+        assert!(!Config::from_value(&value).remux_tiers_only);
     }
 
     /// The settings pages edit these; the file has to take them and give them back.

@@ -78,11 +78,24 @@ impl ReadView<'_> {
         let mut ids = Vec::with_capacity(limit);
         'pages: loop {
             self.before_query()?;
-            let descriptors=self.tx.borrow_mut().query("select r.id,case when octet_length(r.group_name)<=$6 then r.group_name else null::text end
+            let descriptors = self.tx.borrow_mut().query(
+                &format!(
+                    "select r.id,case when octet_length(r.group_name)<=$6 then r.group_name else null::text end
                 from releases r left join release_category c on c.release_id=r.id
                 where ($1::bigint is null or r.id<$1) and ($2 or c.category=any($3) or($4 and c.release_id is null))
-                and (r.display_name is not null or(not r.is_obfuscated and(length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))
-                order by r.id desc limit $5",&[&before,&cats.is_none(),&leaves,&uncategorized,&i64::try_from(page_size)?,&(crate::filters::MAX_GROUP_NAME as i32)])?;
+                and {}
+                order by r.id desc limit $5",
+                    self.visibility()
+                ),
+                &[
+                    &before,
+                    &cats.is_none(),
+                    &leaves,
+                    &uncategorized,
+                    &i64::try_from(page_size)?,
+                    &(crate::filters::MAX_GROUP_NAME as i32),
+                ],
+            )?;
             let count = descriptors.len();
             if count == 0 {
                 break;
@@ -129,11 +142,12 @@ impl ReadView<'_> {
         let queries=["tvdb_id","tvmaze_id","trakt_id","tmdb_id","imdb_id","tvrage_id"].iter().enumerate().map(|(at,column)|format!(
             "(select release_id from(select release_id,kind,season,episode,episode_last from media_release where {column}=${} order by release_id desc limit 200000) scanned
                 where kind=$7 and($8::bigint is null or season=$8) and($9::bigint is null or(episode<=$9 and coalesce(episode_last,episode)>=$9)) limit 20000)",at+1)).collect::<Vec<_>>().join(" union ");
-        let sql=format!("with matches as({queries}) select r.id,case when octet_length(r.group_name)<=$15 and
-            (r.display_name is not null or(not r.is_obfuscated and(length(r.name)<16 or r.name collate \"C\" ~ '[^A-Za-z0-9]')))
-            then r.group_name else null::text end from matches m join releases r on r.id=m.release_id
+        let sql = format!(
+            "with matches as({queries}) select r.id,case when octet_length(r.group_name)<=$15 then r.group_name else null::text end from matches m join releases r on r.id=m.release_id
             left join release_category c on c.release_id=r.id where ($10::bigint is null or r.id<$10)
-            and($11 or c.category=any($12) or($13 and c.release_id is null)) order by r.id desc limit $14");
+            and {} and($11 or c.category=any($12) or($13 and c.release_id is null)) order by r.id desc limit $14",
+            self.visibility()
+        );
         let kind = query.kind as i64;
         let leaves = cats.map_or(Vec::new(), |filter| filter.leaves.clone());
         let uncategorized = cats.is_some_and(|filter| filter.uncategorized);
