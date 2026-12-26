@@ -12,6 +12,7 @@ use crate::config::{Config, get_api_key};
 use crate::dates::pub_date;
 use crate::ui;
 pub(crate) mod fresh;
+pub(crate) mod lookup;
 
 const WORKERS: usize = 4;
 
@@ -447,6 +448,8 @@ fn respond_with_assets(
     let span = crate::metrics::span(endpoint.function);
     let resp = if crate::config::checked_storage_config().as_ref().ok() != Some(storage) {
         fresh::unavailable()
+    } else if path == "/api/v1/overviews" {
+        lookup::handle(&mut request, api_key, storage)
     } else if is_get {
         crate::web::get_with_storage_and_assets(path, query, cookies.as_deref(), &base, api_key, storage, assets)
             .unwrap_or_else(|| handle_with_storage(path, query, &base, api_key, storage))
