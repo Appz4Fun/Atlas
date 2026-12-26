@@ -21,6 +21,25 @@ fn run(future: impl Future<Output = ()>) {
 }
 
 #[test]
+fn fragmented_and_buffered_lines_charge_only_the_current_reply() {
+    run(async {
+        let reply = b"220 article\r\n..dot\r\n\nfoo\r\r\n.\r\n";
+        for capacity in 1..=reply.len() + 12 {
+            let (client, mut peer) = tokio::io::duplex(256);
+            peer.write_all(reply).await.unwrap();
+            peer.write_all(b"223 next\r\n").await.unwrap();
+            let mut conn = Conn::over(Box::new(client), Duration::from_secs(1));
+            conn.io = BufReader::with_capacity(capacity, conn.io.into_inner());
+            let raw = conn.article_raw("<owned@test>", 11).await.unwrap().unwrap();
+            assert_eq!(raw, b".dot\n\nfoo\r\n");
+            assert_eq!((conn.wire, conn.text), (reply.len() as u64, reply.len() as u64));
+            assert!(!conn.poisoned);
+            assert_eq!(conn.read_line_capped(16).await.unwrap().unwrap(), b"223 next");
+        }
+    });
+}
+
+#[test]
 fn capped_body_admits_joined_output_before_return_and_poisons_overflow() {
     run(async {
         let (mut conn, server) = response(b"222 body\r\nabcdefghijklmnop\r\nqrstuvwxyzABCDEF\r\n.\r\n".to_vec()).await;

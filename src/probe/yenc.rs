@@ -89,7 +89,7 @@ pub fn split_article(raw: &[u8]) -> RawArticle {
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut lines = Vec::new();
     let mut in_body = false;
-    for line in raw.split(|b| *b == b'\n') {
+    for line in nntp_rs::bytes::split_lf(raw) {
         if lines.len() >= MAX_LINES {
             break;
         }
