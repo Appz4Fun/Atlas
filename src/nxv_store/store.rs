@@ -24,8 +24,8 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use nntp_xover_engine::container::{BlockMeta, MAX_BLOCK_ROWS, NxvBlockBuilder};
-use nntp_xover_engine::date::parse_rfc2822_to_epoch;
+use nntp_rs::xover::container::{BlockMeta, MAX_BLOCK_ROWS, NxvBlockBuilder};
+use nntp_rs::xover::date::parse_rfc2822_to_epoch;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 use super::recovery_read::{ReadKind, RecoveryReadPacer, RecoveryReader};

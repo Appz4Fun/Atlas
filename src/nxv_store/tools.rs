@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use nntp_xover_engine::container::NxvBlockView;
-use nntp_xover_engine::streamer::{NxvRangeCursor, XoverStreamScratch};
+use nntp_rs::xover::container::NxvBlockView;
+use nntp_rs::xover::streamer::{NxvRangeCursor, XoverStreamScratch};
 
 use super::store::{DAY, KeepSet, Store, StoreConfig};
 

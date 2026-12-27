@@ -31,8 +31,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use nntp_xover_engine::container::NxvBlockView;
-use nntp_xover_engine::streamer::FieldCursor;
+use nntp_rs::xover::container::NxvBlockView;
+use nntp_rs::xover::streamer::FieldCursor;
 
 use super::store::{DAY, Store};
 use super::sync::{full_flush, sync_all_durable};
@@ -844,8 +844,7 @@ impl Linker {
                                 continue;
                             }
                             // hashed as the release's message-id string is (`Found::ids`), soo a non-UTF-8 id matches
-                            let h =
-                                nntp_xover_engine::msgid_index::msgid_hash(String::from_utf8_lossy(msgid).as_bytes());
+                            let h = nntp_rs::xover::msgid_index::msgid_hash(String::from_utf8_lossy(msgid).as_bytes());
                             if self.ids.contains(h) {
                                 stats.already_linked += 1;
                                 continue;
@@ -1113,7 +1112,7 @@ impl Linker {
         let ids = releases
             .iter()
             .flat_map(|r| r.articles.iter())
-            .map(|a| nntp_xover_engine::msgid_index::msgid_hash(a.message_id.as_bytes()))
+            .map(|a| nntp_rs::xover::msgid_index::msgid_hash(a.message_id.as_bytes()))
             .collect();
         Ok(Some(Found { releases, ids, lines, state, hours: span, stats }))
     }

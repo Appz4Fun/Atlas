@@ -36,7 +36,7 @@ pub(crate) fn bucket_key(unix_ts: i64, span_secs: i64) -> SegmentKey {
 pub(crate) fn segment_name(key: SegmentKey) -> String {
     let days = key.start_ts.div_euclid(86_400);
     let rem = key.start_ts.rem_euclid(86_400);
-    let (y, m, d) = nntp_xover_engine::date::civil_from_days(days);
+    let (y, m, d) = nntp_rs::xover::date::civil_from_days(days);
     let hh = rem / 3600;
     let mm = (rem % 3600) / 60;
     let ss = rem % 60;
@@ -62,8 +62,8 @@ pub(crate) fn parse_segment_name(stem: &str) -> Option<SegmentKey> {
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    let days = nntp_xover_engine::date::days_from_civil(y, m, d);
-    if nntp_xover_engine::date::civil_from_days(days) != (y, m, d) {
+    let days = nntp_rs::xover::date::days_from_civil(y, m, d);
+    if nntp_rs::xover::date::civil_from_days(days) != (y, m, d) {
         return None;
     }
     if let Some(rest) = time_str.strip_suffix('m')

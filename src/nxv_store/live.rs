@@ -492,8 +492,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn sample_linker_row_share_of_live_day_files() {
-        use nntp_xover_engine::container::NxvBlockView;
-        use nntp_xover_engine::streamer::{NxvRangeCursor, XoverStreamScratch};
+        use nntp_rs::xover::container::NxvBlockView;
+        use nntp_rs::xover::streamer::{NxvRangeCursor, XoverStreamScratch};
         use std::io::Read;
         let Ok(paths) = std::env::var("ATLAS_NXV_SAMPLE") else { return };
         let want: usize = std::env::var("ATLAS_NXV_SAMPLE_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(64);

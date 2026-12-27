@@ -290,7 +290,7 @@ impl<'g> Collections<'g> {
     /// with its digits gone, has the poster and the day in it too.
     pub fn of(&mut self, article: &Article, parsed: &ParsedSubject) -> Option<String> {
         // Use the shared archive stem, even when posters and part totals differ.
-        if parsed.mirrored_archive_parts {
+        if parsed.token_archive {
             return None;
         }
         let base = subject_base(&article.subject);
@@ -585,6 +585,27 @@ mod tests {
         let real = format!(r#"{:032x} [02/71] - "{stem}.part02.rar" yEnc (1/3)"#, 42);
         let parsed = crate::parser::parse_subject(&real).unwrap();
         assert_eq!((parsed.file_index, parsed.file_total), (Some(2), Some(71)));
+    }
+
+    #[test]
+    fn assembly_genuine_file_and_segment_totals_can_coincide() {
+        let stem = "0123456789abcdef01234567";
+        let group = "alt.binaries.boneless";
+        let mut articles = Vec::new();
+        for file in 1..=3 {
+            for part in 1..=3 {
+                let subject = format!(r#"{:032x} [{file:02}/03] - "{stem}.part{file:02}.rar" yEnc ({part}/3)"#, 42);
+                let article = art(&subject, "poster");
+                let batch = group_articles(group, vec![article.clone()]);
+                assert_eq!(batch.keys().next().unwrap(), stem);
+                articles.push(article);
+            }
+            let grouped = group_articles(group, articles.clone());
+            assert_eq!(grouped.len(), 1);
+            let release = &grouped[stem];
+            assert_eq!(release.articles.iter().filter_map(|a| a.file_total).max(), Some(3));
+            assert_eq!(is_complete(&release.articles), file == 3);
+        }
     }
 
     #[test]

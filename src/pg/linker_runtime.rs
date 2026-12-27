@@ -875,7 +875,7 @@ mod tests {
             let state = dir.path().join("_state");
             std::fs::create_dir_all(&state).unwrap();
             std::fs::write(state.join("linker.rec"), "L\t-14\t100\nC\t1\t1\ta.example\nE\n").unwrap();
-            let hash = nntp_xover_engine::msgid_index::msgid_hash(b"<part1@ngPost>");
+            let hash = nntp_rs::xover::msgid_index::msgid_hash(b"<part1@ngPost>");
             std::fs::write(state.join("links.rec"), format!("I\t120000\t{hash:x}\n")).unwrap();
             let database: String =
                 schema.pool.get().unwrap().query_one("select current_database()", &[]).unwrap().get(0);

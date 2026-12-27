@@ -33,8 +33,8 @@ pub struct Article {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedSubject {
-    /// The bracket counter duplicates yEnc segments and the prefix varies per file.
-    pub mirrored_archive_parts: bool,
+    /// Token-prefixed archive with a shared hexadecimal filename stem.
+    pub token_archive: bool,
     pub filename: String,
     pub release_name: String,
     pub part: i64,
@@ -142,7 +142,7 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
             return None;
         }
         return Some(ParsedSubject {
-            mirrored_archive_parts: false,
+            token_archive: false,
             release_name: strip_release_suffixes(&c[1]),
             filename: format!("{}.part{index:05}", &c[1]),
             part,
@@ -159,7 +159,7 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
         }
         let filename = c[1].to_string();
         return Some(ParsedSubject {
-            mirrored_archive_parts: false,
+            token_archive: false,
             release_name: strip_release_suffixes(&filename),
             filename,
             part,
@@ -204,9 +204,11 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
     static TOKEN_ARCHIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)^[a-f0-9]{32} \[\d+/\d+\] - "[a-f0-9]{24}\.(?:part\d+\.rar|(?:vol\d+\+\d+\.)?par2)" yEnc \(\d+/\d+\)$"#).unwrap()
     });
-    let mirrored_archive_parts =
-        file_index == Some(part) && file_total == Some(total_parts) && TOKEN_ARCHIVE.is_match(subject.trim());
-    if mirrored_archive_parts {
+    // All segments must choose the same key even if a real file counter
+    // coincides with just one part. Nonmatching parts supply the real total
+    // to the release writer, which folds the maximum across batches.
+    let token_archive = file_index.is_some() && TOKEN_ARCHIVE.is_match(subject.trim());
+    if token_archive && file_index == Some(part) && file_total == Some(total_parts) {
         file_index = None;
         file_total = None;
     }
@@ -217,7 +219,7 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
         release_name = format!("{release_name} [{total}]");
     }
 
-    Some(ParsedSubject { mirrored_archive_parts, filename, release_name, part, total_parts, file_index, file_total })
+    Some(ParsedSubject { token_archive, filename, release_name, part, total_parts, file_index, file_total })
 }
 
 /// Posts where every file is a single article with only a `[n/m]` counter
