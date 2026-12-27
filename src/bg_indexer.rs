@@ -1243,11 +1243,21 @@ async fn named_task(name: String, since: Arc<OnceLock<Instant>>, fut: impl std::
     }
 }
 
-/// Keeps `Scheduler::media` to what the counts say (see `repair::count_media_every`).
-async fn follow_media(sched: Arc<Scheduler>, db: Db) {
+// Split uploads need these busy groups before the other groups' headers expire.
+// The scheduler still checks membership, provider eligibility and its media worker cap.
+fn media_priority(mut groups: Vec<String>, remux_only: bool) -> Vec<String> {
+    if remux_only {
+        let busy = ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf"];
+        groups.retain(|g| !busy.contains(&g.as_str()));
+        groups.splice(..0, busy.map(String::from));
+    }
+    groups
+}
+
+async fn follow_media(sched: Arc<Scheduler>, db: Db, remux_only: bool) {
     while !sched.stopping() {
         match crate::indexer::on_db(&db, |conn| Ok(crate::chunks::media_groups(conn)?)).await {
-            Ok(media) => *sched.media.write().unwrap() = media,
+            Ok(media) => *sched.media.write().unwrap() = media_priority(media, remux_only),
             Err(e) => ui::warn(&format!("couldnt read which groups big releases come from: {e:#}")),
         }
         nap(MEDIA_EVERY, || sched.stopping()).await;
@@ -1601,7 +1611,10 @@ async fn run_servers(
             config.postprocess.settle_secs,
         )
     ));
-    tasks.spawn(named!("native media group priority".into(), follow_media(sched.clone(), db.clone())));
+    tasks.spawn(named!(
+        "native media group priority".into(),
+        follow_media(sched.clone(), db.clone(), config.remux_tiers_only)
+    ));
     for &(server, count) in &plan {
         for _ in 0..count {
             tasks.spawn(named!(
@@ -2120,6 +2133,16 @@ fn index(config: Config, stop: Arc<AtomicBool>, native: NativeRuntime) -> i32 {
 mod tests {
     use super::*;
     use crate::pg::sql::Sql;
+
+    #[test]
+    fn remux_priority_keeps_learned_groups_without_double_counting_workers() {
+        let learned = vec!["one".to_owned(), "alt.binaries.misc".to_owned(), "two".to_owned()];
+        assert_eq!(media_priority(learned.clone(), false), learned);
+        assert_eq!(
+            media_priority(learned, true),
+            ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf", "one", "two"]
+        );
+    }
 
     #[test]
     #[ignore = "requires an explicit isolated ATLAS_PG_TEST_URL"]
