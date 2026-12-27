@@ -23,7 +23,7 @@ struct Dispatch {
     runner: Arc<Runner>,
     lanes: Arc<LaneCounters>,
     walk: Mutex<super::super::bodies::TokenBucket>,
-    database_turn: AtomicI64,
+    database_turn: Mutex<i64>,
     network_turn: AtomicI64,
     par2_ready: AtomicBool,
     par2_maintenance_reported: AtomicBool,
@@ -133,7 +133,7 @@ impl Workers {
             runner,
             lanes: lanes.clone(),
             walk: Mutex::new(super::super::bodies::TokenBucket::new()),
-            database_turn: AtomicI64::new(0),
+            database_turn: Mutex::new(0),
             network_turn: AtomicI64::new(0),
             par2_ready: AtomicBool::new(false),
             par2_maintenance_reported: AtomicBool::new(false),
@@ -233,10 +233,22 @@ impl Dispatch {
             if !self.cache_ready()? {
                 continue;
             }
-            let turn = self.database_turn.fetch_add(1, Ordering::Relaxed);
-            let claims = queue.claim_scheduled(now(), 1, 3600, turn, self.runner.config.remux_tiers_only)?;
+            // Claim writers already serialize against NET on the owner. Keep
+            // the turn with the claim so two partial batches cannot overlap
+            // their shares. No lock is held across Step reads or settlement.
+            let claims = {
+                let mut turn = self.database_turn.lock().map_err(|_| anyhow::anyhow!("native DB scheduler ended"))?;
+                let claims = queue.claim_batch(now(), 8, 3600, *turn, self.runner.config.remux_tiers_only)?;
+                *turn = (*turn + claims.len() as i64) % 4;
+                claims
+            };
             let mut worked = false;
             for claim in claims {
+                // Joined shutdown releases unstarted leases for this epoch.
+                // On failure the next owner fences and recovers them instead.
+                if owner.stop.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
                 self.lanes.queue_taken.fetch_add(1, Ordering::Relaxed);
                 let settled = self.runner.database(&claim, claim.redo_mask(), now())?.settle(&queue, &claim, now())?;
                 if claim.is_walk() && settled == Settlement::Applied {

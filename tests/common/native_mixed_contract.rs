@@ -57,6 +57,7 @@ fn a_walks_request_waits_for_a_release_still_settling() {
 fn fixture_child() {
     let case = std::env::var("ATLAS_NATIVE_MIXED_CASE").expect("select retained native parent oracle");
     match case.as_str() {
+        "paced" | "saturated" => fixture::throughput::measure(case == "paced"),
         "visible" => visible(),
         "name-bits" => name_bits(),
         "name-later" => name_later(),
@@ -394,4 +395,11 @@ fn worker_restart() {
     );
     stage.finish().unwrap();
     assert_eq!(f.runtime().owner.failure(), None);
+}
+
+#[test]
+#[ignore = "release benchmark with isolated ATLAS_PG_TEST_URL"]
+fn native_db_throughput() {
+    fixture::run_child("saturated");
+    fixture::run_child("paced");
 }

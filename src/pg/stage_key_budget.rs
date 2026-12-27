@@ -107,7 +107,7 @@ fn owned_select_error(error: postgres::Error) -> anyhow::Error {
     }
 }
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn keys_snapshot(
         &self,
         id: i64,

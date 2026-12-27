@@ -119,7 +119,7 @@ impl<T: Ord> Par2Names<T> {
     }
 }
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn archive_requires_password_list(&self, id: i64) -> Result<bool> {
         self.read(|tx| password_list(tx, id))
     }

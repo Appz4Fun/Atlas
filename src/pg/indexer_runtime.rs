@@ -76,10 +76,11 @@ const READER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Statement timeout of the reader's own epoch proofs.
 const READER_PROOF_TIMEOUT: &str = "10s";
 
-/// The ownership lock and every cursor/catalog write use this same session.
+/// The original session owns the exclusive lock. Helper writes are fenced on its epoch.
 /// A lost session cannot continue writing through a different pooled client.
 pub(crate) struct Owner {
     client: Mutex<Option<postgres::Client>>,
+    pub(crate) schedule: super::release_writer::Schedule,
     admission: Admission,
     pub(crate) stop: Arc<AtomicBool>,
     accepting: AtomicBool,
@@ -93,7 +94,12 @@ pub(crate) struct Owner {
     readers: std::sync::OnceLock<Arc<super::Pool>>,
     /// Read-only transactions run on `readers` (`read_only`), counted for tests and diagnostics.
     reader_reads: std::sync::atomic::AtomicU64,
+    stage_writers: std::sync::OnceLock<StageWriters>,
 }
+
+#[path = "stage_writers.rs"]
+mod stage_writers;
+use stage_writers::StageWriters;
 
 /// Ingestion takes up to `INGEST_TURNS` turns, then a waiting ordinary one. Within each ordinary turn,
 /// service/control and scheduler selection alternate, FIFO within each queue.
@@ -224,6 +230,7 @@ impl Owner {
     pub(crate) fn new(client: postgres::Client) -> Self {
         Self {
             client: Mutex::new(Some(client)),
+            schedule: Default::default(),
             admission: Admission::default(),
             stop: Arc::new(AtomicBool::new(false)),
             accepting: AtomicBool::new(true),
@@ -234,6 +241,7 @@ impl Owner {
             epoch: None,
             readers: std::sync::OnceLock::new(),
             reader_reads: std::sync::atomic::AtomicU64::new(0),
+            stage_writers: std::sync::OnceLock::new(),
         }
     }
 
@@ -360,38 +368,53 @@ impl Owner {
     /// the attempt, anything else fails the owner.
     #[track_caller]
     pub(crate) fn read_only<T>(&self, work: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T>) -> Result<T> {
-        fn start(client: &mut postgres::Client) -> Result<postgres::Transaction<'_>, postgres::Error> {
-            client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()
-        }
-        let on_owner = |work: Box<dyn FnOnce(&mut postgres::Transaction<'_>) -> Result<T> + '_>| {
-            self.with(|client| {
-                let mut tx = start(client)?;
+        self.with_optional_reader(|reader| match reader {
+            Some(tx) => work(tx),
+            None => self.with(|client| {
+                let mut tx = client
+                    .build_transaction()
+                    .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                    .read_only(true)
+                    .start()?;
                 let value = work(&mut tx)?;
                 tx.commit()?;
                 Ok(value)
-            })
-        };
+            }),
+        })
+    }
+
+    /// A database visit can share the two reader proofs across many Steps. Never
+    /// run the whole visit under the owner mutex: Steps take their own owner turns.
+    #[track_caller]
+    pub(crate) fn with_optional_reader<T>(
+        &self,
+        work: impl FnOnce(Option<&mut postgres::Transaction<'_>>) -> Result<T>,
+    ) -> Result<T> {
         let (Some(pool), Some(epoch)) = (self.readers.get(), self.epoch.as_ref()) else {
-            return on_owner(Box::new(work));
+            return work(None);
         };
         if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
             return Err(AttemptEnded.into());
         }
         let Ok(mut client) = pool.get_before(std::time::Instant::now() + READER_WAIT) else {
-            return on_owner(Box::new(work));
+            return work(None);
         };
         let caller = caller_diagnostic();
         let result = (|| {
             if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
                 return Err(AttemptEnded.into());
             }
-            let mut tx = start(&mut client)?;
+            let mut tx = client
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                .read_only(true)
+                .start()?;
             // SET takes no snapshot; the proof below is the first statement that does
             tx.batch_execute(&format!("set local statement_timeout = '{READER_PROOF_TIMEOUT}'"))?;
             epoch.verify_reader(&mut tx)?;
             tx.batch_execute("set local statement_timeout = default")?;
             self.reader_reads.fetch_add(1, Ordering::AcqRel);
-            let value = work(&mut tx)?;
+            let value = work(Some(&mut tx))?;
             // `work` may have left a nearly spent statement timeout (the repair reads bound each statement by their
             // remaining budget); the closing proof gets its own
             let closing = tx
@@ -471,10 +494,12 @@ impl Owner {
     /// quarantine independently of the client mutex; never abandon that work
     /// or acquire a replacement owner until it actually drains.
     pub(crate) fn overdue(&self) -> bool {
-        self.busy_since
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30))
+        self.stage_writers.get().is_some_and(StageWriters::overdue)
+            || self
+                .busy_since
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30))
     }
 
     /// Run outside Tokio after worker drain. Queued blocking callbacks may
@@ -483,6 +508,9 @@ impl Owner {
         self.accepting.store(false, Ordering::Release);
         self.stop.store(true, Ordering::Release);
         self.admission.changed.notify_all();
+        if let Some(writers) = self.stage_writers.get() {
+            writers.drain();
+        }
         let mut held = self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         drop(held.take());
     }
@@ -521,6 +549,13 @@ impl Owner {
             for claim in joined.pending() {
                 report.push(super::stage_queue::finalize_stop_in(&mut tx, epoch, claim, now)?);
             }
+            // Every worker joined. Return unfinished DB batches immediately, retaining operation IDs
+            // so a lost result can still be reconciled. Failed attempts are reclaimed by open_epoch.
+            tx.execute(
+                "update pp_queue set lease_token=null,lease_until=null,lease_epoch=null
+                 where lease_token is not null and lease_epoch=$1",
+                &[&&epoch.id()[..]],
+            )?;
             epoch.verify(&mut tx)?;
             recorded()?;
             tx.commit()?;
@@ -651,7 +686,9 @@ impl Runtime {
             })
             .context("initializing native indexer cursors")?;
         }
-        let owner = Arc::new(Owner::with_cache_destination(owner, storage.clone(), identity.clone(), version, epoch));
+        let mut owner = Owner::with_cache_destination(owner, storage.clone(), identity.clone(), version, epoch);
+        owner.schedule = (&config.postprocess).into();
+        let owner = Arc::new(owner);
         let mut db = crate::indexer::owned_postgres_db(db, owner.clone(), PgWriteLimits::default())?;
         db.opaque_yenc_groups.clone_from(&config.opaque_yenc_groups);
         db.remux_tiers_only = config.remux_tiers_only;
@@ -663,6 +700,9 @@ impl Runtime {
             let pool = Arc::new(super::Pool::new(&super::StorageConfig { max_connections: n, ..storage.clone() })?);
             db = crate::indexer::with_helper_writers(db, super::ingest::Helpers::new(pool, &epoch).of(owner.clone()));
             println!("native saves: {n} helper writer sessions beside the owner");
+        }
+        if config.postprocess.enabled && config.postprocess.workers > 1 {
+            owner.enable_stage_writers(&storage, config.postprocess.workers)?;
         }
         let readers = config.native_reader_sessions.unwrap_or(READER_SESSIONS);
         if readers > 0 {

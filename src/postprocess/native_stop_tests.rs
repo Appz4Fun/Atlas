@@ -122,3 +122,26 @@ pub(crate) fn run(runtime: &crate::pg::indexer_runtime::Runtime, action: &str) {
     std::fs::remove_file(marker).unwrap();
     signal_hook::low_level::unregister(signal);
 }
+
+#[test]
+fn joined_stop_returns_db_leases_without_erasing_the_operation() {
+    let Some(schema) = crate::pg::testing::Schema::new() else { return };
+    let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+    crate::pg::stage_queue_tests::push(&runtime);
+    let queue = Queue::for_owner(&runtime.owner).unwrap();
+    let claim = queue.claim(10, 1, 60).unwrap().pop().unwrap();
+    let joined = super::join_workers(&runtime.owner, vec![]).unwrap();
+    runtime.owner.finalize_native_stop(&joined, 11).unwrap();
+    let row = schema
+        .pool
+        .get()
+        .unwrap()
+        .query_one(
+            "select logical_operation_id from pp_queue where release_id=$1
+             and lease_token is null and lease_until is null and lease_epoch is null",
+            &[&claim.release_id()],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, Vec<u8>>(0).as_slice(), claim.operation_id());
+    runtime.owner.close();
+}

@@ -6,6 +6,8 @@ use crate::postprocess::apply::Lane;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+#[path = "stage_db_queue.rs"]
+mod db;
 #[path = "stage_net_queue.rs"]
 mod net;
 pub(crate) use net::{NetBegin, StopAuthorityError, StopDisposition, finalize_stop_in};
@@ -216,64 +218,6 @@ impl Queue {
         );
         Ok(())
     }
-    pub(crate) fn claim(&self, now: i64, limit: usize, lease_seconds: i64) -> Result<Vec<Claim>> {
-        self.claim_turn(now, limit, lease_seconds, 3)
-    }
-    /// The same finite fairness cycle as the original database lane: three
-    /// newest-due turns, then one oldest-due turn to keep backlog moving.
-    pub(crate) fn claim_turn(&self, now: i64, limit: usize, lease_seconds: i64, batches: i64) -> Result<Vec<Claim>> {
-        self.claim_scheduled(now, limit, lease_seconds, batches, false)
-    }
-
-    pub(crate) fn claim_scheduled(
-        &self,
-        now: i64,
-        limit: usize,
-        lease_seconds: i64,
-        batches: i64,
-        remux_only: bool,
-    ) -> Result<Vec<Claim>> {
-        self.lane()?;
-        ensure!((1..=256).contains(&limit) && (1..=3600).contains(&lease_seconds), "native claim admission exceeded");
-        let until = now.checked_add(lease_seconds).context("native lease deadline overflow")?;
-        self.owner.with(|client| {
-            let mut tx=client.transaction()?;super::history_gate::native(&mut tx)?;
-            // Claiming has no callback or result writes. Settlement separately
-            // obtains the release lock before validating the queue lock.
-            // Reserve one newest turn for complete opaque uploads at NET rank 2 size or larger.
-            // Keep the oldest turn intact and fall back immediately if none are ready.
-            let mut select = |filter: &str, order: &str| tx.query(&format!("select release_id,generation,work_serial,logical_operation_id,
-                coalesce((select rerun_gen from pp_state s where s.release_id=q.release_id),0),due_at,
-                (select native_work_revision from releases r where r.id=q.release_id),q.native_work_revision,
-                native_walk_id,native_walk_before,native_walk_redo
-                from pp_queue q where {filter} {}
-                order by {order},release_id limit $2 for update skip locked",super::stage_stats::DB_READY),&[&now,&(limit as i64)]);
-            let mut rows = Vec::new();
-            if remux_only && batches % 4 == 0 {
-                rows = select("q.recovery_candidate and", "q.due_at desc")?;
-            }
-            if rows.is_empty() {
-                rows = select("", crate::postprocess::engine::queue_order(batches))?;
-            }
-            let mut claims=Vec::with_capacity(rows.len());
-            for row in rows {
-                if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}
-                let id:i64=row.try_get(0)?;let generation:i64=row.try_get(1)?;let serial:i64=row.try_get(2)?;
-                let revision:i64=row.try_get(6)?;
-                let operation=match row.try_get::<_,Option<Vec<u8>>>(3)? {
-                    Some(bytes) if row.try_get::<_,Option<i64>>(7)?==Some(revision)=>bytes.try_into().map_err(|_|anyhow::anyhow!("native queued operation extent"))?,
-                    _=>{let mut id=[0;32];getrandom::fill(&mut id).map_err(|_|anyhow::anyhow!("native operation identity unavailable"))?;id},
-                };
-                let token:i64=tx.query_one("update pp_queue set lease_token=nextval('pp_queue_lease_token_seq'),lease_until=$2,lease_epoch=$3,logical_operation_id=$4,native_work_revision=$5 where release_id=$1 returning lease_token",
-                    &[&id,&until,&&self.epoch[..],&&operation[..],&revision])?.try_get(0)?;
-                let rerun:i64=row.try_get(4)?;
-                let walk=walk::target(&row,8)?;
-                claims.push(Claim {epoch:self.epoch,catalog:self.catalog,id,generation,serial,token,rerun,due:row.try_get(5)?,until,revision,lane:Lane::Db,operation,walk,request:request(self.catalog,id,generation,serial,revision,rerun,Lane::Db,walk)});
-            }
-            tx.commit()?;Ok(claims)
-        })
-    }
-
     /// The new canonical owner can inspect an old operation only after actual
     /// session drain/fence acquisition by Runtime::open. This grants no old
     /// epoch capability and never executes a result callback or ACK.
@@ -307,28 +251,26 @@ impl Queue {
     pub(crate) fn settle(&self, claim: &Claim, mut visit: Visit, now: i64) -> Result<Settlement> {
         self.lane()?;
         ensure!(claim.epoch == self.epoch && claim.catalog == self.catalog, "native claim belongs to an ended attempt");
-        self.owner.with(|client| {
-            let mut tx=client.transaction()?;super::history_gate::native(&mut tx)?;
+        self.owner.with_stage(claim.lane == Lane::Db, |mut tx| {
             // Global operation identity is independent of the epoch/lease. A
             // replay verifies every digest before reaching any result writer.
-            if let Some(row)=tx.query_opt("select catalog_nonce,request_digest,input_digest,result_digest,outcome from native_operations where operation_id=$1",&[&&claim.operation[..]])? {
-                check_receipt(&row,claim,&visit)?;
+            if has_receipt(&mut tx,claim,&visit)? {
                 tx.commit()?;return Ok(Settlement::Replayed);
             }
             let participants=visit.targets.as_ref().map(|targets|targets.lock_in(&mut tx,claim,&visit.applied.writes)).transpose()?;
             let Some(release)=tx.query_opt("select display_name,coalesce(name_source,0),is_obfuscated,native_work_revision from releases where id=$1 for update",&[&claim.id])? else {
-                tx.commit()?;return Ok(Settlement::Gone);
+                return after_lock(tx,claim,&visit,Settlement::Gone);
             };
             let queue_sql=match claim.lane {
                 Lane::Db=>"select generation,work_serial,lease_token,lease_until,lease_epoch,logical_operation_id,native_work_revision,null::bigint,native_walk_id,native_walk_before,native_walk_redo from pp_queue where release_id=$1 for update",
                 Lane::Net=>"select native_net_revision,native_net_serial,native_net_token,native_net_until,native_net_epoch,native_net_operation_id,native_net_revision,native_net_rerun,null::bigint,null::bigint,null::bigint from pp_state where release_id=$1 for update",
             };
             let Some(queue)=tx.query_opt(queue_sql,&[&claim.id])? else {
-                tx.commit()?;return Ok(Settlement::LeaseLost);
+                return after_lock(tx,claim,&visit,Settlement::LeaseLost);
             };
             let owned=queue.try_get::<_,Option<i64>>(2)?==Some(claim.token) && queue.try_get::<_,Option<i64>>(3)?==Some(claim.until) && claim.until>now
                 && queue.try_get::<_,Option<Vec<u8>>>(4)?.as_deref()==Some(&self.epoch[..]);
-            if !owned {tx.commit()?;return Ok(Settlement::LeaseLost);}
+            if !owned {return after_lock(tx,claim,&visit,Settlement::LeaseLost);}
             let rerun:i64=tx.query_one("select coalesce((select rerun_gen from pp_state where release_id=$1),0)",&[&claim.id])?.try_get(0)?;
             let current=queue.try_get::<_,i64>(0)?==claim.generation && queue.try_get::<_,i64>(1)?==claim.serial && rerun==claim.rerun && release.try_get::<_,i64>(3)?==claim.revision
                 && queue.try_get::<_,Option<i64>>(6)?==Some(claim.revision) && (claim.lane==Lane::Db || queue.try_get::<_,Option<i64>>(7)?==Some(claim.rerun))
@@ -430,6 +372,31 @@ fn mutation<'a>(
         None => write.native_mutation_for(id),
     }
     .map_err(|_| anyhow::anyhow!("native result is not a closed mutation with observed participants"))
+}
+
+fn has_receipt(tx: &mut postgres::Transaction<'_>, claim: &Claim, visit: &Visit) -> Result<bool> {
+    if let Some(row) = tx.query_opt(
+        "select catalog_nonce,request_digest,input_digest,result_digest,outcome
+         from native_operations where operation_id=$1",
+        &[&&claim.operation[..]],
+    )? {
+        check_receipt(&row, claim, visit)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+// A concurrent settlement can commit between our initial receipt check and
+// the release lock. Recheck under READ COMMITTED before reporting a lost claim.
+fn after_lock(
+    mut tx: postgres::Transaction<'_>,
+    claim: &Claim,
+    visit: &Visit,
+    otherwise: Settlement,
+) -> Result<Settlement> {
+    let outcome = if has_receipt(&mut tx, claim, visit)? { Settlement::Replayed } else { otherwise };
+    tx.commit()?;
+    Ok(outcome)
 }
 
 fn receipt_in(tx: &mut postgres::Transaction<'_>, claim: &Claim, visit: &Visit, epoch: &[u8; 32]) -> Result<()> {

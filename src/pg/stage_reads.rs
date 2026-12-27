@@ -20,9 +20,26 @@ mod spotnet;
 #[path = "stage_xref.rs"]
 pub(crate) mod xref;
 
+/// Keep the lifetime of the pooled connection inside the worker callback.
+trait Snapshot: Sync {
+    fn run(&self, work: &mut dyn FnMut(&mut Transaction<'_>)) -> Result<()>;
+}
+impl Snapshot for std::sync::Mutex<&mut Transaction<'_>> {
+    fn run(&self, work: &mut dyn FnMut(&mut Transaction<'_>)) -> Result<()> {
+        let mut tx = self.lock().map_err(|_| anyhow::anyhow!("native Step snapshot is poisoned"))?;
+        // Each read used to have its own transaction. Discard its SET LOCAL
+        // changes and recover even when the read handled a statement error.
+        tx.batch_execute("savepoint step_read")?;
+        work(&mut tx);
+        tx.batch_execute("rollback to savepoint step_read; release savepoint step_read")?;
+        Ok(())
+    }
+}
+
 /// Attempt-bound read access. Construction requires the canonical writer;
 /// this value cannot reconnect or grant a Step mutation authority.
-pub struct StepReads {
+pub struct StepReads<'a> {
+    snapshot: Option<&'a dyn Snapshot>,
     owner: Arc<Owner>,
     epoch: [u8; 32],
     targets: std::sync::Mutex<super::stage_queue::participants::ReadTargets>,
@@ -45,16 +62,26 @@ pub(crate) struct StepSnapshot {
     pub(crate) input: [u8; 32],
 }
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn for_owner(owner: &Arc<Owner>) -> Result<Self> {
         ensure!(tokio::runtime::Handle::try_current().is_err(), "native Step reads require a standard worker thread");
         let epoch =
             *owner.epoch().ok_or_else(|| anyhow::anyhow!("native Step reads require the canonical owner"))?.id();
         Ok(Self {
+            snapshot: None,
             owner: owner.clone(),
             epoch,
             targets: std::sync::Mutex::new(super::stage_queue::participants::ReadTargets::for_owner(owner)?),
             local: std::sync::OnceLock::new(),
+        })
+    }
+    pub(crate) fn database<T>(owner: &Arc<Owner>, work: impl FnOnce(&StepReads<'_>) -> Result<T>) -> Result<T> {
+        ensure!(tokio::runtime::Handle::try_current().is_err(), "native Step reads require a standard worker thread");
+        owner.with_optional_reader(|reader| {
+            let snapshot = reader.map(std::sync::Mutex::new);
+            let mut reads = StepReads::for_owner(owner)?;
+            reads.snapshot = snapshot.as_ref().map(|tx| tx as &dyn Snapshot);
+            work(&reads)
         })
     }
     /// The local article store of this owner's schema, if the process opened
@@ -79,9 +106,7 @@ impl StepReads {
     fn read<T>(&self, work: impl FnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T> {
         ensure!(tokio::runtime::Handle::try_current().is_err(), "native Step reads require a standard worker thread");
         ensure!(self.owner.epoch().is_some_and(|epoch| epoch.id() == &self.epoch), "native Step read epoch changed");
-        // On a reader session beside the owner when one is configured (`Owner::read_only`), which proves the epoch.
-        self.owner.read_only(|tx| {
-            // a read past its statement timeout fails its step, not the session (the transaction rolls back on drop)
+        let read = |tx: &mut Transaction<'_>| {
             work(tx).map_err(|error| {
                 if super::outage::is_statement_timeout(&error) {
                     error.context(super::outage::StepTimedOut)
@@ -89,7 +114,15 @@ impl StepReads {
                     error
                 }
             })
-        })
+        };
+        let Some(snapshot) = self.snapshot else { return self.owner.read_only(read) };
+        if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(super::outage::AttemptEnded.into());
+        }
+        let mut once = Some(read);
+        let mut result = None;
+        snapshot.run(&mut |tx| result = Some(once.take().expect("one snapshot read")(tx)))?;
+        result.expect("snapshot callback ran")
     }
 
     fn text(&self, sql: &str, id: i64) -> Result<Option<String>> {
@@ -177,7 +210,7 @@ impl StepReads {
                     case when id=(select min(id) from files where release_id=$1) and octet_length(subject)<=67108864 then subject end,
                     case when id=(select min(id) from files where release_id=$1) then octet_length(subject) end
                     from files where release_id=$1 and ($2::bigint is null or id>$2) order by id limit 64",&[&id,&after])?;
-                if files.is_empty() {break;}
+                let last_page = files.len() < 64;
                 for file in files {
                     ensure!(file.try_get::<_,Option<i32>>(2)?.is_some_and(|n|n<=65536),"native file lacks admitted original name");
                     ensure!(file.try_get::<_,Option<i32>>(8)?.is_none_or(|n|n<=64*1024*1024),"native single subject exceeds snapshot admission");
@@ -194,6 +227,7 @@ impl StepReads {
                     else {summary.single_subject=None;}
                     after=Some(file.try_get::<_,i64>(0)?);
                 }
+                if last_page {break;}
             }
             let mut snapshot=StepSnapshot {info,summary,has_state:row.try_get(11)?,done:row.try_get(12)?,failed:row.try_get(13)?,db_attempts:row.try_get(14)?,net_attempts:row.try_get(15)?,parts_seen:row.try_get(16)?,rerun_gen:row.try_get(17)?,net_transient:row.try_get(18)?,net_left:row.try_get(19)?,input:[0;32]};
             use sha2::{Digest,Sha256};
@@ -605,6 +639,55 @@ mod tests {
     }
 
     #[test]
+    fn database_step_reads_share_one_proven_snapshot_and_isolate_timeouts() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = runtime(&schema);
+        let before = runtime.owner.reader_reads();
+        StepReads::database(&runtime.owner, |reads| {
+            let settings = || reads.read(|tx| {
+                let row = tx.query_one("select current_setting('statement_timeout'), current_setting('transaction_read_only'), current_setting('transaction_isolation')", &[])?;
+                Ok((row.get::<_, String>(0), row.get::<_, String>(1), row.get::<_, String>(2)))
+            });
+            let initial = settings()?;
+            assert_eq!(initial.1, "on");
+            assert_eq!(initial.2, "repeatable read");
+            let error = reads.read(|tx| {
+                tx.batch_execute("set local statement_timeout='100ms'")?;
+                tx.batch_execute("select pg_sleep(2)")?;
+                Ok(())
+            }).unwrap_err();
+            assert!(super::super::outage::is_step_timed_out(&error), "{error:#}");
+            assert_eq!(settings()?, initial);
+            assert_eq!(reads.inner_junk(1, true)?, None);
+            assert_eq!(settings()?, initial);
+            Ok(())
+        }).unwrap();
+        assert_eq!(runtime.owner.reader_reads() - before, 1);
+        assert_eq!(runtime.owner.failure(), None);
+        runtime.owner.close();
+    }
+
+    #[test]
+    fn database_step_reads_refuse_results_after_owner_loses_exclusive_lock() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = runtime(&schema);
+        let mut finished = false;
+        let result = StepReads::database(&runtime.owner, |reads| {
+            assert_eq!(reads.probe_moviehash(1)?, None);
+            runtime.owner.with(|client| {
+                client.batch_execute("select pg_advisory_unlock_all()")?;
+                Ok(())
+            })?;
+            finished = true;
+            Ok(())
+        });
+        assert!(finished, "the opening proof passed");
+        assert!(result.is_err(), "the closing proof must reject the visit");
+        assert!(runtime.owner.failure().is_some());
+        runtime.owner.close();
+    }
+
+    #[test]
     fn native_reader_statement_timeout_fails_one_step_not_the_owner() {
         let Some(schema) = crate::pg::testing::Schema::new() else { return };
         let runtime = runtime(&schema);
@@ -673,6 +756,12 @@ mod tests {
             runtime.owner.with(|client| Ok(client.query_one("select pg_backend_pid()", &[])?.get(0))).unwrap();
         let pid: i32 = reads.read(|tx| Ok(tx.query_one("select pg_backend_pid()", &[])?.get(0))).unwrap();
         assert_eq!(pid, owner_pid);
+        StepReads::database(&runtime.owner, |reads| {
+            assert!(reads.snapshot.is_none());
+            assert_eq!(reads.probe_moviehash(1)?, None);
+            runtime.owner.with(|_| Ok(()))
+        })
+        .unwrap();
         assert_eq!(runtime.owner.reader_reads(), 0);
         runtime.owner.close();
     }

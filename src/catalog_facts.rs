@@ -75,9 +75,8 @@ pub fn global_id(seq: i64, shard: usize) -> i64 {
     seq * SHARDS as i64 + shard as i64
 }
 
-/// How long a release has to be quiet before the stage looks at it, seconds.
-/// Saves have no config: the stage sets these from it. At least 1, soo a touch
-/// always moves `due_at`.
+/// Legacy default quiet periods for callers without a configuration.
+/// Native writes use the postprocess settings of the owning catalogue.
 pub static SETTLE_SECS: AtomicI64 = AtomicI64::new(7200);
 /// the same for a complete release
 pub static COMPLETE_SETTLE_SECS: AtomicI64 = AtomicI64::new(900);

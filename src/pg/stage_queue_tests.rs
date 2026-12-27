@@ -3,6 +3,13 @@ use crate::postprocess::apply::Applied;
 use crate::postprocess::step::{StepMutation, StepWrite};
 
 pub(crate) fn runtime(schema: &super::testing::Schema) -> super::indexer_runtime::Runtime {
+    runtime_with(schema, |_| {})
+}
+
+pub(super) fn runtime_with(
+    schema: &super::testing::Schema,
+    configure: impl FnOnce(&mut crate::config::Config),
+) -> super::indexer_runtime::Runtime {
     let mut config = crate::config::Config::default();
     config.postprocess.enabled = false;
     config.predb.enabled = false;
@@ -11,6 +18,7 @@ pub(crate) fn runtime(schema: &super::testing::Schema) -> super::indexer_runtime
     config.media.tvmaze.enabled = false;
     config.media.allocine.enabled = false;
     config.media.details_per_minute = 0;
+    configure(&mut config);
     let storage = super::StorageConfig {
         backend: super::Backend::Postgres,
         url: schema.url.clone(),
@@ -687,4 +695,129 @@ fn replacement_owner_reconciles_committed_effect_without_reusing_old_lease() {
     assert_eq!(next.owner.failure(), None);
     assert!(current.claim(12, 1, 60).unwrap().is_empty());
     next.owner.close();
+}
+
+fn batch_fixture(runtime: &super::indexer_runtime::Runtime) -> Vec<i64> {
+    let releases = (0..12)
+        .map(|n| crate::parser::Release {
+            name: format!("Batch.Example.{n}"),
+            group: "example.group".into(),
+            articles: vec![crate::parser::Article {
+                filename: Some("sample.bin".into()),
+                message_id: format!("<batch-{n}@example.test>"),
+                part: Some(1),
+                total_parts: Some(1),
+                bytes: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    runtime
+        .owner
+        .with(|client| {
+            super::release_writer::save(client, &releases, 1)?;
+            let ids: Vec<i64> = client
+                .query("select release_id from pp_queue order by release_id", &[])?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(ids.len(), 12);
+            client.execute(
+                "update pp_queue q set due_at=b.n,recovery_candidate=b.n in (6,12)
+                 from unnest($1::bigint[]) with ordinality b(id,n) where q.release_id=b.id",
+                &[&ids],
+            )?;
+            Ok(ids)
+        })
+        .unwrap()
+}
+
+#[test]
+fn native_batch_turns_fallback_deadlines_and_operation_identity() {
+    let Some(schema) = super::testing::Schema::new() else { return };
+    let runtime = runtime(&schema);
+    let ids = batch_fixture(&runtime);
+    let queue = Queue::for_owner(&runtime.owner).unwrap();
+    for (limit, lease) in [(0, 1), (257, 1), (1, 0), (1, 3601)] {
+        assert!(queue.claim_batch(10, limit, lease, 0, true).is_err());
+    }
+    assert!(queue.claim_batch(i64::MAX, 1, 1, 0, false).is_err());
+    let batch = queue.claim_batch(10, 8, 1, 0, true).unwrap();
+    // The second recovery slot falls back. The future candidate stays queued.
+    assert_eq!(batch.iter().map(|c| c.release_id()).collect::<Vec<_>>(), [5, 9, 8, 0, 7, 6, 4, 1].map(|n| ids[n]));
+    let rest = queue.claim_batch(10, 256, 60, 3, false).unwrap();
+    assert_eq!(rest.iter().map(|c| c.release_id()).collect::<Vec<_>>(), [ids[2], ids[3]]);
+    assert!(queue.claim_batch(10, 8, 1, 0, true).unwrap().is_empty());
+
+    runtime
+        .owner
+        .with(|client| {
+            client.execute("update files set subject='new input' where release_id=$1", &[&ids[5]])?;
+            Ok(())
+        })
+        .unwrap();
+    let renewed = queue.claim_batch(11, 8, 60, 0, true).unwrap();
+    let changed = renewed.iter().find(|c| c.release_id() == ids[5]).unwrap();
+    assert_ne!(changed.operation_id(), batch[0].operation_id());
+    let unchanged = renewed.iter().find(|c| c.release_id() == ids[9]).unwrap();
+    assert_eq!(unchanged.operation_id(), batch[1].operation_id());
+    let stale = &batch[1];
+    let visit = Visit::prepare(stale, applied(stale.release_id()), [1; 32]).unwrap();
+    assert_eq!(queue.settle(stale, visit, 11).unwrap(), Settlement::LeaseLost);
+    runtime.owner.close();
+}
+
+#[test]
+fn native_batch_racing_workers_split_ties_and_settle_walk_and_stale_rows_independently() {
+    let Some(schema) = super::testing::Schema::new() else { return };
+    let runtime = runtime(&schema);
+    let ids = batch_fixture(&runtime);
+    runtime
+        .owner
+        .with(|client| {
+            client.execute("update pp_queue set due_at=10", &[])?;
+            Ok(())
+        })
+        .unwrap();
+    let queue = Queue::for_owner(&runtime.owner).unwrap();
+    queue.request_walk(4, None, 10).unwrap();
+    queue.walk_tick(10).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let claim = || {
+        barrier.wait();
+        queue.claim_batch(10, 6, 60, 0, false).unwrap()
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let worker = scope.spawn(claim);
+        (claim(), worker.join().unwrap())
+    });
+    assert_eq!((a.len(), b.len()), (6, 6));
+    let mut leases = a.iter().chain(&b).collect::<Vec<_>>();
+    leases.sort_by_key(|c| c.release_id());
+    assert_eq!(leases.iter().map(|c| c.release_id()).collect::<Vec<_>>(), ids);
+    assert_eq!(leases.iter().filter(|c| c.is_walk()).count(), 1);
+    assert_eq!(leases[11].redo_mask(), 4);
+    runtime
+        .owner
+        .with(|client| {
+            client.execute("update files set subject='changed' where release_id=$1", &[&ids[1]])?;
+            Ok(())
+        })
+        .unwrap();
+    for (n, c) in leases.into_iter().enumerate() {
+        let visit = Visit::prepare(c, applied(c.release_id()), [2; 32]).unwrap();
+        let expected = if n == 1 { Settlement::Superseded } else { Settlement::Applied };
+        assert_eq!(queue.settle(c, visit, 11).unwrap(), expected);
+    }
+    runtime
+        .owner
+        .with(|client| {
+            assert_eq!(client.query_one("select seen from pp_walks", &[])?.get::<_, i64>(0), 1);
+            assert_eq!(client.query_one("select count(*) from native_operations", &[])?.get::<_, i64>(0), 11);
+            assert_eq!(client.query_one("select release_id from pp_queue", &[])?.get::<_, i64>(0), ids[1]);
+            Ok(())
+        })
+        .unwrap();
+    runtime.owner.close();
 }
