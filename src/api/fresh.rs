@@ -206,6 +206,10 @@ fn search(
     let mut matched_ids = ids.as_ref();
     if view.remux_tiers_only && !all && term.is_empty() && ids.is_none() && filter.is_none() {
         rows = view.recent_nzbs(offset, limit)?;
+    } else if view.remux_tiers_only {
+        let page = view.downloadable_page(term, matched_ids, filter.as_ref(), offset, limit, all)?;
+        rows = page.rows;
+        total = page.total;
     } else {
         for batch in 0..if all { 1 } else { COMPLETE_SCAN_PAGES } {
             let mut page = view.api_query(term, matched_ids, filter.as_ref(), at, limit)?;
@@ -248,6 +252,7 @@ fn search(
         ));
     }
     let reached = offset.checked_add(i64::try_from(ids.len())?).context("native API total overflow")?;
-    let total = total.map(i64::try_from).transpose()?.unwrap_or(reached).max(reached);
+    let total = total.map(i64::try_from).transpose()?.unwrap_or(reached);
+    let total = if view.remux_tiers_only { total } else { total.max(reached) };
     Ok(rss_document(base, offset, total, &items))
 }

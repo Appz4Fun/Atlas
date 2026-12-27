@@ -88,8 +88,8 @@ What the data folder still holds and Atlas still uses:
 - **`ext-dumps/`**: dumps of slow-to-refetch data that `--dump-ext` writes and `--restore-ext` reads.
 - **`overview/`**, **`nzb-spool/`**, `server-bans`, `bg_indexer.pid`, `status.json`, `stats.json`, and the logs.
 
-With `remux_tiers_only` enabled, both local retention windows are capped at eight hours,
-even when configured as unlimited. Shorter windows still apply. PostgreSQL catalogue
+With `remux_tiers_only` enabled, positive article windows are capped at 48 hours and headers at eight.
+Unlimited windows become eight hours. Shorter windows still apply. PostgreSQL catalogue
 retention is independent. Check `tests/rolling_retention.rs` for expiry changes and verify
 that tier filtering precedes counts and pagination.
 

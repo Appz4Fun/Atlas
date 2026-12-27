@@ -862,6 +862,10 @@ mod tests {
         assert_eq!(request_index.count_native(&mut source, "alpha", None, &[]).unwrap(), 5);
         assert!(WordIndex::read_native(&directory, [8; 32]).is_err());
         assert!(!index.native_ready([8; 32]).unwrap(), "another generation cannot reuse saved public IDs");
+        let pages = native::Budget { rows: 3, ..Default::default() };
+        let pinned = index.native_membership(&mut source, "alpha", None, &[], None, pages).unwrap();
+        let (first, total) = pinned.ranked_ids(0, |_| Ok(())).unwrap();
+        assert_eq!((first.len(), total), (3, 5));
         let changed = source.rows[0].id;
         source.rows[0].name = "Gamma.Movie.2020.1080p-X".into();
         source.releases.iter_mut().find(|row| row.id == changed).unwrap().name = source.rows[0].name.clone();
@@ -871,6 +875,10 @@ mod tests {
         assert_eq!(source.queued.len(), 1);
         assert_eq!(index.drain_native(&mut source, native::Budget::default()).unwrap(), 1);
         assert!(source.queued.is_empty());
+        let (second, total) = pinned.ranked_ids(3, |_| Ok(())).unwrap();
+        assert_eq!((second.len(), total), (2, 5));
+        assert!(second.iter().all(|id| !first.contains(id)));
+        assert_eq!(index.count_native(&mut source, "alpha", None, &[]).unwrap(), 4);
         let hits = index
             .search_native(&mut source, "", None, &[], By::Newest, true, 0, 10, native::Budget::default())
             .unwrap();

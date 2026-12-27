@@ -20,6 +20,8 @@ impl Default for Budget {
     }
 }
 
+type PageDescriptors = (Vec<(i64, bool)>, Option<u64>);
+
 pub(crate) struct ReadView<'client> {
     pub(super) tx: RefCell<Transaction<'client>>,
     pub(super) budget: Budget,
@@ -98,6 +100,19 @@ impl<'client> ReadView<'client> {
     pub(super) fn remaining_owned(&self) -> u64 {
         self.budget.bytes - self.owned.get()
     }
+    // Only copy fixed-size descriptors out of the temporary page. The caller
+    // reserves their space separately before scanning.
+    pub(super) fn page_descriptors(
+        &self,
+        query: impl FnOnce() -> Result<super::fresh_query::QueryPage>,
+    ) -> Result<PageDescriptors> {
+        let before = self.owned.get();
+        let page = query()?;
+        let descriptors = page.rows.into_iter().map(|row| (row.id, row.complete)).collect();
+        self.owned.set(before);
+        Ok((descriptors, page.total))
+    }
+
     pub(super) fn admit_owned(&self, bytes: u64) -> Result<()> {
         let total = self.owned.get().checked_add(bytes).context("native request allocation admission overflow")?;
         ensure!(total <= self.budget.bytes, "native request owned data exceeds byte admission");

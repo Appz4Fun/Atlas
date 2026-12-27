@@ -13,7 +13,86 @@ pub(crate) struct QueryPage {
     pub rows: Vec<ReleaseRow>,
     pub total: Option<u64>,
 }
+// Keyword totals count ranked slots, including IDs absent from this PG snapshot.
+// SQL pages instead advance by the number of descriptors returned.
+fn scan_progress(at: i64, batch: usize, hydrated: usize, total: Option<u64>) -> Result<(i64, bool)> {
+    if let Some(total) = total {
+        let end = i64::try_from(total.min(word_index::MAX_HITS as u64))?;
+        let next = at.saturating_add(i64::try_from(batch)?).min(end);
+        return Ok((next, next >= end));
+    }
+    let next = at.checked_add(i64::try_from(hydrated)?).context("native inventory page overflow")?;
+    Ok((next, hydrated < batch))
+}
+
+fn page_done(exhausted: bool, selected: usize, limit: usize) -> bool {
+    exhausted || selected == limit
+}
+
 impl ReadView<'_> {
+    // Catalogue visibility outlives local segments. Count only surviving inventories,
+    // including when the client explicitly opts into incomplete releases.
+    pub(crate) fn downloadable_page(
+        &self,
+        term: &str,
+        ids: Option<&IdQuery>,
+        cats: Option<&CatFilter>,
+        offset: i64,
+        limit: usize,
+        all: bool,
+    ) -> Result<QueryPage> {
+        ensure!((1..=100).contains(&limit) && limit <= self.budget.rows, "invalid inventory page size");
+        self.admit_owned(4096)?;
+        let mut selected = Vec::with_capacity(limit);
+        let mut matched = ids;
+        let mut at = 0i64;
+        let mut accepted = 0i64;
+        let batch = self.budget.rows.min(100);
+        let index = std::cell::OnceCell::new();
+        let mut ranked = None;
+        loop {
+            if matched.is_none() && !term.trim().is_empty() && ranked.is_none() && self.count()? > 0 {
+                let mut source = fresh_words::Search::open(self)?;
+                let root = self.word_index_root(&crate::config::header_store_config())?;
+                let reader = word_index::WordIndex::read_native(&root, source.stamp()?)?;
+                let reader = index.get_or_init(|| reader);
+                let bytes = self.budget.bytes;
+                let budget = word_index::native::Budget { rows: batch, bytes, commit_bytes: bytes };
+                ranked = Some(reader.native_membership(&mut source, term, cats, &[], None, budget)?);
+            }
+            let (descriptors, total) = self.page_descriptors(|| {
+                if let Some(scan) = &ranked {
+                    let (ids, count) = scan.ranked_ids(usize::try_from(at)?, |bytes| self.admit_owned(bytes))?;
+                    return Ok(QueryPage { rows: self.rows(&ids)?, total: Some(u64::try_from(count)?) });
+                }
+                self.api_query(term, matched, cats, at, batch)
+            })?;
+            if at == 0 && descriptors.is_empty() && matched.is_some() && !term.is_empty() {
+                matched = None;
+                continue;
+            }
+            let (next, exhausted) = scan_progress(at, batch, descriptors.len(), total)?;
+            at = next;
+            for (id, complete) in descriptors {
+                if (!all && !complete) || !self.nzb_has_articles(id)? {
+                    continue;
+                }
+                if accepted >= offset {
+                    selected.push(id);
+                }
+                accepted += 1;
+                if selected.len() == limit {
+                    break;
+                }
+            }
+            if page_done(exhausted, selected.len(), limit) {
+                let rows = self.rows(&selected)?;
+                return Ok(QueryPage { rows, total: Some(accepted as u64) });
+            }
+            self.check_deadline()?;
+        }
+    }
+
     pub(crate) fn api_query(
         &self,
         term: &str,
@@ -293,6 +372,17 @@ mod tests {
         assert!(view.api_query("", Some(&query), Some(&other), 0, 100).unwrap().rows.is_empty());
         let missing = IdQuery { ids: vec![(IdColumn::Imdb, 7777777)], ..query };
         assert!(view.api_query("", Some(&missing), None, 0, 100).unwrap().rows.is_empty());
+        drop(view);
+        client.execute("delete from segments where release_id=$1", &[&actual[0]]).unwrap();
+        let budget = Budget { rows: 1, ..Budget::default() };
+        let until = Instant::now() + Duration::from_secs(10);
+        let view = ReadView::open(&mut client, &schema.name, budget, until).unwrap();
+        let first = view.downloadable_page("", None, Some(&category), 0, 1, false).unwrap();
+        assert_eq!(first.rows[0].id, actual[1]);
+        assert_eq!(first.total, Some(1));
+        let next = view.downloadable_page("", None, Some(&category), 1, 1, true).unwrap();
+        assert!(next.rows.is_empty());
+        assert_eq!(next.total, Some(1));
     }
 }
 
@@ -385,5 +475,28 @@ mod descriptor_page_tests {
             );
             assert_eq!(retained.rows[0].id, expected[0]);
         }
+        client.execute("update releases set name=name || '.1080p.REMUX-PmP'", &[]).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut view = ReadView::open(&mut client, &schema.name, Budget::default(), until).unwrap();
+        view.remux_tiers_only = true;
+        let page = view.downloadable_page("", Some(&query), Some(&category), 2000, 50, false).unwrap();
+        assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected[2000..2050]);
     }
+}
+
+#[test]
+fn keyword_progress_survives_missing_snapshot_rows() {
+    assert_eq!(scan_progress(0, 100, 99, Some(250)).unwrap(), (100, false));
+    assert_eq!(scan_progress(100, 100, 0, Some(250)).unwrap(), (200, false));
+    assert_eq!(scan_progress(200, 100, 48, Some(250)).unwrap(), (250, true));
+    assert_eq!(scan_progress(0, 100, 99, None).unwrap(), (99, true));
+    let cap = word_index::MAX_HITS as i64;
+    assert_eq!(scan_progress(cap - 10, 100, 8, Some(u64::MAX)).unwrap(), (cap, true));
+}
+
+#[test]
+fn full_keyword_page_does_not_scan_expired_tail() {
+    let (_, exhausted) = scan_progress(0, 100, 100, Some(10_000)).unwrap();
+    assert!(page_done(exhausted, 100, 100));
+    assert!(!page_done(exhausted, 99, 100));
 }

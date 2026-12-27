@@ -235,6 +235,15 @@ pub(crate) struct NativeMatches<'index> {
     budget: Budget,
 }
 impl NativeMatches<'_> {
+    pub(crate) fn ranked_ids(&self, offset: usize, admit: impl FnOnce(u64) -> Result<()>) -> Result<(Vec<i64>, usize)> {
+        let limit = self.budget.rows;
+        let span = offset.saturating_add(limit).min(super::MAX_HITS);
+        let bytes = WordIndex::numeric_workspace(&self.searcher, span)?;
+        ensure!(bytes <= self.budget.bytes, "native ranked collector exceeds admission");
+        admit(bytes)?;
+        self.index.top(&self.searcher, self.query.as_ref(), By::Relevance, true, offset, limit)
+    }
+
     pub(crate) fn matching_ids(&self, ids: &[i64]) -> Result<Vec<i64>> {
         ensure!(ids.len() <= 100 && ids.len() <= self.budget.rows, "native membership batch exceeds admission");
         if ids.is_empty() {
