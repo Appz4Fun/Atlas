@@ -1,7 +1,8 @@
 group = "alt.binaries.boneless"
 groups = ["alt.binaries.boneless"]
 # Set true for tier 1 and 2 movie/TV remuxes. Adds groups and caps local
-# header and article retention at 8 hours, even if unlimited. Restart Atlas.
+# headers at 8 hours and articles at 48 hours. Both default to 8 hours,
+# including when unlimited. Restart Atlas after changing retention.
 # Limit remux mode to 1080p and 2160p (4K) tier 1 and tier 2 releases.
 remux_tiers_only = false
 # Exact groups for rotating quoted tokens. One capped BODY per matching segment.

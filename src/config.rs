@@ -871,7 +871,7 @@ fn remux_hours(hours: f64) -> f64 {
 fn article_settings(root: &Value) -> ArticleStoreConfig {
     let mut cfg = ArticleStoreConfig::from_value(root.get("article_store"));
     if remux_mode(root) {
-        cfg.retention_hours = remux_hours(cfg.retention_hours);
+        cfg.retention_hours = if cfg.retention_hours > 0.0 { cfg.retention_hours.min(48.0) } else { 8.0 };
         cfg.segment_hours = cfg.segment_hours.min(1.0);
         cfg.sweep_interval_secs = cfg.sweep_interval_secs.min(60);
     }
@@ -2816,6 +2816,12 @@ mod tests {
         let a = article_settings(&root);
         assert_eq!((a.retention_hours, a.segment_hours, a.sweep_interval_secs), (8.0, 1.0, 60));
         assert_eq!(header_retention(&root).unwrap().as_secs(), 28800);
+        for (hours, expected) in [(8, 8.0), (24, 24.0), (48, 48.0), (72, 48.0)] {
+            root["article_store"]["retention_hours"] = json!(hours);
+            root["header_store"]["retention_hours"] = json!(hours);
+            assert_eq!(article_settings(&root).retention_hours, expected);
+            assert_eq!(header_retention(&root).unwrap().as_secs(), 28800);
+        }
         root["article_store"]["retention_hours"] = json!(2.5);
         root["header_store"]["retention_hours"] = json!(3);
         assert_eq!(article_settings(&root).retention_hours, 2.5);

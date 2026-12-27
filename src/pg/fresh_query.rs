@@ -14,6 +14,47 @@ pub(crate) struct QueryPage {
     pub total: Option<u64>,
 }
 impl ReadView<'_> {
+    // Catalogue visibility outlives local segments. Count only surviving inventories,
+    // including when the client explicitly opts into incomplete releases.
+    pub(crate) fn downloadable_page(
+        &self,
+        term: &str,
+        ids: Option<&IdQuery>,
+        cats: Option<&CatFilter>,
+        offset: i64,
+        limit: usize,
+        all: bool,
+    ) -> Result<QueryPage> {
+        let mut rows = Vec::new();
+        let mut matched = ids;
+        let mut at = 0i64;
+        let mut accepted = 0i64;
+        let batch = self.budget.rows.min(100);
+        loop {
+            let mut page = self.api_query(term, matched, cats, at, batch)?;
+            if at == 0 && page.rows.is_empty() && matched.is_some() && !term.is_empty() {
+                matched = None;
+                page = self.api_query(term, None, cats, at, batch)?;
+            }
+            let read = page.rows.len();
+            at = at.checked_add(i64::try_from(read)?).context("native inventory page overflow")?;
+            for row in page.rows {
+                if (!all && !row.complete) || !self.nzb_has_articles(row.id)? {
+                    continue;
+                }
+                if accepted >= offset && rows.len() < limit {
+                    rows.push(row);
+                }
+                accepted += 1;
+            }
+            let exhausted = read < batch || page.total.is_some_and(|total| at as u64 >= total);
+            if exhausted || accepted.saturating_sub(offset) > limit as i64 {
+                return Ok(QueryPage { rows, total: Some(accepted as u64) });
+            }
+            self.check_deadline()?;
+        }
+    }
+
     pub(crate) fn api_query(
         &self,
         term: &str,
@@ -293,6 +334,17 @@ mod tests {
         assert!(view.api_query("", Some(&query), Some(&other), 0, 100).unwrap().rows.is_empty());
         let missing = IdQuery { ids: vec![(IdColumn::Imdb, 7777777)], ..query };
         assert!(view.api_query("", Some(&missing), None, 0, 100).unwrap().rows.is_empty());
+        drop(view);
+        client.execute("delete from segments where release_id=$1", &[&actual[0]]).unwrap();
+        let budget = Budget { rows: 1, ..Budget::default() };
+        let until = Instant::now() + Duration::from_secs(10);
+        let view = ReadView::open(&mut client, &schema.name, budget, until).unwrap();
+        let first = view.downloadable_page("", None, Some(&category), 0, 1, false).unwrap();
+        assert_eq!(first.rows[0].id, actual[1]);
+        assert_eq!(first.total, Some(1));
+        let next = view.downloadable_page("", None, Some(&category), 1, 1, true).unwrap();
+        assert!(next.rows.is_empty());
+        assert_eq!(next.total, Some(1));
     }
 }
 
