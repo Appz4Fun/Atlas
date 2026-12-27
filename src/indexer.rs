@@ -13,6 +13,7 @@ use crate::nntp::{BlockingPool, Extract, Overview, Pool, Retention, first_names,
 use crate::par2;
 use crate::parser::{Release, is_complete};
 
+mod opaque;
 mod scheduler_reads;
 
 /// What one finished XOVER slice added, reported as it lands.
@@ -381,6 +382,7 @@ const MAX_BATCH: usize = 32;
 /// Cursor writes and slice admission retain the original native destination.
 #[derive(Clone)]
 pub struct Db {
+    pub(crate) opaque_yenc_groups: Vec<String>,
     pub(crate) remux_tiers_only: bool,
     conn: Arc<MainConnection>,
     native: Option<crate::pg::ingest::Native>,
@@ -467,6 +469,7 @@ pub fn shared_postgres_db(
         anyhow::ensure!(version == latest, "native indexer storage requires the current migrated schema");
     }
     Ok(Db {
+        opaque_yenc_groups: Vec::new(),
         remux_tiers_only: false,
         conn: Arc::new(MainConnection::Postgres(pool.clone())),
         native: Some(crate::pg::ingest::Native::new(pool, limits)?),
@@ -2720,6 +2723,12 @@ async fn parse_and_save(
     crate::profile::SLICES.add(1);
     crate::profile::HEADERS.add(articles as u64);
 
+    let (headers, verified) =
+        if db.opaque_yenc_groups.iter().any(|g| g == group) && !crate::filters::group_blocked(group) {
+            opaque::resolve(pool, group, headers).await?
+        } else {
+            (headers, Vec::new())
+        };
     // parsing is cpu work, keep it off the async threads
     let t = std::time::Instant::now();
     let parsing = {
@@ -2756,6 +2765,7 @@ async fn parse_and_save(
     for (i, release) in releases.iter_mut().enumerate() {
         release.display_name = names.get(i).cloned().flatten();
     }
+    releases.extend(verified);
     if db.remux_tiers_only {
         skipped += crate::remux::retain(&mut releases);
     }
@@ -3079,6 +3089,7 @@ mod tests {
             .unwrap(),
         );
         let db = Db {
+            opaque_yenc_groups: Vec::new(),
             remux_tiers_only: false,
             conn: Arc::new(MainConnection::Postgres(pg.clone())),
             native: Some(crate::pg::ingest::Native::new(pg, PgWriteLimits::default()).unwrap()),
