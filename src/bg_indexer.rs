@@ -328,6 +328,7 @@ struct Scheduler {
     blocked: Mutex<Vec<String>>,
     /// what the stage was started with: its threads and body permits are fixed then
     stage_shape: StageShape,
+    remux_only: bool,
     /// (server, groups at once) for every indexing server
     plan: Vec<(usize, usize)>,
     workers: usize,
@@ -1243,21 +1244,23 @@ async fn named_task(name: String, since: Arc<OnceLock<Instant>>, fut: impl std::
     }
 }
 
-// Split uploads need these busy groups before the other groups' headers expire.
-// The scheduler still checks membership, provider eligibility and its media worker cap.
-fn media_priority(mut groups: Vec<String>, remux_only: bool) -> Vec<String> {
-    if remux_only {
-        let busy = ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf"];
-        groups.retain(|g| !busy.contains(&g.as_str()));
-        groups.splice(..0, busy.map(String::from));
+impl Scheduler {
+    // Split uploads need these busy groups before the other groups' headers expire.
+    // Selection still checks membership, provider eligibility and the media worker cap.
+    fn refresh_media(&self, mut groups: Vec<String>) {
+        if self.remux_only {
+            let busy = ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf"];
+            groups.retain(|g| !busy.contains(&g.as_str()));
+            groups.splice(..0, busy.map(String::from));
+        }
+        *self.media.write().unwrap() = groups;
     }
-    groups
 }
 
-async fn follow_media(sched: Arc<Scheduler>, db: Db, remux_only: bool) {
+async fn follow_media(sched: Arc<Scheduler>, db: Db) {
     while !sched.stopping() {
         match crate::indexer::on_db(&db, |conn| Ok(crate::chunks::media_groups(conn)?)).await {
-            Ok(media) => *sched.media.write().unwrap() = media_priority(media, remux_only),
+            Ok(media) => sched.refresh_media(media),
             Err(e) => ui::warn(&format!("couldnt read which groups big releases come from: {e:#}")),
         }
         nap(MEDIA_EVERY, || sched.stopping()).await;
@@ -1296,7 +1299,7 @@ async fn native_media_counts(
                                 let groups = crate::indexer::on_native_db_sync(&db, |client| {
                                     Ok(crate::chunks::media_groups(&crate::pg::sql::Pg::new(client))?)
                                 })?;
-                                *sched.media.write().unwrap() = groups;
+                                sched.refresh_media(groups);
                             }
                             crate::pg::media_counts::Tick::Progress => std::thread::yield_now(),
                             crate::pg::media_counts::Tick::Idle => std::thread::sleep(Duration::from_millis(50)),
@@ -1547,6 +1550,7 @@ async fn run_servers(
         groups: RwLock::new(groups),
         blocked: Mutex::new(config.blocked_groups()),
         stage_shape: stage_shape(config),
+        remux_only: config.remux_tiers_only,
         plan: plan.clone(),
         workers,
         next: Mutex::new(HashMap::new()),
@@ -1611,10 +1615,7 @@ async fn run_servers(
             config.postprocess.settle_secs,
         )
     ));
-    tasks.spawn(named!(
-        "native media group priority".into(),
-        follow_media(sched.clone(), db.clone(), config.remux_tiers_only)
-    ));
+    tasks.spawn(named!("native media group priority".into(), follow_media(sched.clone(), db.clone())));
     for &(server, count) in &plan {
         for _ in 0..count {
             tasks.spawn(named!(
@@ -2137,9 +2138,15 @@ mod tests {
     #[test]
     fn remux_priority_keeps_learned_groups_without_double_counting_workers() {
         let learned = vec!["one".to_owned(), "alt.binaries.misc".to_owned(), "two".to_owned()];
-        assert_eq!(media_priority(learned.clone(), false), learned);
+        let mut sched = scheduler(Pool::new(&[]), Vec::new());
+        sched.refresh_media(learned.clone());
+        assert_eq!(*sched.media.read().unwrap(), learned);
+        sched.remux_only = true;
+        sched.refresh_media(Vec::new());
+        assert_eq!(sched.media.read().unwrap().len(), 3);
+        sched.refresh_media(learned);
         assert_eq!(
-            media_priority(learned, true),
+            *sched.media.read().unwrap(),
             ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf", "one", "two"]
         );
     }
@@ -2619,6 +2626,7 @@ mod tests {
             groups: RwLock::new(groups),
             blocked: Mutex::new(Vec::new()),
             stage_shape: stage_shape(&Config::default()),
+            remux_only: false,
             plan: vec![],
             workers: 2,
             next: Default::default(),
