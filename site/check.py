@@ -2,6 +2,7 @@
 
 import json
 import sys
+import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -48,6 +49,10 @@ if missing := required - found:
     raise SystemExit("Missing documentation pages: " + ", ".join(sorted(missing)))
 
 errors = []
+environment = (root / "environment.html").read_text()
+example = environment.partition('<code id="local-listener">')[2].partition("</code>")[0]
+if tomllib.loads(example) != {"api_host": "127.0.0.1", "api_port": 9090}:
+    errors.append("Expected a loopback listener example for file-based providers")
 for page in ("environment.html", "configuration.html"):
     markup = (root / page).read_text()
     if not markup.count("<table>") or markup.count("<table>") != markup.count(

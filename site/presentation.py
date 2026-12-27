@@ -171,10 +171,11 @@ def environment(content):
             )
         return "".join(parts)
 
-    sample = """<div class="sample shell"><div>Local example · shell</div><pre><code><b>export</b> ATLAS_HOME="$HOME/.atlas"
-<b>export</b> ATLAS_API_HOST=127.0.0.1
-<b>export</b> ATLAS_API_PORT=9090</code></pre>
-<p>Start Atlas from this shell. For a service, set these values in its environment and restart it.</p></div>
+    sample = """<div class="sample shell"><div>Local example · config.toml</div>
+<p>For providers in <code>config.toml</code>, edit these top-level keys before the first table and restart Atlas. This limits the web UI and API to this machine.</p>
+<pre><code id="local-listener">api_host = "127.0.0.1"
+api_port = 9090</code></pre>
+<p>Atlas reads <code>ATLAS_API_HOST</code>, <code>ATLAS_API_PORT</code> and <code>ATLAS_INDEX_MODE</code> only when <code>ATLAS_NNTP_HOST</code>, <code>ATLAS_NNTP_USER</code> and <code>ATLAS_NNTP_PASS</code> are all nonempty. In that mode the host defaults to loopback even if the file specifies another address.</p></div>
 <div class="warning"><strong>Keep credentials private</strong> · Leave passwords and API keys out of shell history, screenshots and shared logs.</div>"""
     return re.sub(
         r'(<div class="table-scroll"[^>]*><table>.*?<tbody>)(.*?)(</tbody>\s*</table></div>)',
