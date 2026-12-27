@@ -1,5 +1,5 @@
 //! The overview archive: every XOVER row Atlas fetches, kept byte for byte as the server sent it, outside SQLite,
-//! in `nntp-xover-engine` `.nxv` blocks. A shard reset or a new parser can read a group's headers back from here
+//! in `.nxv` blocks via `nntp_rs::xover`. A shard reset or a new parser can read a group's headers back from here
 //! instead of asking the provider again, and `atlas --overview` answers XOVER ranges and OVER <message-id> from it.
 //!
 //! Article numbers belong to a server, soo the archive is kept per server and group:
@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
-use nntp_xover_engine::container::DATA_START;
-use nntp_xover_engine::{
+use nntp_rs::xover::container::DATA_START;
+use nntp_rs::xover::{
     AlignedBytes, NxvBlockBuilder, NxvBlockView, NxvRangeCursor, RowCache, XoverStreamScratch, compress_block_to_cold,
     decompress_cold_block, peek_header,
 };
@@ -216,7 +216,7 @@ fn rows_of(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut rows = Vec::new();
     for (off, len) in blocks {
         let al = AlignedBytes::from_slice(&bytes[off..off + len]);
-        let hot = if peek_header(&al)?.flags & nntp_xover_engine::container::FLAG_COLD != 0 {
+        let hot = if peek_header(&al)?.flags & nntp_rs::xover::container::FLAG_COLD != 0 {
             decompress_cold_block(&al)?
         } else {
             al
@@ -463,7 +463,7 @@ fn is_cold_file(path: &Path) -> Result<bool> {
         f.seek(SeekFrom::Start(off))?;
         f.read_exact(&mut head)?;
         let h = peek_header(&head)?;
-        if h.flags & nntp_xover_engine::container::FLAG_COLD == 0 {
+        if h.flags & nntp_rs::xover::container::FLAG_COLD == 0 {
             return Ok(false);
         }
         off += h.total_block_bytes.max(64) as u64;
@@ -489,7 +489,7 @@ pub fn cool(dir: &Path, keep_hot: usize, zstd_level: i32) -> Result<()> {
         let mut changed = false;
         for (off, len) in blocks {
             let block = &bytes[off..off + len];
-            if peek_header(block)?.flags & nntp_xover_engine::container::FLAG_COLD != 0 {
+            if peek_header(block)?.flags & nntp_rs::xover::container::FLAG_COLD != 0 {
                 out.extend_from_slice(block);
             } else {
                 out.extend_from_slice(&compress_block_to_cold(block, zstd_level)?);

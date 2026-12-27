@@ -23,7 +23,7 @@ startup and retired commands. Follow the path affected by your change.
 Use Git and rustup. Run `rustup toolchain install` from the root for Rust 1.100.0, edition 2024,
 rustfmt and Clippy. Use authorized read access to the pinned private Git dependencies (`nntp-rs`,
 `par-rs` and `zipfast`). Run `cargo fetch --locked` at the root.
-Pin `nntp-rs` and `nntp-xover-engine` to the same commit in Appz4Fun/nntp-rs.
+Use `nntp_rs::xover` via the `xover-engine` feature on the single `nntp-rs` dependency.
 The standalone overview engine checks run in that repository.
 Keep revisions and each crate's lockfile in sync on deliberate dependency updates. Preserve the
 `vendor/tiny_http` request-drain and response patch.
