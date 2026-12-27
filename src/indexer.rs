@@ -1120,6 +1120,9 @@ where
         }
     }
     let backfilling = settings.mode == "backfill" || (settings.mode != "live" && phase == Phase::Backfill);
+    // In forward dynamic mode, let normal group workers discover the split
+    // and read live. The scheduler claims day chunks within its worker budget.
+    let delegate_chunks = settings.mode == "dynamic" && crate::chunks::forward_on();
     if backfilling
         && maybe_split(
             ctx,
@@ -1131,6 +1134,7 @@ where
             state.backfill_cursor.max(0) as u64,
         )
         .await?
+        && !delegate_chunks
     {
         // a split group's backfill is day chunks, this server takes the next one: a day asked for, or one no more than
         // a day past the newest any tracked split group still has to do (see `chunks::claim_turn`), else none
