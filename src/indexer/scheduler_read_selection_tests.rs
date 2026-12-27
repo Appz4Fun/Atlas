@@ -265,6 +265,13 @@ fn only_the_current_claim_can_prune_older_days_on_an_empty_result() {
 }
 
 async fn serve_group(listener: tokio::net::TcpListener, response: &'static [u8]) {
+    group_socket(listener, response).await;
+}
+
+async fn group_socket(
+    listener: tokio::net::TcpListener,
+    response: &[u8],
+) -> tokio::io::BufReader<tokio::net::TcpStream> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (socket, _) = listener.accept().await.unwrap();
     let mut socket = BufReader::new(socket);
@@ -277,6 +284,7 @@ async fn serve_group(listener: tokio::net::TcpListener, response: &'static [u8])
     socket.read_line(&mut line).await.unwrap();
     assert_eq!(line.trim_end(), format!("GROUP {CACHED}"));
     socket.get_mut().write_all(response).await.unwrap();
+    socket
 }
 
 #[test]
@@ -331,6 +339,72 @@ fn empty_group_initializes_the_cursor_and_finishes_only_this_providers_sweep() {
         on_db(db, move |sql| {
             assert!(crate::chunks::swept(sql, CACHED, &host)?);
             assert!(!crate::chunks::swept(sql, CACHED, "alternate.invalid")?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+    fixture.runtime.owner.close();
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for sweep execution"]
+fn only_a_missing_group_completes_the_sweep_without_a_cursor() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (reply, missing) in [(b"411 no such group\r\n".as_slice(), true), (b"403 temporary failure\r\n", false)] {
+        let fixture = Fixture::with_timeout(Duration::from_secs(5));
+        let db = &fixture.runtime.db;
+        let ctx = &fixture.ctx;
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(fixture.unused_provider).unwrap();
+            let server = tokio::spawn(serve_group(listener, reply));
+            let result =
+                run_sweep(ctx, &PassSettings::default(), db, CACHED, 0, &mut |_| panic!("unexpected range")).await;
+            server.await.unwrap();
+            assert!(result.is_err_and(|err| err.is::<NotCarried>() == missing));
+            let key = cursor_key(&ctx.pool, 0, CACHED);
+            assert!(load_cursors(ctx, db, &key, CACHED, 0).await.unwrap().is_none());
+            let host = ctx.pool.host(0);
+            on_db(db, move |sql| {
+                assert_eq!(crate::chunks::swept(sql, CACHED, &host)?, missing);
+                assert!(!crate::chunks::swept(sql, CACHED, "alternate.invalid")?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        });
+        fixture.runtime.owner.close();
+    }
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for sweep execution"]
+fn sweep_skips_a_confirmed_overview_hole_without_skipping_older_articles() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let fixture = Fixture::with_timeout(Duration::from_secs(5));
+    let db = &fixture.runtime.db;
+    let ctx = &fixture.ctx;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(fixture.unused_provider).unwrap();
+        let server = tokio::spawn(async move {
+            let mut socket = group_socket(listener, b"211 10 101 110 example.scheduler.cached\r\n").await;
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "XOVER 108-110\r\n");
+            socket.get_mut().write_all(b"224 overview follows\r\n.\r\n").await.unwrap();
+        });
+        let settings = PassSettings { batch_size: 3, ..Default::default() };
+        let progress = run_sweep(ctx, &settings, db, CACHED, 0, &mut |_| {}).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(progress.articles, 0);
+        assert_eq!(progress.releases, 0);
+        let key = cursor_key(&ctx.pool, 0, CACHED);
+        let saved = load_cursors(ctx, db, &key, CACHED, 0).await.unwrap().unwrap();
+        assert_eq!(saved.backfill_cursor, 107);
+        let host = ctx.pool.host(0);
+        on_db(db, move |sql| {
+            assert!(!crate::chunks::swept(sql, CACHED, &host)?);
             Ok(())
         })
         .await

@@ -1079,9 +1079,10 @@ mod native_form_body_tests {
             "127.0.0.1:0",
             tiny_http::RequestLimits {
                 max_connections: 2,
-                read_idle: Duration::from_millis(150),
-                write_idle: Duration::from_secs(1),
-                request_timeout: Duration::from_secs(2),
+                // Only the stalled client tests the idle deadline. Give explicit EOF time to arrive.
+                read_idle: if half_close { Duration::from_secs(5) } else { Duration::from_millis(150) },
+                write_idle: Duration::from_secs(5),
+                request_timeout: Duration::from_secs(10),
                 max_header_bytes: 4096,
                 max_header_count: 32,
                 max_request_line_bytes: 4096,
@@ -1091,7 +1092,7 @@ mod native_form_body_tests {
         .unwrap();
         let address = server.server_addr().to_ip().unwrap();
         let worker = thread::spawn(move || {
-            let mut request = server.recv_timeout(Duration::from_secs(2)).unwrap().expect("owned POST request");
+            let mut request = server.recv_timeout(Duration::from_secs(10)).unwrap().expect("owned POST request");
             let status = match read_form(&mut request) {
                 Ok(_) => 200,
                 Err(status) => status,
@@ -1100,7 +1101,7 @@ mod native_form_body_tests {
             let _ = request.respond(response);
         });
         let mut client = TcpStream::connect(address).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
         write!(
             client,
             "POST /login HTTP/1.1\r\nHost: fixture.invalid\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
