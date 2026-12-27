@@ -135,13 +135,15 @@ impl Conn {
             let terminated = frame.terminated;
             let limit = if terminated { STREAM_END_WAIT } else { self.timeout };
             let before = frame.expanded;
-            let result = self.with_chunk(limit, |chunk| {
-                wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
-                if wire > frame.max_expanded.saturating_add(64 * 1024) {
-                    return Err(limit_error());
-                }
-                inflater.feed_body(chunk, &mut frame, line)
-            }).await;
+            let result = self
+                .with_chunk(limit, |chunk| {
+                    wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
+                    if wire > frame.max_expanded.saturating_add(64 * 1024) {
+                        return Err(limit_error());
+                    }
+                    inflater.feed_body(chunk, &mut frame, line)
+                })
+                .await;
             match result {
                 Err(error) if terminated && error.is_timeout() => {
                     self.poisoned = true;

@@ -1015,22 +1015,6 @@ impl Conn {
         Ok(result)
     }
 
-    #[cfg(test)]
-    /// Next chunk of raw bytes from the socket.
-    async fn read_chunk(&mut self, limit: Duration) -> Result<Vec<u8>> {
-        let io = &mut self.io;
-        let chunk = with_timeout(limit, async move { Ok(io.fill_buf().await?.to_vec()) }).await?;
-
-        if chunk.is_empty() {
-            return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
-        }
-
-        self.rate_limiter.acquire(chunk.len()).await;
-        self.io.consume(chunk.len());
-        self.wire += chunk.len() as u64;
-        Ok(chunk)
-    }
-
     async fn send_line(&mut self, line: &str) -> Result<()> {
         if line.contains(['\r', '\n']) {
             return Err(NntpError::Protocol("newline in command".into()));
@@ -1470,7 +1454,8 @@ impl Conn {
                 return Ok(rows);
             }
             let limit = if terminated { STREAM_END_WAIT } else { self.timeout };
-            let result = self.with_chunk(limit, |chunk| inflater.feed_bounded(chunk, &mut text, OVERVIEW_TEXT + 3)).await;
+            let result =
+                self.with_chunk(limit, |chunk| inflater.feed_bounded(chunk, &mut text, OVERVIEW_TEXT + 3)).await;
             let plain = match result {
                 Err(e) if terminated && e.is_timeout() => {
                     self.poisoned = true;
@@ -6037,25 +6022,16 @@ mod tests {
     }
 
     #[test]
-    fn profile_chunks() {
+    fn failed_chunk_consumer_still_advances_once() {
         run(async {
-            let bytes = vec![42u8; 16 * 1024 * 1024];
             let limit = Duration::from_secs(5);
-            for trial in 0..44 {
-                let borrowed = matches!(trial % 4, 0 | 3);
-                let mut conn = Conn::over(Box::new(std::io::Cursor::new(bytes.clone())), limit);
-                let start = std::time::Instant::now();
-                while conn.wire < bytes.len() as u64 {
-                    let n = if borrowed {
-                        conn.with_chunk(limit, |b| std::hint::black_box(b).len()).await.unwrap()
-                    } else {
-                        std::hint::black_box(conn.read_chunk(limit).await.unwrap()).len()
-                    };
-                    assert_eq!(n, 256 * 1024);
-                }
-                println!("chunks {trial} {borrowed} {}", start.elapsed().as_nanos());
-                assert_eq!(conn.wire, bytes.len() as u64);
-            }
+            let mut conn = Conn::over(Box::new(std::io::Cursor::new(b"abc".to_vec())), limit);
+            let result = conn.with_chunk(limit, |_| Err::<(), _>("invalid")).await.unwrap();
+            assert_eq!(result, Err("invalid"));
+            assert_eq!(conn.wire, 3);
+            let eof = conn.with_chunk(limit, |_| ()).await;
+            assert!(matches!(eof, Err(NntpError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof));
+            assert_eq!(conn.wire, 3);
         });
     }
 
@@ -6074,12 +6050,12 @@ mod tests {
             });
 
             // First chunk
-            let chunk1 = conn.read_chunk(Duration::from_secs(5)).await.unwrap();
-            assert_eq!(chunk1.len(), 5_000);
+            let chunk1 = conn.with_chunk(Duration::from_secs(5), <[u8]>::len).await.unwrap();
+            assert_eq!(chunk1, 5_000);
 
             // Second chunk
-            let chunk2 = conn.read_chunk(Duration::from_secs(5)).await.unwrap();
-            assert_eq!(chunk2.len(), 5_000);
+            let chunk2 = conn.with_chunk(Duration::from_secs(5), <[u8]>::len).await.unwrap();
+            assert_eq!(chunk2, 5_000);
             assert_eq!(conn.wire, 10_000);
         });
     }
