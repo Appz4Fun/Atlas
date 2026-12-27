@@ -405,9 +405,10 @@ impl StepData<'_> {
         release: &super::step::ReleaseInfo,
         sizes: (u64, u64),
         set: Option<[u8; 16]>,
+        opaque: bool,
     ) -> Result<Vec<crate::archive::link::Candidate>, StepError> {
         let native = self.native().map_err(StepError::Native)?;
-        native.link_candidates(release, sizes, set).map_err(StepError::Native)
+        native.link_candidates(release, sizes, set, opaque).map_err(StepError::Native)
     }
 
     pub fn beside_rows_with_files(&self, release_id: i64) -> Result<Vec<(i64, crate::store::FileInfo)>, StepError> {

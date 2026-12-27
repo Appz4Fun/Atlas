@@ -189,6 +189,7 @@ pub enum StepMutation {
         facts: i64,
     },
     ClearRevVolumes,
+    ClearUploadCandidates,
     KeepRevVolume(crate::archive::rev::Volume),
     /// Legacy numeric participants are result data, never native release capabilities.
     RememberUploadCandidate {
@@ -581,6 +582,7 @@ impl StepMutation {
                     i64::from(volume.crc32).into(),
                 ],
             ),
+            Self::ClearUploadCandidates => ("archive.link.clear-upload-candidates.v1", vec![release_id.into()]),
             Self::RememberUploadCandidate { candidate_id } => {
                 (super::result_v1_tags::ARCHIVE_LINK_TRIED, vec![release_id.into(), (*candidate_id).into()])
             }

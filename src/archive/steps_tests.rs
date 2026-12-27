@@ -239,3 +239,23 @@ fn check_cached_extraction(ctx: &mut StepCtx<'_>) {
             StepMutation::SetNfoPassword { password } if password == "fixture-key")));
     }
 }
+
+#[test]
+fn opaque_volume_reads_past_a_recovery_slice() {
+    use md5::{Digest, Md5};
+    let mut body = vec![0; PROBE_PREFIX + 64];
+    let len = body.len() as u64;
+    body[..8].copy_from_slice(b"PAR2\0PKT");
+    body[8..16].copy_from_slice(&len.to_le_bytes());
+    body[32..48].fill(1);
+    body[48..64].copy_from_slice(b"PAR 2.0\0RecvSlic");
+    let digest = Md5::digest(&body[32..]);
+    body[16..32].copy_from_slice(&digest);
+    body.extend(par2::file_desc_packet("feature.mkv", 10_595_000_000));
+    let prefix = &body[..PROBE_PREFIX];
+    assert!(matches!(identify(prefix), Format::Par2));
+    assert!(par2::inventory(prefix).files.is_empty());
+    let got = probe_inventory(prefix, || Ok(Some(par2::inventory(&body)))).unwrap();
+    assert_eq!(got.files.len(), 1);
+    assert_eq!(got.files[0].name, "feature.mkv");
+}
