@@ -31,7 +31,7 @@ fn stored_key_row(row: postgres::Row) -> Result<Keys> {
     })
 }
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn key_salt(&self, cached: Option<i64>) -> Result<i64> {
         self.read(|tx| {
             let salt: i64 = tx.query_one("select value from meta where key='key_salt'", &[])?.try_get(0)?;

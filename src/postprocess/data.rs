@@ -12,12 +12,12 @@ impl std::fmt::Display for NativeReadUnavailable {
 impl std::error::Error for NativeReadUnavailable {}
 
 pub enum StepData<'a> {
-    Native(&'a crate::pg::stage_reads::StepReads),
+    Native(&'a crate::pg::stage_reads::StepReads<'a>),
     /// An absent native capability is an error, never empty inventory or a miss.
     NativeUnavailable,
 }
 impl StepData<'_> {
-    fn native(&self) -> anyhow::Result<&crate::pg::stage_reads::StepReads> {
+    fn native(&self) -> anyhow::Result<&crate::pg::stage_reads::StepReads<'_>> {
         match self {
             Self::Native(reads) => Ok(reads),
             Self::NativeUnavailable => Err(NativeReadUnavailable.into()),

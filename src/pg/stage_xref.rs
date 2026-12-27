@@ -20,7 +20,7 @@ pub(crate) enum WindowRead {
     Ready(i64, i64),
 }
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn xref_tried(&self, id: i64, name: &str) -> Result<WindowRead> {
         ensure!(crate::xref::is_upload(name) && name.len() <= 65536, "native archive requires a tracked upload name");
         self.read(|tx| {

@@ -31,6 +31,47 @@ fn helpers(schema: &super::testing::Schema, epoch: &[u8; 32]) -> super::ingest::
 }
 
 #[test]
+fn native_writers_schedule_growth_and_completion_per_catalogue() {
+    let Some(a) = super::testing::Schema::new() else { return };
+    let b = super::testing::Schema::new().unwrap();
+    let direct = super::stage_queue_tests::runtime_with(&a, |config| {
+        config.native_helper_writers = Some(0);
+        config.postprocess.complete_settle_secs = 120;
+        config.postprocess.settle_secs = 300;
+    });
+    let helper = super::stage_queue_tests::runtime_with(&b, |config| {
+        config.native_helper_writers = Some(2);
+        config.postprocess.complete_settle_secs = 13;
+        config.postprocess.settle_secs = 41;
+    });
+    let executor = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (part, now) in [(1, 100), (2, 110), (3, 115), (3, 500)] {
+        let mut input = release("Schedule", &format!("<part{part}@example.test>"));
+        input.articles[0].part = Some(part);
+        input.articles[0].total_parts = Some(3);
+        input.articles[0].subject = format!("Schedule.rar yEnc ({part}/3)");
+        for (runtime, delay) in
+            [(&direct, if part == 3 { 120 } else { 300 }), (&helper, if part == 3 { 13 } else { 41 })]
+        {
+            executor.block_on(runtime.db.save_native_at(vec![input.clone()], now)).unwrap();
+            let row = runtime
+                .owner
+                .with(|client| {
+                    Ok(client.query_one(
+                        "select complete, due_at, generation from releases r join pp_queue q on q.release_id=r.id",
+                        &[],
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(row.get::<_, bool>("complete"), part == 3);
+            assert_eq!(row.get::<_, i64>("generation"), part);
+            // The replay at 500 must leave both generation and due time untouched.
+            assert_eq!(row.get::<_, i64>("due_at"), now.min(115) + delay);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires isolated PostgreSQL"]
 fn helper_writers_save_beside_the_owner_only_on_its_epoch() {
     let schema = super::testing::Schema::new().expect("explicit isolated PostgreSQL");

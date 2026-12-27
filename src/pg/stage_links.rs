@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn audio_linked_by(&self, own: i64, lookup: &Lookup) -> Result<Option<Kind>> {
         let deadline = Instant::now() + Duration::from_secs(10);
         self.read(|tx| {

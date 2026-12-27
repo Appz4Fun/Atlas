@@ -289,6 +289,7 @@ impl Helpers {
     }
 
     pub(crate) fn save(&self, releases: &[Release], now: i64) -> Result<()> {
+        let schedule = self.owner.as_ref().map(|owner| owner.schedule).unwrap_or_default();
         let mut tries = 0;
         loop {
             if let Some(owner) = &self.owner
@@ -298,7 +299,7 @@ impl Helpers {
             }
             let mut client = self.pool.get()?;
             // the epoch is set in the save's first round trip
-            match super::release_writer::save_as(&mut client, releases, now, Some(&self.epoch)) {
+            match super::release_writer::save_as(&mut client, releases, now, Some(&self.epoch), schedule) {
                 Ok(_) => return Ok(()),
                 Err(error) if tries < HELPER_RETRIES && retryable(&error) => tries += 1,
                 Err(error) => return Err(error),
@@ -581,10 +582,16 @@ impl Native {
                 return helpers.save(&releases, logical_now.unwrap_or_else(|| chrono::Utc::now().timestamp()));
             }
             source.with(|conn| {
-                super::release_writer::save(
+                let schedule = match &source {
+                    Source::Owner(owner) => owner.schedule,
+                    Source::Pool(_) => Default::default(),
+                };
+                super::release_writer::save_as(
                     conn,
                     &releases,
                     logical_now.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                    None,
+                    schedule,
                 )?;
                 Ok(())
             })

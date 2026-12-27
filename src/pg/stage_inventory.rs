@@ -13,12 +13,14 @@ fn admit(row: &postgres::Row) -> Result<()> {
 fn sixteen(row: &postgres::Row, at: usize) -> Result<[u8; 16]> {
     row.try_get::<_, Vec<u8>>(at)?.try_into().map_err(|_| anyhow::anyhow!("native PAR2 descriptor extent is invalid"))
 }
-impl StepReads {
+impl StepReads<'_> {
     pub(crate) fn inner_junk(&self, id: i64, has_video: bool) -> Result<Option<&'static str>> {
         self.read(|tx| {
             tx.query_one("select set_config('statement_timeout','10000',true)",&[])?;
             for relation in ["archive_inner_files","par2_files"] {
-                admit(&tx.query_one(&format!("select count(*),coalesce(sum(octet_length(name)),0)::bigint from {relation} where release_id=$1"),&[&id])?)?;
+                let extent = tx.query_one(&format!("select count(*),coalesce(sum(octet_length(name)),0)::bigint from {relation} where release_id=$1"),&[&id])?;
+                admit(&extent)?;
+                if extent.try_get::<_,i64>(0)? == 0 { continue; }
                 for row in tx.query(&format!("select name from {relation} where release_id=$1"),&[&id])? {
                     if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(crate::pg::outage::AttemptEnded.into());}
                     if crate::junk::is_executable(&row.try_get::<_,String>(0)?) {return Ok(Some(crate::junk::EXECUTABLE_INSIDE))}

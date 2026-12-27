@@ -110,6 +110,10 @@ impl Queue {
     /// A cursor moves only for a future-due skip, a genuinely gone release, or
     /// the same transaction that commits a leased result and operation receipt.
     pub(crate) fn walk_tick(&self, now: i64) -> Result<WalkProgress> {
+        self.nominate(now, || {})
+    }
+
+    pub(super) fn nominate(&self, now: i64, after_selection: impl FnOnce()) -> Result<WalkProgress> {
         self.lane()?;
         self.owner.with(|client| {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
@@ -124,12 +128,23 @@ impl Queue {
                 ensure!(tx.execute("delete from pp_walks where id=$1 and before_id=$2 and native_inflight_release is null",&[&walk.id,&walk.before])?==1,"native walk changed before EOF");
                 tx.commit()?;return Ok(WalkProgress::Finished)
             };
+            after_selection();
             // Supported mutation order is release -> queue -> walk. Numeric
             // interval boundaries are deliberately not forced through an FK.
             let present=tx.query_opt("select id from releases where id=$1 for update",&[&id])?.is_some();
             let queue=tx.query_opt("select due_at,lease_until,native_walk_id,native_walk_before,native_walk_redo from pp_queue where release_id=$1 for update",&[&id])?;
             let current=tx.query_one("select before_id,redo_mask,native_inflight_release from pp_walks where id=$1 for update",&[&walk.id])?;
-            ensure!(current.try_get::<_,i64>(0)?==walk.before && current.try_get::<_,i64>(1)?==walk.redo && current.try_get::<_,Option<i64>>(2)?==inflight,"native walk changed during nomination");
+            let before: i64 = current.try_get(0)?;
+            let redo: i64 = current.try_get(1)?;
+            let active: Option<i64> = current.try_get(2)?;
+            // A settlement session can finish this exact inflight visit between
+            // selection and the release lock. Leave its progress untouched and
+            // let the next budgeted tick select again with a fresh cursor.
+            if inflight == Some(id) && before == id && redo == walk.redo && active.is_none() {
+                tx.commit()?;
+                return Ok(WalkProgress::Blocked);
+            }
+            ensure!(before == walk.before && redo == walk.redo && active == inflight,"native walk changed during nomination");
             if !present {
                 ensure!(queue.is_none(),"native deleted release retained a queue row");
                 advance(&mut tx,walk,id,0)?;tx.commit()?;return Ok(WalkProgress::Skipped)

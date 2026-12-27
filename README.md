@@ -138,7 +138,7 @@ All of these go in a `postprocess` object, and each has a default. See [Post-pro
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Run the stage. It uses no network on its own. While it's off, saves still queue releases for it. |
-| `workers` | `2` | Threads for database steps. |
+| `workers` | `2` | Threads for database steps. With more than one worker, allow up to eight additional PostgreSQL sessions for results. |
 | `settle_secs` | `7200` | Quiet time before an incomplete release is looked at. |
 | `complete_settle_secs` | `900` | The same for a complete release. |
 | `min_size_bytes` | `0` | Reject anything smaller. `0` is off. |
@@ -414,7 +414,7 @@ Each `<item>` contains:
 
 The indexer takes every saved release through a stage that survives restarts. Upgrading doesn't change network use: with an existing `config.toml` the stage fetches nothing.
 
-- A release is **settled** when no article has arrived for `settle_secs` (2 hours), or `complete_settle_secs` (15 minutes) if it's complete.
+- A release is **settled** when no article has arrived for `settle_secs` (2 hours), or `complete_settle_secs` (15 minutes) if it's complete. Native writers use the settings from indexer startup. Each new accepted article resets the wait according to the resulting completion state. Replaying an existing article or restarting with new settings leaves previously scheduled times unchanged.
 - It's **rejected** when no step can help it: a fragment of an upload obfuscated per article, a blocked group, an empty row, or a post of only par2 files. A rejection writes nothing, and a late article judges it again.
 - It's **done** when it's settled, passed, and every step that applies has finished or given up. A new article brings it back.
 
@@ -423,6 +423,8 @@ Size, file type, and completeness never reject a release. They only decide wheth
 Every article body a step reads whole leaves its CRC32 and decoded length in `segment_crc`, keyed by message-id, and every PAR2 set a step reads leaves each file's size, whole-file MD5, first-16-KiB MD5, name and CRC32 in `par2_files`, with whether its descriptor hashed to its file id (one that didn't is kept, but names nothing and matches nothing). The link step and the twin fill below read those back instead of fetching the set again.
 
 Steps run in two lanes. Database steps never wait on the network. Body and outside steps run within a budget, one per claim, and an outage costs them no attempts. Bodies are on by default, and `postprocess.body_fetches_per_minute = 0` turns them off. Your existing releases enter newest first at `backlog_per_second`, and the Post-processing page of the stats dashboard shows how far along that is.
+
+Database workers claim up to eight ready releases at a time. Each worker reads a release from a consistent snapshot when reader sessions are available and commits each result separately. If a new article arrives during processing, Atlas checks the release revision before saving the result. An interrupted batch becomes available again after a clean stop or when the next indexer takes ownership. See [measuring database post-processing](docs/postprocessing-benchmark.md) for a reproducible load test.
 
 ### Article probes
 

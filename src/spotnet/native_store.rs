@@ -87,13 +87,13 @@ impl Store {
                         // an earlier chunk after the writer retracts it.
                         if let Some(marker)=plan.junk_marker() {
                             let batch=vec![marker];permit.check_batch(&batch)?;
-                            crate::pg::release_writer::save_in(tx,&batch,now)?;
+                            self.owner.schedule.save_in(tx,&batch,now)?;
                         } else {
                             loop {
                                 self.not_stopped()?;
                                 let Some(batch)=plan.next_batch(permit.max_job_bytes())? else {break};
                                 let batch=vec![batch];permit.check_batch(&batch)?;
-                                crate::pg::release_writer::save_in(tx,&batch,now)?;
+                                self.owner.schedule.save_in(tx,&batch,now)?;
                                 drop(batch); // no overlap with the next expansion
                             }
                         }

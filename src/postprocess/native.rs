@@ -275,12 +275,13 @@ impl Runner {
         let mut holds = Vec::new();
         let result = (|| {
             ensure!(redo == claim.redo_mask(), "native redo must belong to the actual durable walk claim");
-            let reads = crate::pg::stage_reads::StepReads::for_owner(&self.owner)?;
-            let (mut applied, input) = self.database_result(claim, redo, now, &mut holds, &reads)?;
-            if claim.is_walk() {
-                applied.claimed_due = None;
-            }
-            crate::pg::stage_queue::Visit::prepare_observed(claim, applied, input, reads.observed()?)
+            crate::pg::stage_reads::StepReads::database(&self.owner, |reads| {
+                let (mut applied, input) = self.database_result(claim, redo, now, &mut holds, reads)?;
+                if claim.is_walk() {
+                    applied.claimed_due = None;
+                }
+                crate::pg::stage_queue::Visit::prepare_observed(claim, applied, input, reads.observed()?)
+            })
         })();
         match result {
             Ok(visit) => Ok(Prepared { visit: Some(visit), owner: self.owner.clone(), holds }),

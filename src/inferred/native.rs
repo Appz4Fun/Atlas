@@ -542,7 +542,7 @@ impl Service {
             if previous!=request.prior {tx.commit()?;return Ok(Acceptance::Replayed(revision))}
             self.stopped()?;let mut actual=outcome;
             if let Some(releases)=releases {
-                crate::pg::release_writer::save_in(&mut tx,releases,now)?;
+                self.owner.schedule.save_in(&mut tx,releases,now)?;
                 // A MID already owned by another file may lose exact segment
                 // acceptance. Never label that a repaired part merely because
                 // the COPY/writer transaction itself succeeded.

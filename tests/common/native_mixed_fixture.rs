@@ -99,13 +99,18 @@ pub fn run_child(case: &str) {
             .spawn()
             .expect("start isolated native mixed child"),
     );
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let benchmark = matches!(case, "paced" | "saturated");
+    let deadline = Instant::now() + Duration::from_secs(if benchmark { 600 } else { 90 });
     loop {
         if let Some(status) = child.0.try_wait().expect("observe native mixed child") {
             if !status.success() || std::fs::read(home.path().join(COMPLETED)).ok().as_deref() != Some(case.as_bytes())
             {
                 let retained = home.keep();
                 panic!("native mixed child failed; private fixture retained at {}", retained.display());
+            }
+            if benchmark {
+                let report = std::fs::read_to_string(home.path().join("throughput.json")).expect("benchmark report");
+                println!("native_db_throughput {case} {report}");
             }
             return;
         }
@@ -143,11 +148,19 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn open(settle: i64) -> Self {
+        Self::open_with_workers(settle, None)
+    }
+    fn open_with_workers(settle: i64, workers: Option<usize>) -> Self {
         let url = required_url();
         let schema = std::env::var("ATLAS_NATIVE_MIXED_SCHEMA").expect("parent-owned native fixture schema");
         let home = PathBuf::from(std::env::var_os("ATLAS_HOME").expect("private native fixture home"));
-        let storage =
-            StorageConfig { backend: Backend::Postgres, url, schema, max_connections: 2, allow_plaintext: true };
+        let storage = StorageConfig {
+            backend: Backend::Postgres,
+            url,
+            schema,
+            max_connections: if workers.is_some() { 12 } else { 2 },
+            allow_plaintext: true,
+        };
         // The real cache actor rechecks selected storage on every command.
         // Give it this fixture's exact destination, never an ambient config.
         let selected = serde_json::json!({"storage": {"backend":"postgres", "url":&storage.url,
@@ -179,7 +192,15 @@ impl Fixture {
         config.metrics.enabled = false;
         config.postprocess.settle_secs = settle;
         config.postprocess.complete_settle_secs = settle;
-        config.postprocess.workers = 1;
+        if let Some(workers) = workers {
+            config.postprocess.enabled = true;
+            config.postprocess.workers = workers;
+            config.archive.enabled = true;
+            config.predb.enabled = true;
+            config.postprocess.complete_settle_secs = 120;
+        } else {
+            config.postprocess.workers = 1;
+        }
         config.postprocess.backlog_per_second = 100;
         config.postprocess.body_fetches_per_minute = 0;
         let headers = HeaderStoreConfig { enabled: true, dir: home.join("headers").to_string_lossy().into_owned() };
@@ -359,3 +380,6 @@ pub fn wait(what: &str, mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[path = "native_db_throughput.rs"]
+pub mod throughput;

@@ -131,7 +131,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn reads(&self) -> StepReads {
+    fn reads(&self) -> StepReads<'static> {
         StepReads::for_owner(&self.runtime.owner).unwrap()
     }
 

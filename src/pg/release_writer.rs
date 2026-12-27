@@ -4,7 +4,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::Ordering;
 
 use anyhow::{Result, ensure};
 use postgres::binary_copy::BinaryCopyInWriter;
@@ -132,11 +131,54 @@ impl Incoming<'_> {
     }
 }
 
+/// Quiet periods belong to the native owner. A helper retry must use the
+/// same settings even if another catalogue starts in the meantime.
+#[derive(Clone, Copy)]
+pub(crate) struct Schedule {
+    complete: i64,
+    incomplete: i64,
+}
+
+impl From<&crate::config::PostprocessConfig> for Schedule {
+    fn from(config: &crate::config::PostprocessConfig) -> Self {
+        Self { complete: config.complete_settle_secs.max(1), incomplete: config.settle_secs.max(1) }
+    }
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self::from(&crate::config::PostprocessConfig::default())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SaveTime {
+    now: i64,
+    complete_due: i64,
+    incomplete_due: i64,
+}
+
+impl Schedule {
+    fn at(self, now: i64) -> SaveTime {
+        SaveTime {
+            now,
+            complete_due: now.saturating_add(self.complete),
+            incomplete_due: now.saturating_add(self.incomplete),
+        }
+    }
+
+    /// The caller checks its observed source and commits header/results on
+    /// its original owner transaction. This entry neither commits nor retries.
+    pub(crate) fn save_in(self, tx: &mut Transaction<'_>, releases: &[Release], now: i64) -> Result<SaveStats> {
+        Ok(save_grouped(tx, parts(releases)?, self.at(now), None)?.0)
+    }
+}
+
 /// Save parsed releases together and return only after their transaction
 /// commits. The exact article identity is independent of the file name, so a
 /// replay or concurrent retry cannot change counts or queue generation.
 pub fn save(client: &mut Client, releases: &[Release], now: i64) -> Result<SaveStats> {
-    save_as(client, releases, now, None)
+    save_as(client, releases, now, None, Schedule::default())
 }
 
 /// `save` on a helper writer session (`pg::ingest::Helpers`): `helper_epoch` (hex) is set for the session in the
@@ -146,6 +188,7 @@ pub(crate) fn save_as(
     releases: &[Release],
     now: i64,
     helper_epoch: Option<&str>,
+    schedule: Schedule,
 ) -> Result<SaveStats> {
     let groups = parts(releases)?;
     if groups.is_empty() {
@@ -156,7 +199,7 @@ pub(crate) fn save_as(
     prewarm(client, &groups);
     // A group writer that waited on the advisory lock must see the preceding commit.
     let mut tx = client.build_transaction().isolation_level(IsolationLevel::ReadCommitted).start()?;
-    let (stats, local) = save_grouped(&mut tx, groups, now, helper_epoch)?;
+    let (stats, local) = save_grouped(&mut tx, groups, schedule.at(now), helper_epoch)?;
     // no longer certainly running once the commit is sent: a failed commit has rolled back before anything here runs
     if let Some(Local { store, xid: Some(xid), .. }) = &local {
         store.end(xid);
@@ -239,17 +282,15 @@ const PREWARM_IDS: &str = "
     from unnest($1::text[], $2::bool[], $3::bytea[]) with ordinality as k(group_name, is_collection, identity_key, ord)
     left join releases r on r.group_name = k.group_name and r.is_collection = k.is_collection and r.identity_key = k.identity_key";
 
-/// The repair service checks its observed source and commits header/results on
-/// its original owner transaction. This entry neither commits nor retries.
-/// The same RC/history gate and exact COPY/winner SQL as ordinary saves apply.
+#[cfg(test)]
 pub(crate) fn save_in(tx: &mut Transaction<'_>, releases: &[Release], now: i64) -> Result<SaveStats> {
-    Ok(save_grouped(tx, parts(releases)?, now, None)?.0)
+    Schedule::default().save_in(tx, releases, now)
 }
 
 fn save_grouped(
     tx: &mut Transaction<'_>,
     groups: Parts<'_>,
-    now: i64,
+    time: SaveTime,
     helper_epoch: Option<&str>,
 ) -> Result<(SaveStats, Option<Local>)> {
     // One round trip for the fixed setup: the helper epoch (session-wide, as `Helpers` set it before; a rolled-back
@@ -355,7 +396,7 @@ fn save_grouped(
                 };
                 let size = row.approx_bytes();
                 if batch.len() == MAX_BATCH_ROWS || (!batch.is_empty() && bytes + size > MAX_BATCH_BYTES) {
-                    flush(tx, group, &batch, now, &mut stats, &mut timing_key, local.as_mut())?;
+                    flush(tx, group, &batch, time, &mut stats, &mut timing_key, local.as_mut())?;
                     batch.clear();
                     bytes = 0;
                 }
@@ -364,14 +405,14 @@ fn save_grouped(
             }
         }
         if !batched && !batch.is_empty() {
-            flush(tx, group, &batch, now, &mut stats, &mut timing_key, local.as_mut())?;
+            flush(tx, group, &batch, time, &mut stats, &mut timing_key, local.as_mut())?;
             batch.clear();
             bytes = 0;
         }
     }
     if !batch.is_empty() {
         let group = batch[0].group;
-        flush(tx, group, &batch, now, &mut stats, &mut timing_key, local.as_mut())?;
+        flush(tx, group, &batch, time, &mut stats, &mut timing_key, local.as_mut())?;
     }
     Ok((stats, local))
 }
@@ -437,7 +478,7 @@ fn flush(
     tx: &mut Transaction<'_>,
     group: &str,
     batch: &[Incoming<'_>],
-    now: i64,
+    time: SaveTime,
     stats: &mut SaveStats,
     timing_key: &mut Option<i64>,
     local: Option<&mut Local>,
@@ -446,22 +487,25 @@ fn flush(
         *timing_key = Some(timing::key(tx)?);
     }
     if let Some(local) = local {
-        return flush_local(tx, batch, now, stats, *timing_key, local);
+        return flush_local(tx, batch, time, stats, *timing_key, local);
     }
     tx.batch_execute(&clear_temp(&["pg_temp.atlas_release_input"], batch.len()))?;
     copy_input(tx, batch, *timing_key)?;
     let release = tx.query_typed_one(WRITE_RELEASES, &[(&group, Type::TEXT)])?;
     stats.releases += release.get::<_, i64>(0) as u64;
     let fresh_ids: Vec<i64> = release.try_get(1)?;
-    record_indexed(tx, &fresh_ids, now)?;
+    record_indexed(tx, &fresh_ids, time.now)?;
     let articles = tx.query_typed_one(WRITE_ARTICLES, &[(&group, Type::TEXT)])?;
     stats.files += articles.get::<_, i64>(0) as u64;
     let parts = articles.get::<_, i64>(1) as u64;
     stats.parts += parts;
     if parts > 0 {
         timing::write(tx, parts)?;
-        tx.execute_typed(UPDATE_FILES, &[(&now, Type::INT8), (&crate::parser::MAX_PARTS, Type::INT8)])?;
-        finish(tx, now)?;
+        tx.execute_typed(UPDATE_FILES, &[(&time.now, Type::INT8), (&crate::parser::MAX_PARTS, Type::INT8)])?;
+        tx.execute_typed(
+            UPDATE_RELEASES_AND_QUEUE,
+            &[(&time.complete_due, Type::INT8), (&time.incomplete_due, Type::INT8)],
+        )?;
     }
     Ok(())
 }
@@ -532,7 +576,7 @@ fn greatest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 fn flush_local(
     tx: &mut Transaction<'_>,
     batch: &[Incoming<'_>],
-    now: i64,
+    time: SaveTime,
     stats: &mut SaveStats,
     timing_key: Option<i64>,
     local: &mut Local,
@@ -614,7 +658,7 @@ fn flush_local(
     let release = tx.query_typed_one(WRITE_RELEASES_FOLD, &[])?;
     stats.releases += release.get::<_, i64>(0) as u64;
     let fresh_ids: Vec<i64> = release.try_get(1)?;
-    record_indexed(tx, &fresh_ids, now)?;
+    record_indexed(tx, &fresh_ids, time.now)?;
     // releases made by this statement have no articles in the local store yet: theirs arent looked up
     let fresh_releases: HashSet<i64> = fresh_ids.into_iter().collect();
     let mut release_of = vec![None; heads.len()];
@@ -944,7 +988,7 @@ fn flush_local(
     let updated = tx.execute_typed(
         UPDATE_FILES_FOLD,
         &[
-            (&now, Type::INT8),
+            (&time.now, Type::INT8),
             (&ids, Type::INT8_ARRAY),
             (&counts, Type::INT8_ARRAY),
             (&firsts, Type::INT8_ARRAY),
@@ -953,8 +997,6 @@ fn flush_local(
     )?;
     ensure!(updated == ids.len() as u64, "a folded file row found no file of its own ({updated} of {})", ids.len());
     tx.batch_execute("set local atlas.writer_bumps_inputs = 'off'")?;
-    let complete_due = now.saturating_add(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(Ordering::Relaxed).max(1));
-    let incomplete_due = now.saturating_add(crate::catalog_facts::SETTLE_SECS.load(Ordering::Relaxed).max(1));
     let folds: Vec<&ReleaseFold<'_>> = releases.values().collect();
     let (parts, bytes, file_totals): (Vec<i64>, Vec<i64>, Vec<Option<i64>>) = (
         folds.iter().map(|r| r.parts).collect(),
@@ -972,8 +1014,8 @@ fn flush_local(
     tx.execute_typed(
         UPDATE_RELEASES_FOLD,
         &[
-            (&complete_due, Type::INT8),
-            (&incomplete_due, Type::INT8),
+            (&time.complete_due, Type::INT8),
+            (&time.incomplete_due, Type::INT8),
             (&changed, Type::INT8_ARRAY),
             (&parts, Type::INT8_ARRAY),
             (&bytes, Type::INT8_ARRAY),
@@ -986,16 +1028,6 @@ fn flush_local(
             (&display_names, Type::TEXT_ARRAY),
         ],
     )?;
-    Ok(())
-}
-
-fn finish(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
-    {
-        let complete_due =
-            now.saturating_add(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(Ordering::Relaxed).max(1));
-        let incomplete_due = now.saturating_add(crate::catalog_facts::SETTLE_SECS.load(Ordering::Relaxed).max(1));
-        tx.execute_typed(UPDATE_RELEASES_AND_QUEUE, &[(&complete_due, Type::INT8), (&incomplete_due, Type::INT8)])?;
-    }
     Ok(())
 }
 
@@ -1636,6 +1668,17 @@ mod tests {
             seen.insert(shard(&r));
         }
         assert_eq!(seen.len(), SHARDS as usize, "every one of the 64 shards is used");
+    }
+
+    #[test]
+    fn writer_schedule_uses_default_delays_and_saturates_at_the_clock_limit() {
+        let defaults = Schedule::default().at(100);
+        assert_eq!((defaults.complete_due, defaults.incomplete_due), (1000, 7300));
+        let config =
+            crate::config::PostprocessConfig { settle_secs: 0, complete_settle_secs: 120, ..Default::default() };
+        let time = Schedule::from(&config).at(i64::MAX - 10);
+        assert_eq!(time.incomplete_due, i64::MAX - 9);
+        assert_eq!(time.complete_due, i64::MAX);
     }
 
     #[test]
