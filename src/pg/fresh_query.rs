@@ -13,6 +13,18 @@ pub(crate) struct QueryPage {
     pub rows: Vec<ReleaseRow>,
     pub total: Option<u64>,
 }
+// Keyword totals count ranked slots, including IDs absent from this PG snapshot.
+// SQL pages instead advance by the number of descriptors returned.
+fn scan_progress(at: i64, batch: usize, hydrated: usize, total: Option<u64>) -> Result<(i64, bool)> {
+    if let Some(total) = total {
+        let end = i64::try_from(total.min(word_index::MAX_HITS as u64))?;
+        let next = at.saturating_add(i64::try_from(batch)?).min(end);
+        return Ok((next, next >= end));
+    }
+    let next = at.checked_add(i64::try_from(hydrated)?).context("native inventory page overflow")?;
+    Ok((next, hydrated < batch))
+}
+
 impl ReadView<'_> {
     // Catalogue visibility outlives local segments. Count only surviving inventories,
     // including when the client explicitly opts into incomplete releases.
@@ -41,8 +53,8 @@ impl ReadView<'_> {
                 }
                 Ok(page)
             })?;
-            let read = descriptors.len();
-            at = at.checked_add(i64::try_from(read)?).context("native inventory page overflow")?;
+            let (next, exhausted) = scan_progress(at, batch, descriptors.len(), total)?;
+            at = next;
             for (id, complete) in descriptors {
                 if (!all && !complete) || !self.nzb_has_articles(id)? {
                     continue;
@@ -52,7 +64,6 @@ impl ReadView<'_> {
                 }
                 accepted += 1;
             }
-            let exhausted = read < batch || total.is_some_and(|total| at as u64 >= total);
             if exhausted || accepted.saturating_sub(offset) > limit as i64 {
                 let rows = self.rows(&selected)?;
                 return Ok(QueryPage { rows, total: Some(accepted as u64) });
@@ -450,4 +461,14 @@ mod descriptor_page_tests {
         let page = view.downloadable_page("", Some(&query), Some(&category), 2000, 50, false).unwrap();
         assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected[2000..2050]);
     }
+}
+
+#[test]
+fn keyword_progress_survives_missing_snapshot_rows() {
+    assert_eq!(scan_progress(0, 100, 99, Some(250)).unwrap(), (100, false));
+    assert_eq!(scan_progress(100, 100, 0, Some(250)).unwrap(), (200, false));
+    assert_eq!(scan_progress(200, 100, 48, Some(250)).unwrap(), (250, true));
+    assert_eq!(scan_progress(0, 100, 99, None).unwrap(), (99, true));
+    let cap = word_index::MAX_HITS as i64;
+    assert_eq!(scan_progress(cap - 10, 100, 8, Some(u64::MAX)).unwrap(), (cap, true));
 }
