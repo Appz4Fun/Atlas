@@ -74,6 +74,7 @@ Run `./target/release/atlas` for the web service. Open the configured address in
 | Key | Default | Meaning |
 |---|---|---|
 | `usenet_servers` | | List of servers. See [Server fields](#server-fields-usenet_servers). |
+| `opaque_yenc_groups` | `[]` | Exact group names for [rotating multipart subjects](#rotating-multipart-subjects). |
 | `remux_tiers_only` | `false` | [Index tier 1 and 2 remuxes](#tier-1-and-2-remuxes) and limit local storage age. |
 | `groups` | `[]` | Newsgroups to index. |
 | `index_mode` | `dynamic` | `dynamic` alternates backfill and live passes, `backfill` indexes older posts only, and `live` indexes new posts only. |
@@ -95,6 +96,19 @@ Run `./target/release/atlas` for the web service. Open the configured address in
 | `max_unsaved_headers` | `500000` | Headers the indexer fetches ahead of saving them, over all groups at once. This bounds its memory: 500,000 headers take about 0.3 GB. A header request waits for room before it goes out, and its room comes back once its slice is saved. One group holds room for at most 8 requests at a time, so a single group can't take the whole budget. Raise it if the Bottleneck page shows it full while the database writers and connections have time to spare. Set below `request_size`, header requests are cut down to it, which makes them small and slow. |
 
 Atlas keeps any other keys you add to the file when it saves it.
+
+### Rotating multipart subjects
+
+For uploads that change the quoted token and poster on each segment, set
+`opaque_yenc_groups = ["alt.binaries.example"]` at the top of the configuration
+and restart the indexer. This affects future ingestion only. Each matching
+multipart subject requires a BODY read (up to 4 MiB per article), outside the
+post-processing budget. This can cost as much traffic as downloading the files
+and slow indexing. Transient read failures stop the slice for retry.
+
+Atlas matches the group, opaque yEnc filename, file size, segment count and byte
+layout. It keeps files separate until post-processing verifies PAR2 membership.
+Missing or unsupported headers use ordinary subject handling.
 
 ### Tier 1 and 2 remuxes
 

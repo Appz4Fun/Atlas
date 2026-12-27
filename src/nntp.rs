@@ -536,6 +536,7 @@ fn refusal(e: &NntpError) -> Refusal {
 /// Which bounded read `Pool::fetch_capped` makes.
 #[derive(Clone, Copy)]
 enum Capped {
+    ControlLines,
     Head,
     Body,
 }
@@ -1141,6 +1142,36 @@ impl Conn {
             Err(error) => Err(error),
         }
     }
+    // Keep only the two multipart control lines, draining through the NNTP
+    // terminator so the next article can reuse this connection.
+    async fn control_lines(&mut self, message_id: &str, max: usize) -> Result<Option<Vec<u8>>> {
+        let (code, message) = self.command("BODY", Some(message_id)).await?;
+        if code != 222 {
+            return Err(NntpError::Reply { code, message });
+        }
+        let mut lines = Vec::new();
+        let mut remaining = 2;
+        let result = self
+            .body_lines(&message, max, max / 16 + 1, |line| {
+                if remaining > 0 {
+                    if line.len() >= 512 - lines.len() {
+                        return false;
+                    }
+                    lines.extend_from_slice(line);
+                    lines.push(b'\n');
+                    remaining -= 1;
+                }
+                true
+            })
+            .await;
+        match result {
+            Ok(true) => Ok(Some(lines)),
+            Ok(false) => Ok(None),
+            Err(error) if body_wire::is_limit(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// ARTICLE, undecoded: headers, a blank line, then the body, lines ending in `\n`. None: past `max_bytes`,
     /// with the rest left unread.
     pub async fn article_raw(&mut self, message_id: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
@@ -4694,6 +4725,10 @@ impl Pool {
         self.fetch_capped(message_id, max_bytes, Capped::Body).await
     }
 
+    pub(crate) async fn fetch_control_lines(&self, message_id: &str) -> Result<Option<Vec<u8>>> {
+        self.fetch_capped(message_id, crate::archive::ARTICLE_CAP, Capped::ControlLines).await
+    }
+
     async fn fetch_capped(&self, message_id: &str, max_bytes: usize, read: Capped) -> Result<Option<Vec<u8>>> {
         let mut order = self.indexing_tier();
         order.sort_by(|&a, &b| self.busy(a).total_cmp(&self.busy(b)));
@@ -4709,6 +4744,9 @@ impl Pool {
                 }
             };
             let r = match read {
+                Capped::ControlLines => {
+                    within(self.body_deadline, "BODY", lease.begin().control_lines(message_id, max_bytes)).await
+                }
                 Capped::Head => within(self.body_deadline, "HEAD", lease.begin().head(message_id, max_bytes)).await,
                 Capped::Body => {
                     within(self.body_deadline, "BODY", lease.begin().body_capped(message_id, max_bytes)).await

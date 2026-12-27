@@ -13,6 +13,7 @@ use crate::nntp::{BlockingPool, Extract, Overview, Pool, Retention, first_names,
 use crate::par2;
 use crate::parser::{Release, is_complete};
 
+mod opaque;
 mod scheduler_reads;
 
 /// What one finished XOVER slice added, reported as it lands.
@@ -381,6 +382,7 @@ const MAX_BATCH: usize = 32;
 /// Cursor writes and slice admission retain the original native destination.
 #[derive(Clone)]
 pub struct Db {
+    pub(crate) opaque_yenc_groups: Vec<String>,
     pub(crate) remux_tiers_only: bool,
     conn: Arc<MainConnection>,
     native: Option<crate::pg::ingest::Native>,
@@ -467,6 +469,7 @@ pub fn shared_postgres_db(
         anyhow::ensure!(version == latest, "native indexer storage requires the current migrated schema");
     }
     Ok(Db {
+        opaque_yenc_groups: Vec::new(),
         remux_tiers_only: false,
         conn: Arc::new(MainConnection::Postgres(pool.clone())),
         native: Some(crate::pg::ingest::Native::new(pool, limits)?),
@@ -2454,7 +2457,7 @@ impl Pass<'_> {
                     .count() as i64;
             }
             let dated = slice_date(&headers);
-            match save_slice(pool, self.db, group, headers, unsaved).await {
+            match save_slice(pool, self.db, group, headers, unsaved, &self.ctx.stop).await {
                 Ok(p) => {
                     if let Some(d) = dated {
                         low = low.filter(|l| l.0 <= d.0).or(Some(d));
@@ -2696,13 +2699,14 @@ pub(crate) async fn save_slice(
     group: &str,
     headers: Vec<Overview>,
     unsaved: crate::nntp::Unsaved,
+    stop: &AtomicBool,
 ) -> Result<Progress> {
     let articles = headers.len() as i64;
     if crate::filters::group_blocked(group) {
         return Ok(Progress { articles, ..Progress::default() });
     }
     let span = crate::metrics::span("indexer.save_slice");
-    let saved = parse_and_save(pool, db, group, headers, unsaved).await;
+    let saved = parse_and_save(pool, db, group, headers, unsaved, stop).await;
     if saved.is_err() {
         span.failed();
     }
@@ -2715,11 +2719,18 @@ async fn parse_and_save(
     group: &str,
     headers: Vec<Overview>,
     unsaved: crate::nntp::Unsaved,
+    stop: &AtomicBool,
 ) -> Result<Progress> {
     let articles = headers.len() as i64;
     crate::profile::SLICES.add(1);
     crate::profile::HEADERS.add(articles as u64);
 
+    let (headers, verified) =
+        if db.opaque_yenc_groups.iter().any(|g| g == group) && !crate::filters::group_blocked(group) {
+            opaque::resolve(pool, group, headers, stop).await?
+        } else {
+            (headers, Vec::new())
+        };
     // parsing is cpu work, keep it off the async threads
     let t = std::time::Instant::now();
     let parsing = {
@@ -2756,6 +2767,7 @@ async fn parse_and_save(
     for (i, release) in releases.iter_mut().enumerate() {
         release.display_name = names.get(i).cloned().flatten();
     }
+    releases.extend(verified);
     if db.remux_tiers_only {
         skipped += crate::remux::retain(&mut releases);
     }
@@ -3079,6 +3091,7 @@ mod tests {
             .unwrap(),
         );
         let db = Db {
+            opaque_yenc_groups: Vec::new(),
             remux_tiers_only: false,
             conn: Arc::new(MainConnection::Postgres(pg.clone())),
             native: Some(crate::pg::ingest::Native::new(pg, PgWriteLimits::default()).unwrap()),
@@ -3099,7 +3112,8 @@ mod tests {
             // The production consumer receives the slice only after Fetch::finish.
             let headers = lines.iter().map(|line| crate::nntp::overview_of(line).unwrap()).collect();
             let unsaved = pool.reserve_unsaved_for(1, false).await;
-            let mut saving = Box::pin(save_slice(&pool, &db, "example.durable", headers, unsaved));
+            let stop = AtomicBool::new(false);
+            let mut saving = Box::pin(save_slice(&pool, &db, "example.durable", headers, unsaved, &stop));
             let result = tokio::time::timeout(Duration::from_secs(2), &mut saving).await;
             let saved_without_tick = result.is_ok();
             let saved = match result {

@@ -170,6 +170,7 @@ pub struct Config {
     pub servers: Vec<UsenetServer>,
     pub group: String,
     pub groups: Vec<String>,
+    pub opaque_yenc_groups: Vec<String>,
     pub remux_tiers_only: bool,
     pub index_mode: String,
     pub api_port: Option<u16>,
@@ -1415,6 +1416,7 @@ impl Default for Config {
             servers: Vec::new(),
             group: String::new(),
             groups: Vec::new(),
+            opaque_yenc_groups: Vec::new(),
             remux_tiers_only: false,
             index_mode: "dynamic".into(),
             api_port: None,
@@ -1607,6 +1609,11 @@ impl Config {
         let mut cfg = Config {
             servers,
             group: s("group"),
+            opaque_yenc_groups: v
+                .get("opaque_yenc_groups")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .unwrap_or_default(),
             remux_tiers_only: remux_mode(v),
             groups: v
                 .get("groups")
@@ -1960,6 +1967,9 @@ fn config_value(
 
     out.insert("group".into(), json!(cfg.group));
     out.insert("groups".into(), json!(cfg.groups.iter().filter(|g| !g.is_empty()).collect::<Vec<_>>()));
+    if !cfg.opaque_yenc_groups.is_empty() || out.contains_key("opaque_yenc_groups") {
+        out.insert("opaque_yenc_groups".into(), json!(cfg.opaque_yenc_groups));
+    }
     if cfg.remux_tiers_only || out.contains_key("remux_tiers_only") {
         out.insert("remux_tiers_only".into(), json!(cfg.remux_tiers_only));
     }
@@ -2784,6 +2794,14 @@ mod tests {
         assert!(managed_keys_of(None).is_empty());
         assert!(managed_keys_of(Some(" , ")).is_empty());
         assert_eq!(managed_keys_of(Some("api_key, Groups ,parallel_groups")), ["api_key", "groups", "parallel_groups"]);
+    }
+
+    #[test]
+    fn opaque_yenc_groups_require_explicit_configuration() {
+        assert!(Config::from_value(&json!({})).opaque_yenc_groups.is_empty());
+        let cfg = Config::from_value(&json!({"opaque_yenc_groups":["alt.binaries.example"]}));
+        let (value, _) = config_value(&cfg, None, false, &no_store);
+        assert_eq!(Config::from_value(&value).opaque_yenc_groups, ["alt.binaries.example"]);
     }
 
     #[test]
