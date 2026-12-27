@@ -622,27 +622,6 @@ impl Linker {
             .collect()
     }
 
-    /// `unlinked_days` over everything `store` holds, and the days with blocks this linker hasn't read yet (late rows).
-    pub fn unlinked_in(&self, store: &Store) -> BTreeSet<i64> {
-        let segs = store.bucket_segments();
-        let mut days: BTreeSet<i64> = BTreeSet::new();
-        for (_, start_ts, span_secs, _) in &segs {
-            let first = start_ts.div_euclid(DAY);
-            let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
-            days.extend(first..=last);
-        }
-        days.extend(store.open_days());
-        let mut out = self.unlinked_days(&days);
-        for (g, start_ts, span_secs, n) in &segs {
-            if *n as u32 > self.state.counts.get(&(g.clone(), (*start_ts, *span_secs))).copied().unwrap_or(0) {
-                let first = start_ts.div_euclid(DAY);
-                let last = start_ts.saturating_add(span_secs.max(&1) - 1).div_euclid(DAY);
-                out.extend(first..=last);
-            }
-        }
-        out
-    }
-
     /// One pass at `now`: None when no hour is ready and nothing came late. `not_done` is the backfill days still to
     /// read; `stop` is asked as it goes (a pass given up writes nothing).
     pub fn pass(

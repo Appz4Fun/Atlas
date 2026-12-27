@@ -64,18 +64,3 @@ impl Applied {
         Self { release_id, claimed_gen, lane: Lane::Net, db_mask, net_steps, ..Default::default() }
     }
 }
-
-/// Names a transaction wrote: each one's source, and whether it was the first
-/// real name of an obfuscated post. Counted once they are committed, see `count_names`.
-pub(crate) type Renames = Vec<(u8, bool)>;
-
-pub(crate) fn count_names(renames: &[(u8, bool)]) {
-    use crate::metrics::names::{DEOBFUSCATED, NAMES_APPLIED};
-    for (source, first) in renames {
-        let from = crate::metrics::catalog::name_source_name(*source);
-        NAMES_APPLIED.inc(&[("source", from)], 1);
-        if *first {
-            DEOBFUSCATED.inc(&[("source", from)], 1);
-        }
-    }
-}

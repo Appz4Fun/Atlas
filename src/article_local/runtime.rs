@@ -58,7 +58,7 @@ pub(crate) fn ensure_writer(
     ensure_writer_with_root_and_options(owner, schema, stop, root.as_deref(), options)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn ensure_writer_with_root(
     owner: &mut postgres::Client,
     schema: &str,
@@ -135,15 +135,6 @@ fn ensure_writer_with_root_and_options(
     }
 }
 
-/// The store a reading process uses for `schema`, opened on first use when
-/// config.toml turns it on. Until the indexer has created/cut over to an
-/// `nxv:` store, reads never open SQLite. A store filled for another catalogue is refused.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn ensure_reader(client: &mut impl postgres::GenericClient, schema: &str) -> Result<()> {
-    let root = configured().map(|(root, _)| root);
-    ensure_reader_with_root(client, schema, root.as_deref())
-}
-
 /// Ensure the local reader store for `schema` is opened, validated, and return a
 /// single request-scoped pinned snapshot without refreshing twice per request.
 pub(crate) fn ensure_reader_snapshot(
@@ -154,7 +145,7 @@ pub(crate) fn ensure_reader_snapshot(
     ensure_reader_snapshot_with_root(client, schema, root.as_deref())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn ensure_reader_with_root(
     client: &mut impl postgres::GenericClient,
     schema: &str,

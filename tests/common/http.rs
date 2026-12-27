@@ -76,14 +76,6 @@ impl FixtureServer {
         FixtureServer { base: format!("http://127.0.0.1:{port}"), shared, thread: Some(thread) }
     }
 
-    /// Wait until at least one request has reached the fixture server.
-    pub fn wait_for_request(&self) {
-        let mut requests = self.shared.requests.lock().unwrap();
-        while requests.is_empty() {
-            requests = self.shared.requests_ready.wait(requests).unwrap();
-        }
-    }
-
     /// "path?query", in order.
     pub fn requests(&self) -> Vec<String> {
         self.shared.requests.lock().unwrap().iter().map(|(url, _)| url.clone()).collect()

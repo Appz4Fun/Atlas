@@ -1,19 +1,13 @@
 //! Searches by ID, and what results say of a release's IDs.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
-use crate::config::{self, MediaConfig};
-use crate::search::ReleaseRow;
+use crate::config::MediaConfig;
 
 use super::resolve::Ids;
 use super::title::Kind;
 
-pub const ID_ROWS: i64 = 20_000;
 pub const MAX_TITLE: usize = 255;
-pub const ID_SCAN: i64 = 200_000;
-const PARAMS_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IdSet {
@@ -73,28 +67,6 @@ pub fn id_params(cfg: &MediaConfig, body_budget_set: bool) -> IdParams {
         },
         movie: IdSet { imdb: tmdb || trakt || nfo, tmdb: tmdb || trakt, trakt, ..IdSet::default() },
     }
-}
-
-static CACHED: LazyLock<Mutex<Option<(Instant, IdParams)>>> = LazyLock::new(Default::default);
-
-/// Re-read at most every 30 s. `t=caps` refreshes it.
-pub fn cached_id_params() -> IdParams {
-    let mut cached = CACHED.lock().unwrap();
-    if let Some((at, on)) = *cached
-        && at.elapsed() < PARAMS_FOR
-    {
-        return on;
-    }
-    let on = id_params(&config::media_config(), config::body_budget_set());
-    *cached = Some((Instant::now(), on));
-    on
-}
-
-/// What `t=caps` advertises, from the file.
-pub fn refreshed_id_params() -> IdParams {
-    let on = id_params(&config::media_config(), config::body_budget_set());
-    *CACHED.lock().unwrap() = Some((Instant::now(), on));
-    on
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,11 +146,6 @@ pub fn from_args(t: &str, args: &HashMap<String, String>, on: &IdParams) -> Opti
     let season = args.get("season").and_then(|s| s.trim().parse::<i64>().ok());
     let episode = season.and_then(|s| episode_arg(args, s));
     Some(IdQuery { kind, ids, season, episode })
-}
-
-pub struct IdPage {
-    pub rows: Vec<ReleaseRow>,
-    pub scanned: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

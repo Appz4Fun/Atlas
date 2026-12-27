@@ -25,7 +25,7 @@ enum Codec {
     PcmBe,
     PcmFloat,
     /// AC-3 and E-AC-3 syncframes, one or more to a block
-    #[cfg_attr(not(feature = "ac3"), allow(dead_code))]
+    #[cfg(feature = "ac3")]
     Ac3,
 }
 
@@ -96,8 +96,6 @@ pub fn decode(track: &AudioTrack, frames: &[&[u8]], max_ms: i64) -> Option<(u32,
         Codec::PcmLe | Codec::PcmBe | Codec::PcmFloat => pcm(track, codec, frames, max_ms),
         #[cfg(feature = "ac3")]
         Codec::Ac3 => ac3(frames, max_ms),
-        #[cfg(not(feature = "ac3"))]
-        Codec::Ac3 => None,
         _ => with_symphonia(track, codec, frames, max_ms),
     })
     .ok()
@@ -140,7 +138,9 @@ fn with_symphonia(track: &AudioTrack, codec: Codec, frames: &[&[u8]], max_ms: i6
         Codec::Vorbis => {
             params.for_codec(CODEC_ID_VORBIS).with_extra_data(track.private.clone().into_boxed_slice());
         }
-        Codec::PcmLe | Codec::PcmBe | Codec::PcmFloat | Codec::Ac3 => return None,
+        Codec::PcmLe | Codec::PcmBe | Codec::PcmFloat => return None,
+        #[cfg(feature = "ac3")]
+        Codec::Ac3 => return None,
     }
     if let Some(rate) = track.sample_rate.filter(|r| (1000.0..=768_000.0).contains(r)) {
         params.with_sample_rate(rate as u32);
