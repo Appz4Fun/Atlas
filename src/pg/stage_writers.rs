@@ -40,7 +40,7 @@ impl Drop for Turn<'_> {
 }
 
 impl Owner {
-    pub(super) fn enable_stage_writers(&self, storage: &StorageConfig, workers: usize) -> Result<()> {
+    pub(in crate::pg) fn enable_stage_writers(&self, storage: &StorageConfig, workers: usize) -> Result<()> {
         let pool = Pool::new(&StorageConfig { max_connections: workers.clamp(1, MAX_WRITERS), ..storage.clone() })?;
         self.stage_writers
             .set(StageWriters { pool, active: Mutex::default(), drained: Condvar::new() })

@@ -229,3 +229,30 @@ fn native_walk_receipt_failure_rolls_back_mutations_and_cursor_together() {
     assert_eq!(inspect.query_one("select count(*) from native_operations", &[]).unwrap().get::<_, i64>(0), 0);
     assert_eq!(inspect.query_one("select count(*) from pp_queue", &[]).unwrap().get::<_, i64>(0), 1);
 }
+
+#[test]
+fn native_walk_allows_parallel_settlement_after_selection() {
+    let Some(schema) = crate::pg::testing::Schema::new() else { return };
+    let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+    crate::pg::stage_queue_tests::push(&runtime);
+    let owner = &runtime.owner;
+    owner.enable_stage_writers(&owner.cache_destination().unwrap().storage, 2).unwrap();
+    let queue = Queue::for_owner(owner).unwrap();
+    queue.request_walk(4, None, 10).unwrap();
+    assert_eq!(queue.walk_tick(10).unwrap(), super::WalkProgress::Queued);
+    let claims = queue.claim(10, 1, 60).unwrap();
+    let claim = &claims[0];
+    // Interleave the helper transaction precisely between nomination's
+    // unlocked read and the release lock, without relying on thread timing.
+    let tick = queue
+        .nominate(11, || {
+            let visit = Visit::prepare(claim, result(claim), [7; 32]).unwrap();
+            assert_eq!(queue.settle(claim, visit, 11).unwrap(), Settlement::Applied);
+        })
+        .unwrap();
+    assert_eq!(tick, super::WalkProgress::Blocked);
+    assert_eq!(progress(&runtime), (claim.release_id(), 1, 1, None));
+    assert_eq!(queue.walk_tick(12).unwrap(), super::WalkProgress::Finished);
+    assert!(owner.failure().is_none());
+    owner.close();
+}
