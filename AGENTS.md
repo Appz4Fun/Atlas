@@ -37,7 +37,7 @@ production data changes, restores, replay, destructive maintenance, releases and
 - **Fast checks** — `cargo fmt --check` and `cargo check --locked`. For targeted tests use
   `cargo test --locked --test date_search` or `cargo test --locked --test pg_only_frontdoors`.
   Verify the expected tests actually ran.
-- **Full CI** — follow `.github/workflows/ci.yml` on Linux and macOS. Run `cargo fmt --check`,
+- **Full CI** — follow `.github/workflows/ci.yml`. Run `cargo fmt --check`,
   `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked --no-fail-fast`
   at the root.
 - **PostgreSQL integration** — before the root suite, set `ATLAS_PG_TEST_URL` to a disposable
@@ -47,11 +47,7 @@ production data changes, restores, replay, destructive maintenance, releases and
   in that workflow for worker assets and catalogue reads/NZB generation. Keep their exact filters.
 - **Build and performance** — `cargo build --release --locked` or `just build-no-ac3` for the
   variant without AC-3/E-AC-3 audio prints. Use `cargo run --release --locked --example bench_filters`
-  for ingest filters. On Apple Silicon test with `RUSTFLAGS="-C target-cpu=apple-m1"` as in CI
-  and releases. Local native builds can require newer instructions.
-- **Delivery** — main pushes run CI and publish the Docker image. Check `docker.yml` and
-  `build-executables.yml` under `.github/workflows/` before tagging. A `v*` tag triggers both.
-  Preserve deployment behavior and GitHub Pages settings.
+  for ingest filters.
 
 ## Persistent Web UI Footer & Attribution Rule
 
@@ -145,7 +141,7 @@ routine matters independently and continue through waits, corrections and verifi
    production code. Avoid unrelated refactors and unnecessary dependencies. Preserve compatibility
    unless a break is explicitly authorized. Handle edge cases and failures, preserve observability,
    privacy, security and data integrity, update affected docs and examples and remove debug code.
-4. **Validate locally.** Run applicable formatting, lint, static and type checks, builds, unit,
+4. **Validate changes.** Run applicable formatting, lint, static and type checks, builds, unit,
    integration, end-to-end, regression, coverage, platform and performance checks above or in the
    affected component. Add or update tests. For bugs reproduce and show the regression test failing
    before the fix where practical, then passing. Test features with normal, invalid, boundary and
@@ -186,7 +182,7 @@ routine matters independently and continue through waits, corrections and verifi
     checks or bypass protections or approvals.
 11. **Recheck immediately before merge.** Fetch origin, verify the branch includes latest main
     and check for conflicts. If main moved, update the branch, resolve conflicts carefully, rerun
-    affected local checks and repeat publication, independent review and CI. Repeat if another PR
+    affected checks and repeat publication, independent review and CI. Repeat if another PR
     lands first. Confirm the current head is the reviewed and validated SHA, all feedback is handled,
     checks are green, required approvals and protections are satisfied and the PR is mergeable.
 12. **Squash through GitHub.** Use server-side Squash and merge into main via GitHub UI, API or CLI
@@ -206,7 +202,7 @@ Check every applicable item before declaring delivery complete.
 
 - [ ] Issue identified and claimed by comment. Dedicated branch started from current main.
 - [ ] Implementation and acceptance criteria complete. Tests and docs updated as needed.
-- [ ] Local validation passed and entire diff self-reviewed. Commits pushed and PR linked.
+- [ ] Validation passed and entire diff self-reviewed. Commits pushed and PR linked.
 - [ ] Latest head independently reviewed. Findings addressed, comments answered and threads resolved.
 - [ ] Latest main included, CI/CD green, protections and required approvals satisfied.
 - [ ] GitHub squash merged, SHA and changes verified on remote main and post-merge checks passed.
