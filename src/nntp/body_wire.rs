@@ -132,24 +132,28 @@ impl Conn {
             if frame.terminated && inflater.finished() {
                 return Ok(true);
             }
-            let chunk = if frame.terminated {
-                match self.read_chunk(STREAM_END_WAIT).await {
-                    Err(error) if error.is_timeout() => {
-                        self.poisoned = true;
-                        return Ok(true);
-                    }
-                    result => result?,
-                }
-            } else {
-                self.read_chunk(self.timeout).await?
-            };
-            wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
-            if wire > frame.max_expanded.saturating_add(64 * 1024) {
-                return Err(limit_error());
-            }
+            let terminated = frame.terminated;
+            let limit = if terminated { STREAM_END_WAIT } else { self.timeout };
             let before = frame.expanded;
-            if !inflater.feed_body(&chunk, &mut frame, line)? {
-                return Ok(false);
+            let result = self
+                .with_chunk(limit, |chunk| {
+                    wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
+                    if wire > frame.max_expanded.saturating_add(64 * 1024) {
+                        return Err(limit_error());
+                    }
+                    inflater.feed_body(chunk, &mut frame, line)
+                })
+                .await;
+            match result {
+                Err(error) if terminated && error.is_timeout() => {
+                    self.poisoned = true;
+                    return Ok(true);
+                }
+                other => {
+                    if !other?? {
+                        return Ok(false);
+                    }
+                }
             }
             self.text += (frame.expanded - before) as u64;
         }
