@@ -10,18 +10,8 @@ use crate::probe::opensubtitles::Feature;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const MAX_PREDB_LOG_ROWS: i64 = 10_000;
-pub const MAX_PREDB_LOG_BYTES: i64 = 512 << 20;
-pub const MAX_HTTP_CACHE_ROWS: i64 = 100_000;
-pub const MAX_HTTP_CACHE_BYTES: i64 = 512 << 20;
-pub const MAX_OPENSUBTITLES_ROWS: i64 = 200_000;
-pub const MAX_RAW_PROBES_ROWS: i64 = 250_000;
-pub const MAX_RAW_PROBES_BYTES: i64 = 512 << 20;
-pub const MAX_RAW_STILLS_ROWS: i64 = 300_000;
-pub const MAX_RAW_AUDIO_PRINTS_ROWS: i64 = 300_000;
 pub const MAX_RAW_ARCHIVES_ROWS: i64 = 250_000;
 pub const MAX_RAW_ARCHIVE_NAME_BYTES: i64 = 256 << 20;
-pub const LIVE_HTTP_CACHE_TTL_SECS: i64 = 12 * 3_600;
 
 pub fn canonical_cache_url(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {

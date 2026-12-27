@@ -61,19 +61,6 @@ pub(crate) fn stage_block(
     stage_verified_bucket(client, &VerifiedBlock::new(snapshot, *entry)?, group, day, 86_400, budget)
 }
 
-/// Stage one bounded page from a verified immutable block. A row checkpoint
-/// limits numeric prefix decoding independently of the durable row offset.
-#[cfg(test)]
-pub(crate) fn stage_verified(
-    client: &mut Client,
-    block: &VerifiedBlock,
-    group: &str,
-    day: i64,
-    budget: Budget,
-) -> Result<Progress> {
-    stage_verified_bucket(client, block, group, day, 86_400, budget)
-}
-
 pub(crate) fn stage_verified_bucket(
     client: &mut Client,
     block: &VerifiedBlock,
@@ -219,19 +206,6 @@ struct StagedRows {
     article_number: Vec<i64>,
     bytes: Vec<i64>,
     lines: Vec<i64>,
-}
-
-/// A durable contiguous prefix avoids COUNT/DISTINCT over an arbitrary segment.
-/// Normal sequential staging advances it with two fixed-key mutations.
-#[cfg(test)]
-pub(crate) fn record_coverage(
-    tx: &mut postgres::Transaction<'_>,
-    group: &str,
-    day: i64,
-    identity: [u8; 32],
-    seq: i64,
-) -> Result<()> {
-    record_coverage_bucket(tx, group, day, 86_400, identity, seq)
 }
 
 pub(crate) fn record_coverage_bucket(

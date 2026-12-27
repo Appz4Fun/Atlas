@@ -6,7 +6,6 @@ use crate::video::bits::{DecodeError, Result};
 pub const VPS: u8 = 32;
 pub const SPS: u8 = 33;
 pub const PPS: u8 = 34;
-pub const PREFIX_SEI: u8 = 39;
 
 /// BLA, IDR and CRA: pictures a decoder can start at.
 pub fn is_irap(kind: u8) -> bool {

@@ -25,11 +25,6 @@ fn udf(data: &[u8]) -> bool {
     [b"BEA01", b"NSR02", b"NSR03"].iter().any(|m| find(area, *m).is_some())
 }
 
-/// Whether `data` holds a playlist.
-pub fn has_playlist(data: &[u8]) -> bool {
-    playlists(data).next().is_some()
-}
-
 /// The longest playlist found, as its first clip's streams. Without one, a Blu-ray whose header is further on.
 pub fn bluray(data: &[u8]) -> MediaInfo {
     let mut best: Option<MediaInfo> = None;

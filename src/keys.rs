@@ -695,26 +695,6 @@ pub fn salt_id(salt: i64) -> i64 {
     as_key(digest8(format!("salt:{salt}").as_bytes()))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamedCrc {
-    pub file: FileCrc,
-    pub name: String,
-    /// the whole-file MD5 a set of this release gives the file, when one does: a donor's set that says another MD5
-    /// for the same size and CRC is another file, a CRC32 collision or a set that lies
-    pub md5: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct CrcReport {
-    pub sampled: i64,
-    pub with_file: i64,
-    pub file_linked: i64,
-    /// linked by the file key and by no PAR2 set: a link nothing else made
-    pub file_only: i64,
-    pub with_body: i64,
-    pub body_linked: i64,
-}
-
 /// Keeps `release_keys` up to date: after a probe (which asks for it again), and as a release grows, for the Lines
 /// key. A release with no key has no row.
 #[derive(Default)]
