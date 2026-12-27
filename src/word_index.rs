@@ -24,7 +24,7 @@ use crate::search::ReleaseRow;
 pub(crate) mod native;
 
 /// Bumped whenever what's in a document changes: an index made by another version is built again.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// The tokenizer: words of letters and digits, lowercased and without accents, as SQLite's fts5 splits them.
 const WORDS: &str = "atlas_words";
 /// The tag filters the page offers, worked out of each name once, when it's indexed.

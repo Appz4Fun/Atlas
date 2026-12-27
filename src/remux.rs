@@ -11,6 +11,7 @@ const TV: &str = "BLURANiUM|BMF|FraMeSToR|PmP|12GaugeShotgun|decibeL|EPSiLON|HiF
 const SERIES: &str =
     "(^|[^a-z0-9])(s[0-9]{1,3}(e[0-9]{1,4})*|[0-9]{1,2}x[0-9]{1,4}|seasons?[ ._-]*[0-9]{1,3})([^a-z0-9]|$)";
 const REMUX: &str = "(^|[^a-z0-9])(bd)?remux([^a-z0-9]|$)";
+const RESOLUTION: &str = "(^|[^a-z0-9])(1080p|2160p|4k)([^a-z0-9]|$)";
 const ENCODE: &str = "(^|[^a-z0-9])(x26[45]|web[ ._-]?(dl|rip)|b[dr]rip|hdtv)([^a-z0-9]|$)";
 pub(crate) const TAG: &str = "atlas-remux-tiers-1-2";
 
@@ -26,6 +27,7 @@ fn pattern(s: &str) -> Regex {
 
 pub(crate) fn matches(name: &str) -> bool {
     static KIND: LazyLock<Regex> = LazyLock::new(|| pattern(REMUX));
+    static QUALITY: LazyLock<Regex> = LazyLock::new(|| pattern(RESOLUTION));
     static OTHER: LazyLock<Regex> = LazyLock::new(|| pattern(ENCODE));
     static EPISODE: LazyLock<Regex> = LazyLock::new(|| pattern(SERIES));
     static FILM: LazyLock<Regex> = LazyLock::new(|| pattern(&suffix(MOVIE)));
@@ -33,6 +35,7 @@ pub(crate) fn matches(name: &str) -> bool {
     // Match ASCII case folding in PostgreSQL under the C collation.
     let name = name.as_bytes();
     KIND.is_match(name)
+        && QUALITY.is_match(name)
         && !OTHER.is_match(name)
         && if EPISODE.is_match(name) { SHOW.is_match(name) } else { FILM.is_match(name) }
 }
@@ -90,7 +93,7 @@ pub(crate) fn predicate() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let name = r#"coalesce(r.display_name,r.name) collate "C""#;
         format!(
-            "({name} ~* '{REMUX}' and {name} !~* '{ENCODE}' and case when {name} ~* '{SERIES}' then {name} ~* '{}' else {name} ~* '{}' end)",
+            "({name} ~* '{REMUX}' and {name} ~* '{RESOLUTION}' and {name} !~* '{ENCODE}' and case when {name} ~* '{SERIES}' then {name} ~* '{}' else {name} ~* '{}' end)",
             suffix(TV),
             suffix(MOVIE)
         )
@@ -114,29 +117,32 @@ mod tests {
             }
         };
         for name in [
-            "Film.2026.UHD.BluRay.REMUX.HEVC-FraMeSToR",
-            "Film.2026.BDRemux-NCmt.mkv",
-            "Show.S01E02.Remux-EPSiLON [repost]",
-            "Series.Season.3.REMUX-12GaugeShotgun",
-            "Show.1x09.REMUX-bluranium",
-            "Film.Remux-TEPES.REPACK",
+            "Film.2026.2160p.UHD.BluRay.REMUX.HEVC-FraMeSToR",
+            "Film.2026.1080p.BDRemux-NCmt.mkv",
+            "Show.S01E02.4K.Remux-EPSiLON [repost]",
+            "Series.Season.3.2160p.REMUX-12GaugeShotgun",
+            "Show.1x09.1080p.REMUX-bluranium",
+            "Film.1080p.Remux-TEPES.REPACK",
         ] {
             check(name, true);
         }
         for name in [
-            "Film.BluRay.HEVC-FraMeSToR",
-            "Film.REMUX-EPSiLON",
-            "Show.S02.REMUX-TEPES",
-            "Film.REMUX-FraMeSToRX",
-            "Film.REMUX-PmP-other",
-            "Film.REMUX-PmP.OtherGroup",
-            "Film.NotRemux-PmP",
-            "Film.Remux.x265-PmP",
-            "Show.S01E02.WEB-DL.Remux-BMF",
-            "Film.Remux-Unknown",
-            "Film.Remux",
-            "Serie.S01.REMUX-KRaLiMaRKo",
-            "Film.Remux-PmP2",
+            "Film.1080p.BluRay.HEVC-FraMeSToR",
+            "Film.REMUX-PmP",
+            "Film.720p.REMUX-PmP",
+            "Film.1080p60.REMUX-PmP",
+            "Film.1080p.REMUX-EPSiLON",
+            "Show.S02.1080p.REMUX-TEPES",
+            "Film.1080p.REMUX-FraMeSToRX",
+            "Film.1080p.REMUX-PmP-other",
+            "Film.1080p.REMUX-PmP.OtherGroup",
+            "Film.1080p.NotRemux-PmP",
+            "Film.1080p.Remux.x265-PmP",
+            "Show.S01E02.1080p.WEB-DL.Remux-BMF",
+            "Film.1080p.Remux-Unknown",
+            "Film.1080p.Remux",
+            "Serie.S01.1080p.REMUX-KRaLiMaRKo",
+            "Film.1080p.Remux-PmP2",
         ] {
             check(name, false);
         }
@@ -145,7 +151,7 @@ mod tests {
     #[test]
     fn remux_collection_checks_more_than_its_shortest_name() {
         use crate::parser::Article;
-        let name = "Film.REMUX-BMF";
+        let name = "Film.1080p.REMUX-BMF";
         let mut rows = vec![Release {
             collection: Some("post".into()),
             name: "sample".into(),
@@ -164,9 +170,9 @@ mod tests {
         let opaque = Release { name: "abc123".into(), is_obfuscated: true, ..Default::default() };
         let mut rows = vec![
             opaque.clone(),
-            Release { display_name: Some("Film.REMUX-PmP".into()), ..opaque.clone() },
+            Release { display_name: Some("Film.1080p.REMUX-PmP".into()), ..opaque.clone() },
             Release { display_name: Some("Film.WEB-DL".into()), ..opaque },
-            Release { name: "Film.REMUX-Other".into(), ..Default::default() },
+            Release { name: "Film.1080p.REMUX-Other".into(), ..Default::default() },
         ];
         retain(&mut rows);
         assert_eq!(rows.len(), 2);
@@ -204,8 +210,8 @@ mod remux_ingest {
     fn sized_volumes_and_archives_keep_their_positions() {
         assert_eq!(crate::parser::strip_release_suffixes("Series.vol-01.rar"), "Series.vol-01");
         let rows = ingest(&[
-            r#"[001/106] - "Film.REMUX-BMF.vol-01.par2" yEnc  65400 (1/1)"#,
-            r#"[002/106] - "Film.REMUX-BMF.part01.rar" yEnc  95420416 (42/134)"#,
+            r#"[001/106] - "Film.1080p.REMUX-BMF.vol-01.par2" yEnc  65400 (1/1)"#,
+            r#"[002/106] - "Film.1080p.REMUX-BMF.part01.rar" yEnc  95420416 (42/134)"#,
         ]);
         assert_eq!(rows.len(), 1, "{:?}", rows.iter().map(|r| (&r.name, &r.collection)).collect::<Vec<_>>());
         assert_eq!(rows.iter().map(|r| r.articles.len()).sum::<usize>(), 2);
@@ -216,16 +222,16 @@ mod remux_ingest {
     #[test]
     fn empty_quotes_keep_distinct_files_and_tier_scope() {
         let rows = ingest(&[
-            r#"[Post]-[Film.REMUX-BMF.mkv]-[1/2] - "" yEnc  14925964644 (1/20824)"#,
-            r#"[Post]-[Film.REMUX-BMF.mkv]-[2/2] - "" yEnc  9925095676 (1/13847)"#,
-            r#"[Post]-[Film.REMUX-Unknown.mkv]-[1/2] - "" yEnc  123 (1/2)"#,
+            r#"[Post]-[Film.1080p.REMUX-BMF.mkv]-[1/2] - "" yEnc  14925964644 (1/20824)"#,
+            r#"[Post]-[Film.1080p.REMUX-BMF.mkv]-[2/2] - "" yEnc  9925095676 (1/13847)"#,
+            r#"[Post]-[Film.1080p.REMUX-Unknown.mkv]-[1/2] - "" yEnc  123 (1/2)"#,
         ]);
         assert_eq!(rows.len(), 1);
         let a = &rows[0].articles;
         assert_eq!(a.len(), 2);
         assert_ne!(a[0].filename, a[1].filename);
         assert_eq!(a[1].total_parts, Some(13847));
-        assert!(parse_subject(r#"[Film.REMUX-BMF.mkv]-[3/2] - "" yEnc 123 (1/2)"#).is_none());
+        assert!(parse_subject(r#"[Film.1080p.REMUX-BMF.mkv]-[3/2] - "" yEnc 123 (1/2)"#).is_none());
     }
 
     #[test]
