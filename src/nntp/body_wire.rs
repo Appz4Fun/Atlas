@@ -46,7 +46,7 @@ impl Decoder {
                 return false;
             }
             reserve_line(&mut self.out, line.len(), self.limit);
-            super::append_payload(&mut self.payload, line, &mut self.out);
+            self.payload.append_line(line, &mut self.out);
         } else {
             let separator = usize::from(self.lines != 0);
             if line.len().checked_add(separator).is_none_or(|n| n > self.limit.saturating_sub(self.out.len())) {
