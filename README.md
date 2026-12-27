@@ -225,7 +225,7 @@ Every page in the Web UI includes a persistent footer displaying the compile-tim
 Atlas provides a Newznab-compatible API, the protocol that Prowlarr, NZBHydra2, Sonarr, and Radarr use. Any compatible client can search releases and download NZB files.
 
 - **Endpoint:** `http://HOST:PORT/api`, port `9090` by default. `http://HOST:PORT/` is the [web UI](#web-ui), and shows the settings to use before you sign in.
-- **Binding:** `127.0.0.1` by default. To reach the API from other machines, set `api_host = "0.0.0.0"` in `config.toml` or set `ATLAS_API_HOST`, then restart Atlas.
+- **Binding:** `127.0.0.1` by default. To reach the API from other machines, set `api_host = "0.0.0.0"` in `config.toml` and restart Atlas. With a provider supplied through all three environment variables (`ATLAS_NNTP_HOST`, `ATLAS_NNTP_USER`, `ATLAS_NNTP_PASS`), use `ATLAS_API_HOST` instead.
 - **Authentication:** `t=caps` works without a key. Every other call needs `apikey`. A wrong key returns a `401` Newznab error.
 
 ### Operations
@@ -612,9 +612,9 @@ The screenshots come from a real instance, with its address, host name and news 
 | `ATLAS_HOME` | Directory for configuration, local stores and logs. Set it explicitly to use the same directory across processes. |
 | `ATLAS_NNTP_HOST`, `ATLAS_NNTP_PORT`, `ATLAS_NNTP_USER`, `ATLAS_NNTP_PASS` | One server from the environment. It goes first, ahead of `usenet_servers`. Atlas still saves groups and the API key in `config.toml`, but never writes these credentials to it. |
 | `ATLAS_NNTP_CONNECTIONS` | Connections for that server. Default: `10`. |
-| `ATLAS_INDEX_MODE` | `dynamic`, `live`, or `backfill`. |
-| `ATLAS_API_HOST` | Interface the API binds to. See `api_host`. |
-| `ATLAS_API_PORT` | API port. See `api_port`. |
+| `ATLAS_INDEX_MODE` | With an environment provider only. `dynamic`, `live`, or `backfill`. |
+| `ATLAS_API_HOST` | With an environment provider only. Overrides `api_host` and defaults to loopback. |
+| `ATLAS_API_PORT` | With an environment provider only. Overrides `api_port`. |
 | `OLLAMA_HOST` | Ollama server for AI search. Default: `127.0.0.1:11434`. |
 | `ATLAS_AI_MODEL` | Ollama model for AI search. Default: `qwen3:4b`. |
 | `GEMINI_API_KEY` | Google Gemini API key for **Ask AI** in the Web UI (can also be saved in **Settings** in the Web UI). |

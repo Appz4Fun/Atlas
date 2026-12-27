@@ -1,0 +1,2 @@
+# Linux x86_64 runner, bundled Pandoc executable
+pypandoc_binary==1.17 --hash=sha256:d6b620b21c9374e3e48aabd518492bf0776b148442ee28816f6aaf52da3d4387
