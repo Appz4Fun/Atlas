@@ -51,7 +51,7 @@ ureq = { version = "3", default-features = false, features = ["json", "rustls"] 
 webbrowser = "1"
 webpki-roots = "1"
 zstd = "0.13"
-nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "fe36e9a1e3b3677064436cd98515922754e1eda1", default-features = false, features = ["xover-engine"] }
+nntp-rs = { git = "https://github.com/Appz4Fun/nntp-rs", rev = "00094f47569eae82e6974c0deb4b6ed81f7b19cf", default-features = false, features = ["xover-engine"] }
 memmap2 = "0.9"
 # the header store: per-file fsync and F_FULLFSYNC, open-file limit (`nxv_store::sync`), slab log records
 libc = "0.2"
