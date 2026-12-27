@@ -401,6 +401,7 @@ fn opaque_volumes_share_one_payload_only_in_the_same_group_and_set() {
     let group = "example.opaque";
     let posted = "2026-11-13 12:00:00";
     let data = add(&runtime, "payload", group, "data@test", posted, &["az7hr9"]);
+    let late = add(&runtime, "late", group, "late@test", "2026-11-13 12:14:00", &["ab34yw"]);
     let other = add(&runtime, "other", "example.other", "other@test", posted, &["k3m9sz"]);
     let volumes: Vec<_> = (0..8)
         .map(|n| {
@@ -411,7 +412,12 @@ fn opaque_volumes_share_one_payload_only_in_the_same_group_and_set() {
     runtime
         .owner
         .with(|client| {
-            for id in [data, other] {
+            client.execute("update files set first_part=2,last_part=2 where release_id=$1", &[&late])?;
+            client.execute(
+                "update segments set part=2 where file_id in (select id from files where release_id=$1)",
+                &[&late],
+            )?;
+            for id in [data, other, late] {
                 client.execute("update releases set size=799069,parts=1 where id=$1", &[&id])?;
                 client.execute("update files set expected=13473 where release_id=$1", &[&id])?;
             }
@@ -426,7 +432,14 @@ fn opaque_volumes_share_one_payload_only_in_the_same_group_and_set() {
             posted_date: Some("2026-11-13 12:15:00".into()),
             ..Default::default()
         };
-        reads.link_candidates(&release, (10_595_000_000, 10_595_000_000), Some([set; 16]), true).unwrap().len()
+        let sizes = (10_595_000_000, 10_595_000_000);
+        let key = Some([set; 16]);
+        // The nearer part-two file would consume the whole one-row page.
+        let page = reads.link_candidates_page(&release, sizes, key, true, 1).unwrap();
+        if set == 9 {
+            assert_eq!(page.first().map(|c| c.id), Some(data));
+        }
+        reads.link_candidates(&release, sizes, key, true).unwrap().len()
     };
     for id in volumes {
         assert_eq!(candidates(id, 9), 1);
