@@ -1,6 +1,7 @@
 //! Rotating subjects and posters provide no cross-article identity. Only join
 //! a validated multipart yEnc layout with the same opaque name in this group.
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -73,7 +74,12 @@ fn append(
     file.articles.push(a);
 }
 
-pub(super) async fn resolve(pool: &Pool, group: &str, headers: Vec<Overview>) -> Result<(Vec<Overview>, Vec<Release>)> {
+pub(super) async fn resolve(
+    pool: &Pool,
+    group: &str,
+    headers: Vec<Overview>,
+    stop: &AtomicBool,
+) -> Result<(Vec<Overview>, Vec<Release>)> {
     let mut normal = Vec::new();
     let mut files = std::collections::BTreeMap::new();
     for h in headers {
@@ -84,7 +90,17 @@ pub(super) async fn resolve(pool: &Pool, group: &str, headers: Vec<Overview>) ->
         // Bound both pool admission and wire time while holding unsaved room.
         // Fail the slice on transient failures so its cursor cannot skip a part.
         let read = pool.fetch_control_lines(&h.message_id);
-        let body = match tokio::time::timeout(Duration::from_secs(60), read).await {
+        let response = tokio::select! {
+            biased;
+            () = async {
+                while !stop.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            } => bail!("stopped during opaque yEnc lookup"),
+            result = tokio::time::timeout(Duration::from_secs(60), read) => result,
+        };
+        anyhow::ensure!(!stop.load(Ordering::Acquire), "stopped during opaque yEnc lookup");
+        let body = match response {
             Ok(Ok(body)) => body,
             Ok(Err(e)) if crate::nntp::says_absent(&e) => None,
             _ => bail!("opaque yEnc lookup failed for article {} in {group}", h.number),
@@ -115,6 +131,15 @@ mod tests {
 
     #[test]
     fn opaque_reads_drain_the_response_and_join_across_slices() {
+        mock_slice(false);
+    }
+
+    #[test]
+    fn opaque_stop_aborts_slice_before_second_body() {
+        mock_slice(true);
+    }
+
+    fn mock_slice(cancel: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -123,6 +148,8 @@ mod tests {
             server.ssl = Some(false);
             server.compress = Some(false);
             server.connections = Some(1);
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let signal = stop.clone();
             let task = tokio::spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
                 let (input, mut output) = socket.into_split();
@@ -136,6 +163,9 @@ mod tests {
                         "281 accepted\r\n".into()
                     } else if line.starts_with("BODY ") {
                         part += 1;
+                        if cancel {
+                            signal.store(true, Ordering::Release);
+                        }
                         format!(
                             "222 ok\r\n{}..stuffed\r\n=yend size=1\r\n.\r\n",
                             header(part, 2, 800000, "aBCdEFgh123")
@@ -148,17 +178,24 @@ mod tests {
                         break;
                     }
                 }
-                assert_eq!(part, 2);
+                assert_eq!(part, if cancel { 1 } else { 2 });
             });
             let pool = Pool::new(&[server]);
             let mut rows = Vec::new();
+            let overview = |part| Overview {
+                subject: format!("\"zAbCdeFgH{part}\" yEnc ({part}/2)"),
+                message_id: format!("<p{part}@example.invalid>"),
+                ..Default::default()
+            };
+            if cancel {
+                let headers = vec![overview(1), overview(2)];
+                assert!(resolve(&pool, "example", headers, &stop).await.is_err());
+                drop(pool);
+                task.await.unwrap();
+                return;
+            }
             for part in 1..=2 {
-                let h = Overview {
-                    subject: format!("\"zAbCdeFgH{part}\" yEnc ({part}/2)"),
-                    message_id: format!("<p{part}@example.invalid>"),
-                    ..Default::default()
-                };
-                let (rest, mut releases) = resolve(&pool, "example", vec![h]).await.unwrap();
+                let (rest, mut releases) = resolve(&pool, "example", vec![overview(part)], &stop).await.unwrap();
                 assert!(rest.is_empty());
                 rows.push(releases.pop().unwrap());
             }

@@ -2457,7 +2457,7 @@ impl Pass<'_> {
                     .count() as i64;
             }
             let dated = slice_date(&headers);
-            match save_slice(pool, self.db, group, headers, unsaved).await {
+            match save_slice(pool, self.db, group, headers, unsaved, &self.ctx.stop).await {
                 Ok(p) => {
                     if let Some(d) = dated {
                         low = low.filter(|l| l.0 <= d.0).or(Some(d));
@@ -2699,13 +2699,14 @@ pub(crate) async fn save_slice(
     group: &str,
     headers: Vec<Overview>,
     unsaved: crate::nntp::Unsaved,
+    stop: &AtomicBool,
 ) -> Result<Progress> {
     let articles = headers.len() as i64;
     if crate::filters::group_blocked(group) {
         return Ok(Progress { articles, ..Progress::default() });
     }
     let span = crate::metrics::span("indexer.save_slice");
-    let saved = parse_and_save(pool, db, group, headers, unsaved).await;
+    let saved = parse_and_save(pool, db, group, headers, unsaved, stop).await;
     if saved.is_err() {
         span.failed();
     }
@@ -2718,6 +2719,7 @@ async fn parse_and_save(
     group: &str,
     headers: Vec<Overview>,
     unsaved: crate::nntp::Unsaved,
+    stop: &AtomicBool,
 ) -> Result<Progress> {
     let articles = headers.len() as i64;
     crate::profile::SLICES.add(1);
@@ -2725,7 +2727,7 @@ async fn parse_and_save(
 
     let (headers, verified) =
         if db.opaque_yenc_groups.iter().any(|g| g == group) && !crate::filters::group_blocked(group) {
-            opaque::resolve(pool, group, headers).await?
+            opaque::resolve(pool, group, headers, stop).await?
         } else {
             (headers, Vec::new())
         };
@@ -3110,7 +3112,8 @@ mod tests {
             // The production consumer receives the slice only after Fetch::finish.
             let headers = lines.iter().map(|line| crate::nntp::overview_of(line).unwrap()).collect();
             let unsaved = pool.reserve_unsaved_for(1, false).await;
-            let mut saving = Box::pin(save_slice(&pool, &db, "example.durable", headers, unsaved));
+            let stop = AtomicBool::new(false);
+            let mut saving = Box::pin(save_slice(&pool, &db, "example.durable", headers, unsaved, &stop));
             let result = tokio::time::timeout(Duration::from_secs(2), &mut saving).await;
             let saved_without_tick = result.is_ok();
             let saved = match result {
