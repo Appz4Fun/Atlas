@@ -25,30 +25,36 @@ impl ReadView<'_> {
         limit: usize,
         all: bool,
     ) -> Result<QueryPage> {
-        let mut rows = Vec::new();
+        ensure!(limit <= self.budget.rows && limit <= 100, "native inventory page exceeds admission");
+        self.admit_owned(4096)?;
+        let mut selected = Vec::with_capacity(limit);
         let mut matched = ids;
         let mut at = 0i64;
         let mut accepted = 0i64;
         let batch = self.budget.rows.min(100);
         loop {
-            let mut page = self.api_query(term, matched, cats, at, batch)?;
-            if at == 0 && page.rows.is_empty() && matched.is_some() && !term.is_empty() {
-                matched = None;
-                page = self.api_query(term, None, cats, at, batch)?;
-            }
-            let read = page.rows.len();
+            let (descriptors, total) = self.page_descriptors(|| {
+                let page = self.api_query(term, matched, cats, at, batch)?;
+                if at == 0 && page.rows.is_empty() && matched.is_some() && !term.is_empty() {
+                    matched = None;
+                    return self.api_query(term, None, cats, at, batch);
+                }
+                Ok(page)
+            })?;
+            let read = descriptors.len();
             at = at.checked_add(i64::try_from(read)?).context("native inventory page overflow")?;
-            for row in page.rows {
-                if (!all && !row.complete) || !self.nzb_has_articles(row.id)? {
+            for (id, complete) in descriptors {
+                if (!all && !complete) || !self.nzb_has_articles(id)? {
                     continue;
                 }
-                if accepted >= offset && rows.len() < limit {
-                    rows.push(row);
+                if accepted >= offset && selected.len() < limit {
+                    selected.push(id);
                 }
                 accepted += 1;
             }
-            let exhausted = read < batch || page.total.is_some_and(|total| at as u64 >= total);
+            let exhausted = read < batch || total.is_some_and(|total| at as u64 >= total);
             if exhausted || accepted.saturating_sub(offset) > limit as i64 {
+                let rows = self.rows(&selected)?;
                 return Ok(QueryPage { rows, total: Some(accepted as u64) });
             }
             self.check_deadline()?;
@@ -437,5 +443,11 @@ mod descriptor_page_tests {
             );
             assert_eq!(retained.rows[0].id, expected[0]);
         }
+        client.execute("update releases set name=name || '.1080p.REMUX-PmP'", &[]).unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut view = ReadView::open(&mut client, &schema.name, Budget::default(), until).unwrap();
+        view.remux_tiers_only = true;
+        let page = view.downloadable_page("", Some(&query), Some(&category), 2000, 50, false).unwrap();
+        assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), expected[2000..2050]);
     }
 }
