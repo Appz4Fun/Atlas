@@ -235,11 +235,7 @@ pub(crate) struct NativeMatches<'index> {
     budget: Budget,
 }
 impl NativeMatches<'_> {
-    pub(crate) fn ranked_ids(
-        &self,
-        offset: usize,
-        admit: impl FnOnce(u64) -> Result<()>,
-    ) -> Result<(Vec<i64>, usize)> {
+    pub(crate) fn ranked_ids(&self, offset: usize, admit: impl FnOnce(u64) -> Result<()>) -> Result<(Vec<i64>, usize)> {
         let limit = self.budget.rows;
         let span = offset.saturating_add(limit).min(super::MAX_HITS);
         let bytes = WordIndex::numeric_workspace(&self.searcher, span)?;
