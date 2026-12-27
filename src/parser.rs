@@ -202,12 +202,14 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
     // Some archive posters rotate a hex token per file and repeat the segment
     // counter in brackets. Equality alone is common on genuine file 1 of N.
     static TOKEN_ARCHIVE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)^[a-f0-9]{32} \[\d+/\d+\] - "[a-f0-9]{24}\.(?:part\d+\.rar|(?:vol\d+\+\d+\.)?par2)" yEnc \(\d+/\d+\)$"#).unwrap()
+        Regex::new(r#"(?i)^[a-f0-9]{32} \[\d+/\d+\] - "[a-f0-9]{24}\.[^"]+" yEnc \(\d+/\d+\)$"#).unwrap()
     });
     // All segments must choose the same key even if a real file counter
     // coincides with just one part. Nonmatching parts supply the real total
     // to the release writer, which folds the maximum across batches.
-    let token_archive = file_index.is_some() && TOKEN_ARCHIVE.is_match(subject.trim());
+    // Let strip_release_suffixes define membership for every archive member,
+    // including NFO, SFV and SRR, instead of maintaining a second suffix list.
+    let token_archive = file_index.is_some() && release_name.len() == 24 && TOKEN_ARCHIVE.is_match(subject.trim());
     if token_archive && file_index == Some(part) && file_total == Some(total_parts) {
         file_index = None;
         file_total = None;

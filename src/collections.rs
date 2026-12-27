@@ -319,9 +319,10 @@ impl<'g> Collections<'g> {
         // A rule that removes a single extension must see the same filename
         // for the video and its filename.nfo or filename.sfv.
         static COMPOUND: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.(mp4|mkv)\.(?:nfo|sfv)" yEnc$"#));
-        let normalized = COMPOUND.replace(&normalized, r#".$1" yEnc"#);
+        // Numbered archives can have a video extension in the archive stem.
+        let counter = file_counter(&normalized);
+        let normalized = if counter.is_none() { COMPOUND.replace(&normalized, r#".$1" yEnc"#) } else { normalized };
         let base = normalized.as_ref();
-        let counter = file_counter(base);
         let files = counter.map_or(0, |(_, files)| files);
         if counter.is_some_and(|(n, files)| files < 2 || n > files || files > MAX_COLLECTION_FILES) {
             return None;
@@ -605,6 +606,26 @@ mod tests {
             let release = &grouped[stem];
             assert_eq!(release.articles.iter().filter_map(|a| a.file_total).max(), Some(3));
             assert_eq!(is_complete(&release.articles), file == 3);
+        }
+    }
+
+    #[test]
+    fn assembly_numbered_archives_keep_their_sidecars() {
+        for (group, prefix, stem) in [
+            ("alt.binaries.boneless", "0123456789abcdef0123456789abcdef", "0123456789abcdef01234567"),
+            ("alt.binaries.hdtv.x264", "Post", "Example Movie 1934 2160p WEB.mkv"),
+        ] {
+            let mut articles = Vec::new();
+            for (i, ext) in ["part01.rar", "part02.rar", "nfo", "sfv", "srr"].iter().enumerate() {
+                for part in 1..=2 {
+                    let subject = format!(r#"{prefix} [{:02}/05] - "{stem}.{ext}" yEnc ({part}/2)"#, i + 1);
+                    articles.push(art(&subject, "poster"));
+                }
+            }
+            let grouped = group_articles(group, articles);
+            assert_eq!(grouped.len(), 1, "{group}");
+            assert_eq!(grouped[0].articles.len(), 10);
+            assert!(is_complete(&grouped[0].articles));
         }
     }
 
