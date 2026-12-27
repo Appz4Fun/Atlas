@@ -29,9 +29,6 @@ const MAX_PARTS: usize = 8;
 const RUN_PARTS: usize = 64;
 /// Pictures inside books and comics kept, at most.
 const MAX_BOOK_IMAGES: usize = 6;
-/// The net lane's rank a picture asked for on the page gives its release: above every rank `schema::NET_RANK` gives,
-/// soo its turn comes in the lane's main order straight away.
-pub const ASKED_RANK: i64 = 9;
 /// A run that couldn't get to every picture asked for goes on this soon.
 const ASKED_RESUME_SECS: i64 = 60;
 /// Articles a book or comic may take to be read whole for the pictures inside it.

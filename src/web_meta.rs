@@ -2585,10 +2585,6 @@ pub(crate) fn drawer_from_facts(i: &MetaInputs<'_>, facts: &MetaFacts, as_card: 
     drawer_shell(i.release.id, compact_from_facts(i, facts), as_card)
 }
 
-pub(crate) fn missing_drawer(id: i64, as_card: bool) -> String {
-    drawer_shell(id, "<p class=\"dim\">There is no such release.</p>".to_string(), as_card)
-}
-
 /// The row under a result, spanning the table, or the card under a copy.
 fn drawer_shell(id: i64, body: String, as_card: bool) -> String {
     let link = format!("<p class=\"dim\"><a href=\"/ui/release?id={id}\">Full page</a></p>");

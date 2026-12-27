@@ -78,9 +78,6 @@ impl LaneCounters {
             walk_rows: AtomicU64::new(0),
         })
     }
-    pub(crate) fn set_enabled(&self, enabled: u64) {
-        self.enabled.store(enabled, Ordering::Release);
-    }
     pub(crate) fn stop(&self) {
         self.running.store(false, Ordering::Release);
     }

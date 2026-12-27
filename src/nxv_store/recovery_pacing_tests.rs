@@ -97,7 +97,6 @@ pub(in crate::nxv_store) fn observe_metadata(len: usize) {
 }
 // Scoped clock facade used by the recovery pacer's actual admission path.
 // Only a probe on the calling test thread replaces wall-clock time and sleep.
-#[allow(dead_code)]
 pub(in crate::nxv_store) fn clock_now() -> Option<Instant> {
     PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -109,7 +108,6 @@ pub(in crate::nxv_store) fn clock_now() -> Option<Instant> {
         Some(probe.start + probe.elapsed)
     })
 }
-#[allow(dead_code)]
 pub(in crate::nxv_store) fn clock_sleep(wait: Duration) -> bool {
     PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();

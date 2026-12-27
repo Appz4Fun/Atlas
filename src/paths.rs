@@ -76,10 +76,6 @@ pub fn pid_file() -> PathBuf {
     app_dir().join("bg_indexer.pid")
 }
 
-pub fn indexer_log() -> PathBuf {
-    app_dir().join("bg_index.log")
-}
-
 pub fn sab_log() -> PathBuf {
     app_dir().join("sabnzbd.log")
 }
