@@ -554,6 +554,25 @@ fn native_net_claim_turns_follow_real_rank_newest_and_oldest_orders() {
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].release_id(), id);
     }
+    runtime
+        .owner
+        .with(|client| {
+            client.execute(
+                "update releases set complete=true,is_obfuscated=true,display_name=null where id=$1",
+                &[&ids[3]],
+            )?;
+            client.execute(
+                "update pp_state set net_left=6,net_attempts=0,net_next_at=0 where release_id=$1",
+                &[&ids[3]],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // Original leases expire at 72. Only tier mode may bypass the 40 GiB upload.
+    assert_eq!(queue.claim_net_scheduled(80, 1, 60, 1, false).unwrap()[0].release_id(), ids[4]);
+    assert_eq!(queue.claim_net_scheduled(150, 1, 60, 1, true).unwrap()[0].release_id(), ids[3]);
+    // The only eligible archive is now leased, so use ordinary rank order.
+    assert_eq!(queue.claim_net_scheduled(151, 1, 60, 5, true).unwrap()[0].release_id(), ids[4]);
     runtime.owner.close();
 }
 #[test]

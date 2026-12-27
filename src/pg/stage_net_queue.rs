@@ -1,5 +1,7 @@
 //! The NET lane leases existing pp_state on the same original owner session.
 use super::{Claim, Lane, Queue, clear_claim, request};
+use crate::archive::steps::{LIST_STEP, PAR2_STEP};
+use crate::postprocess::step::mask;
 use anyhow::{Context, Result, ensure};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,7 +27,19 @@ impl std::fmt::Display for StopAuthorityError {
 impl std::error::Error for StopAuthorityError {}
 
 impl Queue {
+    #[cfg(test)]
     pub(crate) fn claim_net(&self, now: i64, limit: usize, lease_seconds: i64, turn: i64) -> Result<Vec<Claim>> {
+        self.claim_net_scheduled(now, limit, lease_seconds, turn, false)
+    }
+
+    pub(crate) fn claim_net_scheduled(
+        &self,
+        now: i64,
+        limit: usize,
+        lease_seconds: i64,
+        turn: i64,
+        remux_only: bool,
+    ) -> Result<Vec<Claim>> {
         self.lane()?;
         ensure!(
             (1..=256).contains(&limit) && (1..=3600).contains(&lease_seconds),
@@ -37,10 +51,21 @@ impl Queue {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
             // All supported claim writers use this one owner's mutex. The
             // other lane's live lease is checked in the same claim transaction.
-            let rows=tx.query(&format!("select release_id,native_net_serial,native_net_operation_id,native_net_revision,rerun_gen,net_next_at,
+            let mut select = |filter: &str| tx.query(&format!("select release_id,native_net_serial,native_net_operation_id,native_net_revision,rerun_gen,net_next_at,
                 (select native_work_revision from releases r where r.id=s.release_id),native_net_rerun
-                from pp_state s where {}
-                order by {order} limit $2 for update skip locked",crate::pg::stage_stats::NET_READY),&[&now,&(limit as i64)])?;
+                from pp_state s where {filter} {}
+                order by {order} limit $2 for update skip locked",crate::pg::stage_stats::NET_READY),&[&now,&(limit as i64)]);
+            // Borrow two ranked turns per eight, preserving newest and oldest turns.
+            let mut rows = Vec::new();
+            if remux_only && turn % 4 == 1 {
+                let evidence = mask(PAR2_STEP) | mask(LIST_STEP);
+                rows = select(&format!("s.net_rank=2 and s.net_attempts=0 and s.net_next_at=0
+                    and (s.net_left & {evidence})<>0 and exists (select 1 from releases r
+                    where r.id=s.release_id and r.complete and r.is_obfuscated and r.display_name is null) and"))?;
+            }
+            if rows.is_empty() {
+                rows = select("")?;
+            }
             let mut claims=Vec::new();
             for row in rows {
                 if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(crate::pg::outage::AttemptEnded.into());}
