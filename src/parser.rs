@@ -33,6 +33,8 @@ pub struct Article {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedSubject {
+    /// Token-prefixed archive with a shared hexadecimal filename stem.
+    pub token_archive: bool,
     pub filename: String,
     pub release_name: String,
     pub part: i64,
@@ -140,6 +142,7 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
             return None;
         }
         return Some(ParsedSubject {
+            token_archive: false,
             release_name: strip_release_suffixes(&c[1]),
             filename: format!("{}.part{index:05}", &c[1]),
             part,
@@ -156,6 +159,7 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
         }
         let filename = c[1].to_string();
         return Some(ParsedSubject {
+            token_archive: false,
             release_name: strip_release_suffixes(&filename),
             filename,
             part,
@@ -189,13 +193,35 @@ pub fn parse_subject(subject: &str) -> Option<ParsedSubject> {
         file_total = c[2].parse().ok();
     }
 
+    if file_index.is_none()
+        && let Some(len) = crate::collections::repeated_video_stem(subject, &release_name)
+    {
+        release_name.truncate(len);
+    }
+
+    // Some archive posters rotate a hex token per file and repeat the segment
+    // counter in brackets. Equality alone is common on genuine file 1 of N.
+    static TOKEN_ARCHIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)^[a-f0-9]{32} \[\d+/\d+\] - "[a-f0-9]{24}\.[^"]+" yEnc \(\d+/\d+\)$"#).unwrap()
+    });
+    // All segments must choose the same key even if a real file counter
+    // coincides with just one part. Nonmatching parts supply the real total
+    // to the release writer, which folds the maximum across batches.
+    // Let strip_release_suffixes define membership for every archive member,
+    // including NFO, SFV and SRR, instead of maintaining a second suffix list.
+    let token_archive = file_index.is_some() && release_name.len() == 24 && TOKEN_ARCHIVE.is_match(subject.trim());
+    if token_archive && file_index == Some(part) && file_total == Some(total_parts) {
+        file_index = None;
+        file_total = None;
+    }
+
     if let Some(total) = file_total.filter(|t| *t != 0)
         && release_name.chars().count() <= 2
     {
         release_name = format!("{release_name} [{total}]");
     }
 
-    Some(ParsedSubject { filename, release_name, part, total_parts, file_index, file_total })
+    Some(ParsedSubject { token_archive, filename, release_name, part, total_parts, file_index, file_total })
 }
 
 /// Posts where every file is a single article with only a `[n/m]` counter
