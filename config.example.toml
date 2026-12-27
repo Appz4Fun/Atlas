@@ -180,7 +180,7 @@ retention_hours = 8.0
 segment_hours = 1.0
 
 [overview_archive]
-# keep every fetched XOVER row, byte for byte, in compressed .nxv files using nntp-xover-engine
+# keep every fetched XOVER row, byte for byte, in compressed .nxv files using nntp_rs::xover
 enabled = false
 # where: empty is `overview` next to the databases
 dir = ""

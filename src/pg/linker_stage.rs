@@ -3,8 +3,8 @@
 //! rows and its raw-row cursor; filtered rows count toward scan progress too.
 
 use anyhow::{Context, Result, ensure};
-use nntp_xover_engine::container::NxvBlockView;
-use nntp_xover_engine::streamer::FieldCursor;
+use nntp_rs::xover::container::NxvBlockView;
+use nntp_rs::xover::streamer::FieldCursor;
 use postgres::Client;
 use sha2::{Digest, Sha256};
 
@@ -162,7 +162,7 @@ pub(crate) fn stage_verified_bucket(
         let key: [u8; 32] = Sha256::digest(message.as_bytes()).into();
         // Reinterpret u64 bits, rather than narrowing its identity. Historical
         // hash-only records use the same representation in PostgreSQL bigint.
-        let legacy_hash = nntp_xover_engine::msgid_index::msgid_hash(message.as_bytes()) as i64;
+        let legacy_hash = nntp_rs::xover::msgid_index::msgid_hash(message.as_bytes()) as i64;
         rows.ordinal.push(scanned);
         rows.message_key.push(key.to_vec());
         rows.legacy_hash.push(legacy_hash);
@@ -320,7 +320,7 @@ pub(crate) fn covered_bucket(
 mod tests {
     use super::*;
     use crate::nxv_store::segment::{ENTRY_LEN, Segment, parse_day_name};
-    use nntp_xover_engine::container::{BlockMeta, NxvBlockBuilder};
+    use nntp_rs::xover::container::{BlockMeta, NxvBlockBuilder};
     use std::os::unix::fs::FileExt;
 
     #[test]

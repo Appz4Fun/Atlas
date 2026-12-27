@@ -236,7 +236,6 @@ dependencies = [
  "md-5 0.10.6",
  "memmap2",
  "nntp-rs",
- "nntp-xover-engine",
  "num-bigint",
  "par-rs",
  "postgres",
@@ -2043,16 +2042,17 @@ dependencies = [
 [[package]]
 name = "nntp-rs"
 version = "0.4.4"
-source = "git+https://github.com/Appz4Fun/nntp-rs?rev=af2797a47d986ee8d995e7c36edd21d56c802ffa#af2797a47d986ee8d995e7c36edd21d56c802ffa"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=fe36e9a1e3b3677064436cd98515922754e1eda1#fe36e9a1e3b3677064436cd98515922754e1eda1"
 dependencies = [
  "crc32fast",
  "memchr",
+ "nntp-xover-engine",
 ]
 
 [[package]]
 name = "nntp-xover-engine"
 version = "0.1.0"
-source = "git+https://github.com/Appz4Fun/nntp-rs?rev=af2797a47d986ee8d995e7c36edd21d56c802ffa#af2797a47d986ee8d995e7c36edd21d56c802ffa"
+source = "git+https://github.com/Appz4Fun/nntp-rs?rev=fe36e9a1e3b3677064436cd98515922754e1eda1#fe36e9a1e3b3677064436cd98515922754e1eda1"
 dependencies = [
  "anyhow",
  "fsst-rs",
