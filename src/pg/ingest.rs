@@ -453,8 +453,9 @@ impl Native {
     }
 
     async fn save_with_time(&self, releases: Vec<Release>, logical_now: Option<i64>) -> Result<()> {
-        if payload_bytes(&releases, releases.capacity()) <= self.limits.max_job_bytes as usize {
-            return self.save_job(releases, logical_now).await;
+        let bytes = payload_bytes(&releases, releases.capacity());
+        if bytes <= self.limits.max_job_bytes as usize {
+            return self.save_measured_job(releases, logical_now, bytes).await;
         }
         // Keep the writer's whole-input executable rule even when a late fragment is in another commit.
         let mut junk = HashMap::new();
@@ -473,13 +474,24 @@ impl Native {
         let mut batch = Vec::new();
         let mut batch_bytes = 0;
         for mut metadata in releases {
-            let (collection, key) = super::release_writer::identity(&metadata);
-            let key = (metadata.group.clone(), collection, key);
-            if let Some(name) = junk.get(&key) {
-                if submitted_junk.insert(key) {
-                    metadata.articles = vec![Article { filename: Some(name.clone()), ..Default::default() }];
-                    self.add_piece(metadata, &mut batch, &mut batch_bytes, logical_now).await?;
+            if !junk.is_empty() {
+                let (collection, key) = super::release_writer::identity(&metadata);
+                let key = (metadata.group.clone(), collection, key);
+                if let Some(name) = junk.get(&key) {
+                    if submitted_junk.insert(key) {
+                        metadata.articles = vec![Article { filename: Some(name.clone()), ..Default::default() }];
+                        self.add_piece(metadata, &mut batch, &mut batch_bytes, logical_now).await?;
+                    }
+                    continue;
                 }
+            }
+            // Keep dense releases intact. Rebuilding an exact-length article vector
+            // rounds capacity up and can force another transaction at the byte limit.
+            if !metadata.articles.is_empty()
+                && metadata.articles.len() == metadata.articles.capacity()
+                && payload_bytes(std::slice::from_ref(&metadata), 1) <= self.limits.max_job_bytes as usize
+            {
+                self.add_piece(metadata, &mut batch, &mut batch_bytes, logical_now).await?;
                 continue;
             }
             let articles = std::mem::take(&mut metadata.articles);
@@ -545,10 +557,14 @@ impl Native {
     }
 
     async fn save_job(&self, releases: Vec<Release>, logical_now: Option<i64>) -> Result<()> {
+        let bytes = payload_bytes(&releases, releases.capacity());
+        self.save_measured_job(releases, logical_now, bytes).await
+    }
+
+    async fn save_measured_job(&self, releases: Vec<Release>, logical_now: Option<i64>, bytes: usize) -> Result<()> {
         if releases.is_empty() {
             return Ok(());
         }
-        let bytes = payload_bytes(&releases, releases.capacity());
         ensure!(bytes <= self.limits.max_job_bytes as usize, "native job exceeds max_job_bytes");
         let memory = self.memory.clone().acquire_many_owned(bytes as u32).await?;
         if let Some(helpers) = &self.helpers {
@@ -791,6 +807,52 @@ mod tests {
             assert_eq!(native.slots.available_permits(), 1);
         });
         runtime.owner.close();
+    }
+
+    #[test]
+    fn dense_releases_fit_four_per_bounded_transaction() {
+        let Some(schema) = crate::pg::testing::Schema::native_writer() else { return };
+        let pool = Arc::new(
+            super::super::Pool::new(&super::super::StorageConfig {
+                backend: super::super::Backend::Postgres,
+                url: schema.url.clone(),
+                schema: schema.name.clone(),
+                allow_plaintext: true,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let releases: Vec<_> = (0..96)
+            .map(|i| Release {
+                name: format!("Dense.Release.{i:03}"),
+                group: "example.test".into(),
+                articles: (1..=17)
+                    .map(|part| Article {
+                        subject: "x".repeat(128),
+                        message_id: format!("<{i:03}.{part}@example.test>"),
+                        filename: Some(format!("file{i:03}.rar")),
+                        part: Some(part),
+                        total_parts: Some(17),
+                        bytes: 100,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        let limit = payload_bytes(&releases[..4], 4).try_into().unwrap();
+        let native =
+            Native::new(pool, PgWriteLimits { max_pending_bytes: limit, max_job_bytes: limit, concurrent_saves: 1 })
+                .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let start = std::time::Instant::now();
+        rt.block_on(native.save_at(releases, 1234)).unwrap();
+        let elapsed = start.elapsed();
+        let mut conn = schema.pool.get().unwrap();
+        let transactions: i64 = conn.query_one("select count(distinct xmin::text) from releases", &[]).unwrap().get(0);
+        assert_eq!(crate::pg::testing::articles(&mut *conn), 96 * 17);
+        assert_eq!(transactions, 24);
+        eprintln!("1632 articles in {elapsed:?}, {transactions} release transactions");
     }
 
     #[test]
