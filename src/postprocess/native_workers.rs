@@ -277,7 +277,8 @@ impl Dispatch {
                 nap(owner, Duration::from_millis(100));
                 continue;
             }
-            let claims = queue.claim_net(now(), 1, 3600, self.network_turn.fetch_add(1, Ordering::Relaxed))?;
+            let turn = self.network_turn.fetch_add(1, Ordering::Relaxed);
+            let claims = queue.claim_net_scheduled(now(), 1, 3600, turn, self.runner.config.remux_tiers_only)?;
             if claims.is_empty() {
                 nap(owner, Duration::from_millis(100));
                 continue;
