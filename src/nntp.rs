@@ -1001,6 +1001,21 @@ impl Conn {
         }
     }
 
+    /// Charge the available bytes once. Consume them even if the inflater returns an error.
+    async fn with_chunk<T>(&mut self, limit: Duration, feed: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        let chunk = with_timeout(limit, self.io.fill_buf()).await?;
+        let len = chunk.len();
+        if len == 0 {
+            return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
+        }
+        self.rate_limiter.acquire(len).await;
+        let result = feed(chunk);
+        self.io.consume(len);
+        self.wire += len as u64;
+        Ok(result)
+    }
+
+    #[cfg(test)]
     /// Next chunk of raw bytes from the socket.
     async fn read_chunk(&mut self, limit: Duration) -> Result<Vec<u8>> {
         let io = &mut self.io;
@@ -1454,18 +1469,15 @@ impl Conn {
             if terminated && inflater.finished() {
                 return Ok(rows);
             }
-            let chunk = if terminated {
-                match self.read_chunk(STREAM_END_WAIT).await {
-                    Err(e) if e.is_timeout() => {
-                        self.poisoned = true;
-                        return Ok(rows);
-                    }
-                    r => r?,
+            let limit = if terminated { STREAM_END_WAIT } else { self.timeout };
+            let result = self.with_chunk(limit, |chunk| inflater.feed_bounded(chunk, &mut text, OVERVIEW_TEXT + 3)).await;
+            let plain = match result {
+                Err(e) if terminated && e.is_timeout() => {
+                    self.poisoned = true;
+                    return Ok(rows);
                 }
-            } else {
-                self.read_chunk(self.timeout).await?
+                other => other??,
             };
-            let plain = inflater.feed_bounded(&chunk, &mut text, OVERVIEW_TEXT + 3)?;
             if !terminated {
                 if plain.len() > OVERVIEW_TEXT + 3 - text.len() {
                     return Err(overview_budget());
@@ -6020,6 +6032,29 @@ mod tests {
             }
             for h in handles {
                 h.await.unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn profile_chunks() {
+        run(async {
+            let bytes = vec![42u8; 16 * 1024 * 1024];
+            let limit = Duration::from_secs(5);
+            for trial in 0..44 {
+                let borrowed = matches!(trial % 4, 0 | 3);
+                let mut conn = Conn::over(Box::new(std::io::Cursor::new(bytes.clone())), limit);
+                let start = std::time::Instant::now();
+                while conn.wire < bytes.len() as u64 {
+                    let n = if borrowed {
+                        conn.with_chunk(limit, |b| std::hint::black_box(b).len()).await.unwrap()
+                    } else {
+                        std::hint::black_box(conn.read_chunk(limit).await.unwrap()).len()
+                    };
+                    assert_eq!(n, 256 * 1024);
+                }
+                println!("chunks {trial} {borrowed} {}", start.elapsed().as_nanos());
+                assert_eq!(conn.wire, bytes.len() as u64);
             }
         });
     }

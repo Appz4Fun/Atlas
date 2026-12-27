@@ -74,6 +74,7 @@ jobs:
 
       # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
       # source.
+      - run: CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --lib --locked profile_chunks -- --nocapture
       - name: Check formatting (workspace and shared release naming)
         run: |
           cargo fmt --check
