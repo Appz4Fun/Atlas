@@ -293,6 +293,15 @@ impl<'client> ReadView<'client> {
     }
 
     pub(crate) fn recent(&self, offset: i64, limit: usize) -> Result<Vec<ReleaseRow>> {
+        self.recent_matching(offset, limit, false)
+    }
+
+    /// A Newznab feed entry needs both a complete release and current article inventory.
+    pub(crate) fn recent_nzbs(&self, offset: i64, limit: usize) -> Result<Vec<ReleaseRow>> {
+        self.recent_matching(offset, limit, true)
+    }
+
+    fn recent_matching(&self, offset: i64, limit: usize, require_nzb: bool) -> Result<Vec<ReleaseRow>> {
         ensure!(offset >= 0 && limit <= self.budget.rows, "native recent page exceeds admission");
         if limit == 0 {
             return Ok(Vec::new());
@@ -319,10 +328,10 @@ impl<'client> ReadView<'client> {
                 &format!(
                     "select id,case when octet_length(group_name)<=$3 then group_name else null::text end
                 from releases r where {}
-                and($1::bigint is null or id<$1) order by id desc limit $2",
+                and(not $4 or r.complete) and($1::bigint is null or id<$1) order by id desc limit $2",
                     self.visibility()
                 ),
-                &[&before, &i64::try_from(page_size)?, &(crate::filters::MAX_GROUP_NAME as i32)],
+                &[&before, &i64::try_from(page_size)?, &(crate::filters::MAX_GROUP_NAME as i32), &require_nzb],
             )?;
             let count = descriptors.len();
             if count == 0 {
@@ -333,7 +342,9 @@ impl<'client> ReadView<'client> {
                 let id: i64 = descriptor.try_get(0)?;
                 before = Some(id);
                 let group: Option<String> = descriptor.try_get(1)?;
-                if group.as_deref().is_some_and(|group| !crate::filters::group_blocked(group)) {
+                if group.as_deref().is_some_and(|group| !crate::filters::group_blocked(group))
+                    && (!require_nzb || self.nzb_has_articles(id)?)
+                {
                     if skipped < offset {
                         skipped = skipped.checked_add(1).context("native recent offset overflow")?;
                     } else {

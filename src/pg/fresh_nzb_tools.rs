@@ -160,6 +160,19 @@ impl ReadView<'_> {
         ensure!(found.next().is_none() && listed.len() as u64 == count, "native listed-file inventory changed");
         Ok(listed)
     }
+    pub(crate) fn nzb_has_articles(&self, id: i64) -> Result<bool> {
+        if let Some(store) = &self.local {
+            self.check_deadline()?;
+            return store.nzb_release_has_articles(id);
+        }
+        self.before_query()?;
+        Ok(self
+            .tx
+            .borrow_mut()
+            .query_one("select exists(select 1 from segments where release_id=$1 limit 1)", &[&id])?
+            .try_get(0)?)
+    }
+
     /// End the same readonly snapshot with a completed, checked NZB. Callers
     /// may only begin downloader effects after this returns successfully.
     pub(crate) fn prepare_download(
@@ -184,21 +197,8 @@ impl ReadView<'_> {
         } else {
             None
         };
-        let exists: bool = if let Some(store) = &self.local {
-            self.check_deadline()?;
-            store.nzb_release_has_articles(id)?
-        } else {
-            self.before_query()?;
-            self.tx
-                .borrow_mut()
-                .query_one("select exists(select 1 from segments where release_id=$1 limit 1)", &[&id])?
-                .try_get(0)?
-        };
-        if !exists {
-            return Ok(None);
-        }
-        let download = self.nzb_own(id, Pick::Whole, pool)?.context("native preflight release disappeared")?;
-        Ok(Some((name, first, download)))
+        let download = self.nzb_own(id, Pick::Whole, pool)?;
+        Ok(download.map(|download| (name, first, download)))
     }
 }
 

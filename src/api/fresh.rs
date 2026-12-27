@@ -204,20 +204,24 @@ fn search(
     let mut at = offset;
     let mut total = None;
     let mut matched_ids = ids.as_ref();
-    for batch in 0..if all { 1 } else { COMPLETE_SCAN_PAGES } {
-        let mut page = view.api_query(term, matched_ids, filter.as_ref(), at, limit)?;
-        // Original ID fallback: only when the ID matched nothing, never when
-        // matching rows merely fail the incomplete filter.
-        if batch == 0 && page.rows.is_empty() && matched_ids.is_some() && !term.is_empty() {
-            matched_ids = None;
-            page = view.api_query(term, None, filter.as_ref(), at, limit)?;
-        }
-        let read = page.rows.len();
-        total = page.total.or(total);
-        at = at.checked_add(i64::try_from(read)?).context("native API page overflow")?;
-        rows.extend(page.rows.into_iter().filter(|row| all || row.complete).take(limit - rows.len()));
-        if read < limit || rows.len() >= limit {
-            break;
+    if view.remux_tiers_only && !all && term.is_empty() && ids.is_none() && filter.is_none() {
+        rows = view.recent_nzbs(offset, limit)?;
+    } else {
+        for batch in 0..if all { 1 } else { COMPLETE_SCAN_PAGES } {
+            let mut page = view.api_query(term, matched_ids, filter.as_ref(), at, limit)?;
+            // Original ID fallback: only when the ID matched nothing, never when
+            // matching rows merely fail the incomplete filter.
+            if batch == 0 && page.rows.is_empty() && matched_ids.is_some() && !term.is_empty() {
+                matched_ids = None;
+                page = view.api_query(term, None, filter.as_ref(), at, limit)?;
+            }
+            let read = page.rows.len();
+            total = page.total.or(total);
+            at = at.checked_add(i64::try_from(read)?).context("native API page overflow")?;
+            rows.extend(page.rows.into_iter().filter(|row| all || row.complete).take(limit - rows.len()));
+            if read < limit || rows.len() >= limit {
+                break;
+            }
         }
     }
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();

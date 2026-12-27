@@ -356,7 +356,7 @@ impl ReadView<'_> {
         let local = self.local.clone();
         let (selected, mut plan) = if let Some(store) = &local {
             let selected = self.nzb_local_plan(store, id, pick, &mut files)?;
-            if selected == 0 && (collect_gaps || !matches!(pick, Pick::Whole)) {
+            if selected == 0 {
                 return Ok(None);
             }
             (selected, files.finish()?)
@@ -418,7 +418,7 @@ impl ReadView<'_> {
             }
             drop(rows);
             drop(tx);
-            if selected == 0 && (collect_gaps || !matches!(pick, Pick::Whole)) {
+            if selected == 0 {
                 return Ok(None);
             }
             let mut files = files.finish()?;
@@ -1620,6 +1620,24 @@ mod local_parity_tests {
                     .join("|")
             ));
         }
+        let id: i64 =
+            client.query_one("select id from releases where name='Parity.Whole.Release'", &[]).unwrap().get(0);
+        if local {
+            let mut tx = client.transaction().unwrap();
+            let (store, xid) = article_local::retract_in_returning(&mut tx, &[id]).unwrap().unwrap();
+            tx.commit().unwrap();
+            store.confirm(&xid).unwrap();
+        } else {
+            client.execute("delete from segments where release_id=$1", &[&id]).unwrap();
+        }
+        let view =
+            ReadView::open(&mut client, &schema.name, Budget::default(), Instant::now() + Duration::from_secs(10))
+                .unwrap();
+        assert!(view.visible(id).unwrap());
+        assert!(!view.nzb_has_articles(id).unwrap());
+        assert!(view.recent_nzbs(0, 2).unwrap().iter().all(|row| row.id != id));
+        assert!(view.nzb_own(id, Pick::Whole, &pool).unwrap().is_none());
+        drop(view);
         if own.is_some() {
             article_local::unregister(&schema.name);
         }
