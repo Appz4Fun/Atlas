@@ -291,12 +291,29 @@ impl StepReads {
         release: &crate::postprocess::step::ReleaseInfo,
         sizes: (u64, u64),
         set: Option<[u8; 16]>,
+        opaque: bool,
     ) -> Result<Vec<link::Candidate>> {
+        self.link_candidates_page(release, sizes, set, opaque, link::MAX_CANDIDATES)
+    }
+
+    // Reject known late starts before LIMIT. Both article stores maintain
+    // files.first_part. Link still checks the actual segment before fetching.
+    pub(crate) fn link_candidates_page(
+        &self,
+        release: &crate::postprocess::step::ReleaseInfo,
+        sizes: (u64, u64),
+        set: Option<[u8; 16]>,
+        opaque: bool,
+        limit: usize,
+    ) -> Result<Vec<link::Candidate>> {
+        ensure!(limit <= link::MAX_CANDIDATES, "native link candidate horizon");
         self.read(|tx| {
         start(tx)?;let Some(posted)=release.posted_date.as_deref().and_then(crate::dates::naive_timestamp) else{return Ok(Vec::new())};let mut budget=Budget::default();
         let low=release.id.saturating_sub(link::ID_WINDOW);let high=release.id.saturating_add(link::ID_WINDOW);let set=set.map(|v|v.to_vec());
-        let selected=rows(tx,"select r.id,r.size,r.parts,f.id as file_id,f.original_filename,f.expected,(abs(r.posted_clock-$4)::double precision/86400.0) as apart,t.first_date,t.last_date,t.clock_first,t.clock_last from releases r join files f on f.release_id=r.id left join file_timing t on t.file_id=f.id where r.id between $1 and $2 and r.id<>$3 and (abs(r.posted_clock-$4)::double precision/86400.0)<=$5 and not exists(select 1 from files g where g.release_id=r.id and g.id<>f.id) and not exists(select 1 from upload_link l where l.release_id=r.id and l.lead_id<>r.id) and not exists(select 1 from upload_link_tried t where t.release_id=$3 and t.candidate_id=r.id) and r.size>0 and r.parts>0 and(r.display_name is null or exists(select 1 from upload_link m where m.lead_id=r.id and m.recovery=1 and m.set_id=$9)) and f.expected between $7::double precision*1.005*r.parts/nullif(r.size,0)-2 and $8::double precision*1.08*r.parts/nullif(r.size,0)+2 order by abs(r.posted_clock-$4),r.id limit $6",
-          &[&low,&high,&release.id,&posted,&link::DAY_WINDOW,&(link::MAX_CANDIDATES as i64),&(sizes.0 as f64),&(sizes.1 as f64),&set],&["original_filename"],&mut budget)?;
+        let selected=rows(tx,"select r.id,r.size,r.parts,f.id as file_id,f.original_filename,f.expected,(abs(r.posted_clock-$4)::double precision/86400.0) as apart,t.first_date,t.last_date,t.clock_first,t.clock_last from releases r join files f on f.release_id=r.id left join file_timing t on t.file_id=f.id where r.id between $1 and $2 and r.id<>$3 and (abs(r.posted_clock-$4)::double precision/86400.0)<=$5 and not exists(select 1 from files g where g.release_id=r.id and g.id<>f.id) and not exists(select 1 from upload_link l where l.release_id=r.id and l.lead_id<>r.id) and not exists(select 1 from upload_link_tried t where t.release_id=$3 and t.candidate_id=r.id) and r.size>0 and r.parts>0 and(r.display_name is null or exists(select 1 from upload_link m where m.lead_id=r.id and m.recovery=1 and m.set_id=$9)) and (not $10 or (r.group_name=$11 and (f.first_part is null or f.first_part<=1) and not exists(
+              select 1 from upload_link u where u.lead_id=r.id and u.recovery=1 and u.set_id is distinct from $9
+          ))) and f.expected between $7::double precision*1.005*r.parts/nullif(r.size,0)-2 and $8::double precision*1.08*r.parts/nullif(r.size,0)+2 order by abs(r.posted_clock-$4),r.id limit $6",
+          &[&low,&high,&release.id,&posted,&link::DAY_WINDOW,&(limit as i64),&(sizes.0 as f64),&(sizes.1 as f64),&set,&opaque,&release.group],&["original_filename"],&mut budget)?;
         self.observe_in(tx,&selected.iter().map(|r|r.try_get(0)).collect::<std::result::Result<Vec<i64>,_>>()?)?;
         selected.into_iter().map(|r|Ok(link::Candidate::from_read(r.try_get(0)?,r.try_get(1)?,r.try_get(2)?,candidate_file(&r,3)?,r.try_get::<_,f64>(6)?,link::Clock::of(r.try_get(7)?,r.try_get(8)?,r.try_get(9)?,r.try_get(10)?)))).collect()
     })

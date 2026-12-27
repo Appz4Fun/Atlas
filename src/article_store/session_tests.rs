@@ -378,7 +378,7 @@ fn acquire_precedes_snapshot_and_owner_callbacks_and_failure_calls_neither() {
 #[test]
 fn independent_payload_survives_nxv_day_expiry() {
     use crate::nxv_store::segment::{Segment, parse_day_name};
-    use nntp_xover_engine::container::{BlockMeta, NxvBlockBuilder};
+    use nntp_rs::xover::container::{BlockMeta, NxvBlockBuilder};
     let (temp, root, mut writer) = setup();
     let (reference, data) = batch(&mut writer);
     let nxv = temp.path().join("nxv");

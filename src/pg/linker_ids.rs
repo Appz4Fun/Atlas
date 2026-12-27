@@ -257,7 +257,7 @@ pub(crate) fn import(client: &mut Client, dir: &Path, now: i64) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn contains(client: &mut Client, message: &[u8], now: i64) -> Result<bool> {
     let key: [u8; 32] = Sha256::digest(message).into();
-    let hash = nntp_xover_engine::msgid_index::msgid_hash(message) as i64;
+    let hash = nntp_rs::xover::msgid_index::msgid_hash(message) as i64;
     let before = now.saturating_sub(8 * crate::xref::KEEP_SECS);
     Ok(client
         .query_one(

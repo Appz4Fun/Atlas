@@ -26,7 +26,7 @@ use atlas::nxv_store::segment::{entry_for_span, parse_segment_name};
 use atlas::nxv_store::{Clamp, KeepSet, Store, StoreConfig};
 use atlas::pg::header_blocks::{Block, append as append_header_blocks, read_page_bucket};
 use nntp::{GROUP, Post, Server, post, spawn_server};
-use nntp_xover_engine::container::NxvBlockBuilder;
+use nntp_rs::xover::container::NxvBlockBuilder;
 
 const DAY: i64 = 86_400;
 

@@ -6,19 +6,105 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  test:
+  preflight:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.user.login == 'xbmc4lyfe' &&
        github.actor == 'xbmc4lyfe' &&
        github.triggering_actor == 'xbmc4lyfe')
+    runs-on: [self-hosted, home-linux]
+    timeout-minutes: 15
+    steps:
+      # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
+      # GitHub makes to merge them
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -- build-essential pkg-config libssl-dev curl ca-certificates openssh-client
+          if dpkg -s "$@" >/dev/null 2>&1; then
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=3 update \
+              && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"; then
+              exit 0
+            fi
+            sleep $((attempt * 30))
+          done
+          exit 1
+
+      # installs the version pinned in rust-toolchain.toml (with rustfmt + clippy)
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf --retry 5 https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install
+
+      - uses: ./.github/actions/private-deps
+        with:
+          nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
+
+      # Build scripts and tests don't need the keys, so they're gone before any of that runs.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Remove deploy keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deps-ssh"
+
+      # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
+      # source.
+      - name: Check formatting (workspace and shared release naming)
+        run: |
+          cargo fmt --check
+          (cd src/release-name && cargo fmt --check)
+
+      - name: Clippy workspace
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Clippy shared release naming
+        working-directory: src/release-name
+        run: cargo clippy --offline --all-targets -- -D warnings
+
+      - name: Check privacy guardrails
+        run: cargo test --locked --test privacy_guardrails
+
+  test:
+    needs: preflight
+    if: >-
+      success() && (
+        github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.user.login == 'xbmc4lyfe' &&
+         github.actor == 'xbmc4lyfe' &&
+         github.triggering_actor == 'xbmc4lyfe')
+      )
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    timeout-minutes: 45
     env:
       # .cargo/config.toml builds for the Mac it runs on; test the build for every Apple chip, as releases use
       RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-cpu=apple-m1' || '' }}
@@ -30,32 +116,59 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -- build-essential pkg-config libssl-dev curl ca-certificates openssh-client
+          if dpkg -s "$@" >/dev/null 2>&1; then
+            exit 0
+          fi
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=3 update \
+              && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$@"; then
+              exit 0
+            fi
+            sleep $((attempt * 30))
+          done
+          exit 1
+
+      # installs the version pinned in rust-toolchain.toml (with rustfmt + clippy)
+      - name: Install Rust
+        run: |
+          if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf --retry 5 https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install
+
       - uses: ./.github/actions/private-deps
         with:
           nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
           par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
           zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
 
-      # installs the version pinned in rust-toolchain.toml (with rustfmt + clippy)
-      - name: Install Rust
-        run: rustup toolchain install
-
       # Build scripts and tests don't need the keys, so they're gone before any of that runs.
-      - name: Fetch dependencies, then remove the deploy keys
-        run: |
-          cargo fetch --locked
-          rm -rf "$RUNNER_TEMP/deps-ssh"
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Remove deploy keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deps-ssh"
 
       # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
       # source.
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Check shared release naming
+      - name: Clippy workspace (macOS)
+        if: matrix.os == 'macos-latest'
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Clippy shared release naming (macOS)
+        if: matrix.os == 'macos-latest'
         working-directory: src/release-name
-        run: |
-          cargo fmt --check
-          cargo clippy --offline --all-targets -- -D warnings
-          cargo test --offline
+        run: cargo clippy --offline --all-targets -- -D warnings
+      - name: Test shared release naming
+        working-directory: src/release-name
+        run: cargo test --offline
       # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
       # here
       - name: Start Postgres
@@ -95,3 +208,27 @@ jobs:
       - name: Stop Postgres
         if: always() && runner.os == 'Linux'
         run: docker rm -f postgres 2>/dev/null || true
+
+  ci:
+    name: ci
+    needs: [preflight, test]
+    runs-on: [self-hosted, home-linux-light]
+    timeout-minutes: 5
+    if: >-
+      always() && (
+        github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.user.login == 'xbmc4lyfe' &&
+         github.actor == 'xbmc4lyfe' &&
+         github.triggering_actor == 'xbmc4lyfe')
+      )
+    steps:
+      - name: Verify preflight and test matrix passed
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "preflight: $PREFLIGHT_RESULT"
+          echo "test: $TEST_RESULT"
+          test "$PREFLIGHT_RESULT" = "success"
+          test "$TEST_RESULT" = "success"

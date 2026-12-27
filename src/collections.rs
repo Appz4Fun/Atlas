@@ -246,6 +246,17 @@ fn name_strength(clean: &str) -> usize {
     lower.replace("yenc", "").bytes().filter(u8::is_ascii_alphanumeric).count()
 }
 
+/// Only drop the video extension when an independent title confirms the
+/// stem. This keeps the existing filename keys for NFO, SRR and SFV files.
+pub(crate) fn repeated_video_stem(subject: &str, release_name: &str) -> Option<usize> {
+    let (stem, extension) = release_name.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("mkv") {
+        return None;
+    }
+    let (title, _) = subject.split_once('"')?;
+    (title.trim().eq_ignore_ascii_case(stem) && name_strength(stem) >= STRONG_NAME).then_some(stem.len())
+}
+
 /// One slice's cleaned names: a post's articles share a base, soo the regexes
 /// run once per file.
 pub struct Collections<'g> {
@@ -278,6 +289,10 @@ impl<'g> Collections<'g> {
     /// cross groups here. A name that doesnt tell a post by itself, short or
     /// with its digits gone, has the poster and the day in it too.
     pub fn of(&mut self, article: &Article, parsed: &ParsedSubject) -> Option<String> {
+        // Use the shared archive stem, even when posters and part totals differ.
+        if parsed.token_archive {
+            return None;
+        }
         let base = subject_base(&article.subject);
         let cleaned = match self.memo.get(base.as_ref()) {
             Some(found) => found.clone(),
@@ -296,11 +311,18 @@ impl<'g> Collections<'g> {
     }
 
     fn cleaned(&self, base: &str, release_name: &str) -> Option<Cleaned> {
-        // Only recovery filenames lose the volume number. Media volumes are separate posts.
-        static RECOVERY: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.vol-\d+\.par2(["\s]|$)"#));
+        // Normalize before choosing a group rule. In alt.binaries.cores a quoted
+        // .volNN+NN.par2 matches rule 183 while the base PAR2 and RARs reach
+        // rule 600. Stripping the volume from the captured name is too late.
+        static RECOVERY: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.vol(?:-\d+|\d+\+\d+)\.par2(["\s]|$)"#));
         let normalized = RECOVERY.replace(base, ".par2$1");
+        // A rule that removes a single extension must see the same filename
+        // for the video and its filename.nfo or filename.sfv.
+        static COMPOUND: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.(mp4|mkv)\.(?:nfo|sfv)" yEnc$"#));
+        // Numbered archives can have a video extension in the archive stem.
+        let counter = file_counter(&normalized);
+        let normalized = if counter.is_none() { COMPOUND.replace(&normalized, r#".$1" yEnc"#) } else { normalized };
         let base = normalized.as_ref();
-        let counter = file_counter(base);
         let files = counter.map_or(0, |(_, files)| files);
         if counter.is_some_and(|(n, files)| files < 2 || n > files || files > MAX_COLLECTION_FILES) {
             return None;
@@ -532,6 +554,163 @@ mod tests {
 
     fn numbered_set(files: i64, subject: impl Fn(i64) -> String) -> Vec<Article> {
         (1..=files).map(|n| art(&subject(n), "p <p@x>")).collect()
+    }
+
+    #[test]
+    fn assembly_mirrored_archive_parts_are_not_file_numbers() {
+        let stem = "0123456789abcdef01234567";
+        let mut articles = Vec::new();
+        for n in 0..71 {
+            let suffix = match n {
+                0 => "par2".to_string(),
+                1..=62 => format!("part{n:02}.rar"),
+                _ => format!("vol{:03}+01.par2", n - 63),
+            };
+            let total = if n == 0 { 1 } else { 2 + n % 4 };
+            for part in 1..=total {
+                articles.push(art(
+                    &format!(r#"{n:032x} [{part:02}/{total:02}] - "{stem}.{suffix}" yEnc ({part}/{total})"#),
+                    &format!("poster{n}"),
+                ));
+            }
+        }
+        let group = "alt.binaries.boneless";
+        for batch in [&articles[..1], &articles[1..], &articles[..]] {
+            let grouped = group_articles(group, batch.to_vec());
+            assert_eq!(grouped.len(), 1);
+            let release = &grouped[stem];
+            assert_eq!(release.articles.len(), batch.len());
+            assert!(release.articles.iter().all(|a| a.file_index.is_none() && a.file_total.is_none()));
+            assert!(is_complete(&release.articles));
+        }
+        let real = format!(r#"{:032x} [02/71] - "{stem}.part02.rar" yEnc (1/3)"#, 42);
+        let parsed = crate::parser::parse_subject(&real).unwrap();
+        assert_eq!((parsed.file_index, parsed.file_total), (Some(2), Some(71)));
+    }
+
+    #[test]
+    fn assembly_genuine_file_and_segment_totals_can_coincide() {
+        let stem = "0123456789abcdef01234567";
+        let group = "alt.binaries.boneless";
+        let mut articles = Vec::new();
+        for file in 1..=3 {
+            for part in 1..=3 {
+                let subject = format!(r#"{:032x} [{file:02}/03] - "{stem}.part{file:02}.rar" yEnc ({part}/3)"#, 42);
+                let article = art(&subject, "poster");
+                let batch = group_articles(group, vec![article.clone()]);
+                assert_eq!(batch.keys().next().unwrap(), stem);
+                articles.push(article);
+            }
+            let grouped = group_articles(group, articles.clone());
+            assert_eq!(grouped.len(), 1);
+            let release = &grouped[stem];
+            assert_eq!(release.articles.iter().filter_map(|a| a.file_total).max(), Some(3));
+            assert_eq!(is_complete(&release.articles), file == 3);
+        }
+    }
+
+    #[test]
+    fn assembly_numbered_archives_keep_their_sidecars() {
+        for (group, prefix, stem) in [
+            ("alt.binaries.boneless", "0123456789abcdef0123456789abcdef", "0123456789abcdef01234567"),
+            ("alt.binaries.hdtv.x264", "Post", "Example Movie 1934 2160p WEB.mkv"),
+        ] {
+            let mut articles = Vec::new();
+            for (i, ext) in ["part01.rar", "part02.rar", "nfo", "sfv", "srr"].iter().enumerate() {
+                for part in 1..=2 {
+                    let subject = format!(r#"{prefix} [{:02}/05] - "{stem}.{ext}" yEnc ({part}/2)"#, i + 1);
+                    articles.push(art(&subject, "poster"));
+                }
+            }
+            let grouped = group_articles(group, articles);
+            assert_eq!(grouped.len(), 1, "{group}");
+            assert_eq!(grouped[0].articles.len(), 10);
+            assert!(is_complete(&grouped[0].articles));
+        }
+    }
+
+    #[test]
+    fn assembly_matching_video_and_sidecars_share_keys_across_batches() {
+        for group in ["alt.binaries.cores", "alt.binaries.moovee"] {
+            let title = "Example.Movie.2025.2160p.WEB.x265-GROUP";
+            let mut keys = Vec::new();
+            for ext in ["mkv", "nfo", "srr", "sfv"] {
+                let filename = format!("{}.{ext}", title.to_lowercase());
+                let subject = format!(r#"{title} "{filename}" yEnc (1/1)"#);
+                let grouped = group_articles(group, vec![art(&subject, "poster")]);
+                assert_eq!(grouped[0].articles[0].filename.as_ref(), Some(&filename));
+                keys.push(grouped.into_keys().next().unwrap());
+            }
+            assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
+        }
+    }
+
+    #[test]
+    fn assembly_unconfirmed_video_stems_stay_distinct() {
+        for title in ["Unrelated.Long.Movie.Name", "Clip"] {
+            let prefix = if title == "Clip" { title } else { "Different.Release" };
+            let video = format!(r#"{prefix} "{title}.mkv" yEnc (1/1)"#);
+            let nfo = format!(r#"{prefix} "{title}.nfo" yEnc (1/1)"#);
+            assert_eq!(names("alt.binaries.cores", &[&video, &nfo]).len(), 2);
+        }
+    }
+
+    #[test]
+    fn assembly_compound_nfo_keeps_video_identity() {
+        let subjects = [
+            r#"Example_Movie_1934_2160p_WEB "Example Movie 1934 2160p WEB.mp4" yEnc (1/16532)"#,
+            r#"Example_Movie_1934_2160p_WEB "Example Movie 1934 2160p WEB.mp4.nfo" yEnc (1/1)"#,
+            r#"Example_Movie_1934_2160p_WEB "Example Movie 1934 2160p WEB.mp4" yEnc (2/16532)"#,
+        ];
+        for group in ["alt.binaries.hdtv.x264", "alt.binaries.movies.mkv"] {
+            let grouped = group_articles(group, subjects.iter().map(|s| art(s, "poster")).collect());
+            assert_eq!(grouped.len(), 1);
+            let files = &grouped[0].articles;
+            assert_eq!(files.len(), 3);
+            assert_eq!(files[2].part, Some(2));
+            assert_eq!(files[2].total_parts, Some(16532));
+            assert!(!is_complete(files));
+        }
+    }
+
+    #[test]
+    fn cores_recovery_volumes_follow_the_archive_across_batches() {
+        let articles = numbered_set(178, |n| {
+            let suffix = match n {
+                1 => "par2".to_owned(),
+                2..=168 => format!("part{:03}.rar", n - 1),
+                _ => format!("vol{:03}+001.par2", n - 169),
+            };
+            format!(r#"Post - [{n:03}/178] - "ExampleFilename.{suffix}" yEnc (1/1)"#)
+        });
+        let group = "alt.binaries.cores";
+        let archive = group_articles(group, articles[..168].to_vec());
+        let recovery = group_articles(group, articles[168..].to_vec());
+        assert_eq!(archive.len(), 1);
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(archive.keys().next(), recovery.keys().next());
+        assert!(!is_complete(&archive.values().next().unwrap().articles));
+        let all = group_articles(group, articles.clone());
+        assert_eq!(all.len(), 1);
+        let release = all.values().next().unwrap();
+        assert_eq!(release.articles.len(), 178);
+        assert!(is_complete(&release.articles));
+
+        let mut reversed = articles;
+        reversed.push(art(r#"Post - [000/178] - "ExampleFilename.nzb" yEnc (1/1)"#, "p <p@x>"));
+        reversed.reverse();
+        let with_nzb = group_articles(group, reversed);
+        assert_eq!(with_nzb.len(), 1);
+        let release = with_nzb.values().next().unwrap();
+        assert_eq!(release.articles.len(), 179);
+        assert!(is_complete(&release.articles));
+    }
+
+    #[test]
+    fn cores_recovery_volumes_keep_short_prefix_poster_boundaries() {
+        let subject = r#"Post - [2/2] - "ExampleFilename.vol000+001.PAR2" yEnc (1/1)"#;
+        let releases = group_articles("alt.binaries.cores", vec![art(subject, "a"), art(subject, "b")]);
+        assert_eq!(releases.len(), 2);
     }
 
     #[test]

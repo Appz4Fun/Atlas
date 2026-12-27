@@ -147,7 +147,7 @@ pub fn read_page_bucket(
 mod tests {
     use super::*;
     use crate::nxv_store::segment::entry_for;
-    use nntp_xover_engine::container::{AlignedBytes, NxvBlockBuilder, NxvBlockView, compress_block_to_cold};
+    use nntp_rs::xover::container::{AlignedBytes, NxvBlockBuilder, NxvBlockView, compress_block_to_cold};
 
     const DAY: i64 = 20_766;
     const GROUP: &str = "alt.binaries.test";
