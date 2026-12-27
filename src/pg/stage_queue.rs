@@ -222,6 +222,17 @@ impl Queue {
     /// The same finite fairness cycle as the original database lane: three
     /// newest-due turns, then one oldest-due turn to keep backlog moving.
     pub(crate) fn claim_turn(&self, now: i64, limit: usize, lease_seconds: i64, batches: i64) -> Result<Vec<Claim>> {
+        self.claim_scheduled(now, limit, lease_seconds, batches, false)
+    }
+
+    pub(crate) fn claim_scheduled(
+        &self,
+        now: i64,
+        limit: usize,
+        lease_seconds: i64,
+        batches: i64,
+        remux_only: bool,
+    ) -> Result<Vec<Claim>> {
         self.lane()?;
         ensure!((1..=256).contains(&limit) && (1..=3600).contains(&lease_seconds), "native claim admission exceeded");
         let until = now.checked_add(lease_seconds).context("native lease deadline overflow")?;
@@ -229,12 +240,21 @@ impl Queue {
             let mut tx=client.transaction()?;super::history_gate::native(&mut tx)?;
             // Claiming has no callback or result writes. Settlement separately
             // obtains the release lock before validating the queue lock.
-            let rows=tx.query(&format!("select release_id,generation,work_serial,logical_operation_id,
+            // Reserve one newest turn for complete opaque uploads at NET rank 2 size or larger.
+            // Keep the oldest turn intact and fall back immediately if none are ready.
+            let mut select = |filter: &str, order: &str| tx.query(&format!("select release_id,generation,work_serial,logical_operation_id,
                 coalesce((select rerun_gen from pp_state s where s.release_id=q.release_id),0),due_at,
                 (select native_work_revision from releases r where r.id=q.release_id),q.native_work_revision,
                 native_walk_id,native_walk_before,native_walk_redo
-                from pp_queue q where {}
-                order by {},release_id limit $2 for update skip locked",super::stage_stats::DB_READY,crate::postprocess::engine::queue_order(batches)),&[&now,&(limit as i64)])?;
+                from pp_queue q where {filter} {}
+                order by {order},release_id limit $2 for update skip locked",super::stage_stats::DB_READY),&[&now,&(limit as i64)]);
+            let mut rows = Vec::new();
+            if remux_only && batches % 4 == 0 {
+                rows = select("q.recovery_candidate and", "q.due_at desc")?;
+            }
+            if rows.is_empty() {
+                rows = select("", crate::postprocess::engine::queue_order(batches))?;
+            }
             let mut claims=Vec::with_capacity(rows.len());
             for row in rows {
                 if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}

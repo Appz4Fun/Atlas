@@ -233,7 +233,8 @@ impl Dispatch {
             if !self.cache_ready()? {
                 continue;
             }
-            let claims = queue.claim_turn(now(), 1, 3600, self.database_turn.fetch_add(1, Ordering::Relaxed))?;
+            let turn = self.database_turn.fetch_add(1, Ordering::Relaxed);
+            let claims = queue.claim_scheduled(now(), 1, 3600, turn, self.runner.config.remux_tiers_only)?;
             let mut worked = false;
             for claim in claims {
                 self.lanes.queue_taken.fetch_add(1, Ordering::Relaxed);

@@ -328,6 +328,7 @@ struct Scheduler {
     blocked: Mutex<Vec<String>>,
     /// what the stage was started with: its threads and body permits are fixed then
     stage_shape: StageShape,
+    remux_only: bool,
     /// (server, groups at once) for every indexing server
     plan: Vec<(usize, usize)>,
     workers: usize,
@@ -1243,11 +1244,23 @@ async fn named_task(name: String, since: Arc<OnceLock<Instant>>, fut: impl std::
     }
 }
 
-/// Keeps `Scheduler::media` to what the counts say (see `repair::count_media_every`).
+impl Scheduler {
+    // Split uploads need these busy groups before the other groups' headers expire.
+    // Selection still checks membership, provider eligibility and the media worker cap.
+    fn refresh_media(&self, mut groups: Vec<String>) {
+        if self.remux_only {
+            let busy = ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf"];
+            groups.retain(|g| !busy.contains(&g.as_str()));
+            groups.splice(..0, busy.map(String::from));
+        }
+        *self.media.write().unwrap() = groups;
+    }
+}
+
 async fn follow_media(sched: Arc<Scheduler>, db: Db) {
     while !sched.stopping() {
         match crate::indexer::on_db(&db, |conn| Ok(crate::chunks::media_groups(conn)?)).await {
-            Ok(media) => *sched.media.write().unwrap() = media,
+            Ok(media) => sched.refresh_media(media),
             Err(e) => ui::warn(&format!("couldnt read which groups big releases come from: {e:#}")),
         }
         nap(MEDIA_EVERY, || sched.stopping()).await;
@@ -1286,7 +1299,7 @@ async fn native_media_counts(
                                 let groups = crate::indexer::on_native_db_sync(&db, |client| {
                                     Ok(crate::chunks::media_groups(&crate::pg::sql::Pg::new(client))?)
                                 })?;
-                                *sched.media.write().unwrap() = groups;
+                                sched.refresh_media(groups);
                             }
                             crate::pg::media_counts::Tick::Progress => std::thread::yield_now(),
                             crate::pg::media_counts::Tick::Idle => std::thread::sleep(Duration::from_millis(50)),
@@ -1537,6 +1550,7 @@ async fn run_servers(
         groups: RwLock::new(groups),
         blocked: Mutex::new(config.blocked_groups()),
         stage_shape: stage_shape(config),
+        remux_only: config.remux_tiers_only,
         plan: plan.clone(),
         workers,
         next: Mutex::new(HashMap::new()),
@@ -2122,6 +2136,22 @@ mod tests {
     use crate::pg::sql::Sql;
 
     #[test]
+    fn remux_priority_keeps_learned_groups_without_double_counting_workers() {
+        let learned = vec!["one".to_owned(), "alt.binaries.misc".to_owned(), "two".to_owned()];
+        let mut sched = scheduler(Pool::new(&[]), Vec::new());
+        sched.refresh_media(learned.clone());
+        assert_eq!(*sched.media.read().unwrap(), learned);
+        sched.remux_only = true;
+        sched.refresh_media(Vec::new());
+        assert_eq!(sched.media.read().unwrap().len(), 3);
+        sched.refresh_media(learned);
+        assert_eq!(
+            *sched.media.read().unwrap(),
+            ["alt.binaries.misc", "alt.binaries.boneless", "alt.binaries.bloaf", "one", "two"]
+        );
+    }
+
+    #[test]
     #[ignore = "requires an explicit isolated ATLAS_PG_TEST_URL"]
     fn background_media_counts_use_a_real_standard_lane_and_drain_without_failing_owner() {
         let schema = crate::pg::testing::Schema::new().expect("explicit isolated ATLAS_PG_TEST_URL required");
@@ -2596,6 +2626,7 @@ mod tests {
             groups: RwLock::new(groups),
             blocked: Mutex::new(Vec::new()),
             stage_shape: stage_shape(&Config::default()),
+            remux_only: false,
             plan: vec![],
             workers: 2,
             next: Default::default(),
