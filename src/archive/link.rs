@@ -394,7 +394,8 @@ impl LinkStep {
         {
             body = got;
         }
-        let mut inventory = par2::inventory(&body);
+        let scan = if is_par2_name(&file.filename) { par2::inventory } else { par2::sampled_inventory };
+        let mut inventory = scan(&body);
         if !inventory.complete {
             let last =
                 ctx.segments(file.id, &SegmentPick::Last(1)).map_err(StepError::from_inventory)?.into_iter().last();
@@ -402,7 +403,7 @@ impl LinkStep {
                 && let Some(more) = fetch_one(ctx, &last, &file.filename)?
             {
                 body.extend(more);
-                inventory = par2::inventory(&body);
+                inventory = scan(&body);
             }
         }
         let kept = if inventory.files.is_empty() { Vec::new() } else { super::store::par2_file_writes(id, &inventory) };

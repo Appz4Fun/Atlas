@@ -119,6 +119,16 @@ pub fn creator_text(body: &[u8]) -> Option<String> {
 /// size and raw name) and `sealed` (a Main body authenticates its complete file list).
 /// The crate's similarly named inventory fields have different meanings.
 pub fn inventory(data: &[u8]) -> Inventory {
+    scan_inventory(data, false)
+}
+
+/// Link can verify a bound file against a payload even when the sampled
+/// articles omit intervening recovery bytes. Never infer completeness from it.
+pub(crate) fn sampled_inventory(data: &[u8]) -> Inventory {
+    scan_inventory(data, true)
+}
+
+fn scan_inventory(data: &[u8], sampled: bool) -> Inventory {
     use std::collections::{HashMap, HashSet};
 
     // The archive step reads at most two bounded articles. Apply the same bound to all
@@ -194,7 +204,8 @@ pub fn inventory(data: &[u8]) -> Inventory {
         working_bytes = total;
         metadata.extend_from_slice(raw);
     }
-    limited |= packets.position() != bytes.len() as u64 || packets.stats().skipped_bytes != 0;
+    let gaps = packets.position() != bytes.len() as u64 || packets.stats().skipped_bytes != 0;
+    limited |= gaps && !sampled;
     // The crate owns framing, validation, decoding and CRC folding. Recovery payloads
     // never enter this compact metadata buffer and their packet MD5 is never hashed.
     let bytes = metadata.as_slice();
@@ -287,8 +298,11 @@ pub fn inventory(data: &[u8]) -> Inventory {
     limited |= !conflicting_blocks.is_empty();
     let native = crate::parity::inventory_of(&inspection);
     limited |= native.files.len() > MAX_FILES;
-    let mut inv =
-        Inventory { block_size: native.block_size, truncated: inspection.truncated || limited, ..Inventory::default() };
+    let mut inv = Inventory {
+        block_size: native.block_size,
+        truncated: inspection.truncated || gaps || limited,
+        ..Inventory::default()
+    };
     for file in native.files.into_iter().take(MAX_FILES) {
         let Some(description) = descriptions.get(&(file.set_id, file.file_id)) else { continue };
         let name = unicode_names
@@ -447,6 +461,41 @@ mod tests {
             body.push(0);
         }
         packet(set, UNICODE, &body)
+    }
+
+    #[test]
+    fn sampled_inventory_keeps_verified_metadata_across_a_partial_recovery_slice() {
+        let mut desc = file_desc_packet("feature.mkv", 10_595_000_000);
+        let file_id: [u8; 16] = desc[64..80].try_into().unwrap();
+        let mut body = 262144u64.to_le_bytes().to_vec();
+        body.extend(1u32.to_le_bytes());
+        body.extend(file_id);
+        let set: [u8; 16] = md5::Md5::digest(&body).into();
+        desc[32..48].copy_from_slice(&set);
+        let hash = md5::Md5::digest(&desc[32..]);
+        desc[16..32].copy_from_slice(&hash);
+        let packet = |kind: &[u8], body: &[u8]| {
+            let mut p = MAGIC.to_vec();
+            p.extend(((HEADER_LEN + body.len()) as u64).to_le_bytes());
+            p.extend([0; 16]);
+            p.extend(set);
+            p.extend(kind);
+            p.extend(body);
+            let hash = md5::Md5::digest(&p[32..]);
+            p[16..32].copy_from_slice(&hash);
+            p
+        };
+        let mut volume = packet(MAIN, &body);
+        volume.extend(desc);
+        volume.extend(packet(b"PAR 2.0\0RecvSlic", &vec![0; 262144 + 4]));
+        let mut ends = volume[..65536].to_vec();
+        ends.extend(&volume[volume.len() - 65536..]);
+        assert!(inventory(&ends).sealed.is_empty());
+        let got = sampled_inventory(&ends);
+        assert!(got.truncated && !got.complete && got.files[0].bound);
+        assert_eq!(got.sealed, [(set, file_id)]);
+        ends[16] ^= 1;
+        assert!(sampled_inventory(&ends).sealed.is_empty());
     }
 
     #[test]
