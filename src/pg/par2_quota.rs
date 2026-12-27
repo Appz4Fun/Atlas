@@ -492,6 +492,15 @@ mod tests {
         assert_eq!(usage(&mut *client).unwrap(), before);
         assert_eq!(count(&mut *client), 300);
         let mut tx = client.transaction().unwrap();
+        let reply = crate::pg::cache_actor::costly::store_par2(&mut tx, |tx| {
+            finish_with(tx, 1, MAX_BYTES, MAX_EVICTIONS)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(reply, crate::pg::cache_actor::costly::Reply::Par2WriteDeferred));
+        assert_eq!(usage(&mut tx).unwrap(), before);
+        tx.commit().unwrap();
+        let mut tx = client.transaction().unwrap();
         assert_eq!(begin_maintenance(&mut tx).unwrap().phase, Phase::Trimming);
         tx.commit().unwrap();
         let mut tx = client.transaction().unwrap();

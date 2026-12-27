@@ -41,6 +41,35 @@ pub(crate) enum Reply {
     Par2(Option<SavedPar2>),
     RecoveryVolumes(Option<Vec<crate::archive::rev::Volume>>),
     Stored,
+    Par2WriteDeferred,
+}
+
+pub(in crate::pg) fn store_par2(
+    tx: &mut postgres::Transaction<'_>,
+    write: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<()>,
+) -> Result<Reply> {
+    let mut savepoint = tx.transaction()?;
+    match write(&mut savepoint) {
+        Ok(()) => {
+            savepoint.commit()?;
+            Ok(Reply::Stored)
+        }
+        Err(error)
+            if error.downcast_ref::<postgres::Error>().and_then(postgres::Error::as_db_error).is_some_and(|db| {
+                *db.code() == postgres::error::SqlState::RAISE_EXCEPTION
+                    && matches!(
+                        db.message(),
+                        "PAR2 victim requires bounded maintenance" | "PAR2 quota eviction work admission exceeded"
+                    )
+            }) =>
+        {
+            // Release processing already has the parsed inventory. Preserve
+            // the previous cache contents and let the release commit its facts.
+            savepoint.rollback()?;
+            Ok(Reply::Par2WriteDeferred)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn execute(tx: &mut postgres::Transaction<'_>, command: Command<'_>) -> Result<Reply> {
@@ -75,14 +104,8 @@ pub(crate) fn execute(tx: &mut postgres::Transaction<'_>, command: Command<'_>) 
             cache::put_archive(tx, record, BUDGET)?;
             Reply::Stored
         }
-        PutPar2Files { key, inventory } => {
-            cache::put_par2_files(tx, key, inventory, BUDGET)?;
-            Reply::Stored
-        }
-        PutPar2(record) => {
-            cache::put_par2(tx, record, BUDGET)?;
-            Reply::Stored
-        }
+        PutPar2Files { key, inventory } => store_par2(tx, |tx| cache::put_par2_files(tx, key, inventory, BUDGET))?,
+        PutPar2(record) => store_par2(tx, |tx| cache::put_par2(tx, record, BUDGET))?,
         PutRecoveryVolumes { key, volumes } => {
             cache::put_recovery_volumes(tx, key, volumes, BUDGET)?;
             Reply::Stored

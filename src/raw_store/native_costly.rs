@@ -184,14 +184,14 @@ pub fn put_par2_files_checked(
     inv: &crate::par2::Inventory,
 ) -> Result<()> {
     match execute(Command::PutPar2Files { key: Key { name, group: group_name, content_id }, inventory: inv })? {
-        Reply::Stored => Ok(()),
+        Reply::Stored | Reply::Par2WriteDeferred => Ok(()),
         _ => bail!("invalid costly cache store reply"),
     }
 }
 
 pub fn put_par2_checked(rec: &Par2Record<'_>) -> Result<()> {
     match execute(Command::PutPar2(rec))? {
-        Reply::Stored => Ok(()),
+        Reply::Stored | Reply::Par2WriteDeferred => Ok(()),
         _ => bail!("invalid costly cache store reply"),
     }
 }
