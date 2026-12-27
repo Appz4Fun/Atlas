@@ -392,3 +392,54 @@ fn native_par2_results_round_trip_complete_bound_sealed_creator_and_partial_stat
     runtime.owner.close();
     assert!(reads.par2_inventory(own).is_err());
 }
+
+#[test]
+fn opaque_volumes_share_one_payload_only_in_the_same_group_and_set() {
+    use crate::postprocess::step::ReleaseInfo;
+    let Some(schema) = crate::pg::testing::Schema::new() else { return };
+    let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+    let group = "example.opaque";
+    let posted = "2026-11-13 12:00:00";
+    let data = add(&runtime, "payload", group, "data@test", posted, &["az7hr9"]);
+    let other = add(&runtime, "other", "example.other", "other@test", posted, &["k3m9sz"]);
+    let volumes: Vec<_> = (0..8)
+        .map(|n| {
+            let name = format!("x8yZp{n}");
+            add(&runtime, &name, group, &format!("{n}@test"), "2026-11-13 12:15:00", &[&name])
+        })
+        .collect();
+    runtime
+        .owner
+        .with(|client| {
+            for id in [data, other] {
+                client.execute("update releases set size=799069,parts=1 where id=$1", &[&id])?;
+                client.execute("update files set expected=13473 where release_id=$1", &[&id])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let reads = StepReads::for_owner(&runtime.owner).unwrap();
+    let candidates = |id, set| {
+        let release = ReleaseInfo {
+            id,
+            group: group.into(),
+            posted_date: Some("2026-11-13 12:15:00".into()),
+            ..Default::default()
+        };
+        reads.link_candidates(&release, (10_595_000_000, 10_595_000_000), Some([set; 16]), true).unwrap().len()
+    };
+    for id in volumes {
+        assert_eq!(candidates(id, 9), 1);
+        runtime
+            .owner
+            .with(|client| {
+                client.execute(
+                    "insert into upload_link(release_id,lead_id,recovery,wanted,set_id) values($1,$2,1,1,$3)",
+                    &[&id, &data, &vec![9u8; 16]],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(candidates(id, 8), 0);
+    }
+}

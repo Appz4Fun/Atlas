@@ -130,6 +130,10 @@ impl Seen {
         Seen { size: y.file_size, md5_16k }
     }
 
+    fn matches_volume(&self, file: &Par2File, opaque: bool) -> bool {
+        (!opaque || self.md5_16k.is_some()) && self.is(file)
+    }
+
     /// Whether this is the set's file: the same size to the byte, and the same first 16 KiB when that's known.
     pub fn is(&self, file: &Par2File) -> bool {
         self.size == Some(file.size)
@@ -518,20 +522,22 @@ impl Step for LinkStep {
         let young = age_days(ctx, ctx.release())?.is_some_and(|days| days < LOOK_AGAIN_FOR_DAYS);
         let now = chrono::Utc::now().timestamp();
         let wanted = wanted(&inventory.files);
-        if wanted.is_empty() {
+        let opaque = !is_par2_name(&par2_file.filename);
+        let set = sealed_set(&inventory, &wanted);
+        if wanted.is_empty() || (opaque && set.is_none()) {
             // a set that couldn't be read at all may be readable later
-            let wait_until = (inventory.files.is_empty() && young).then_some(now + LOOK_AGAIN_SECS);
+            let wait_until = ((inventory.files.is_empty() || (opaque && !inventory.complete)) && young)
+                .then_some(now + LOOK_AGAIN_SECS);
             return Ok(Outcome { matched: mine.is_some(), wait_until, writes: kept, ..Default::default() });
         }
         // a set read only in part may have more files than it shows: the link can't call itself whole, and it looks
         // again for the rest of the list
         let unknown = i64::from(!inventory.complete);
-        let set = sealed_set(&inventory, &wanted);
         let mut missing: Vec<&Par2File> = wanted.iter().copied().filter(|f| !have.contains(&f.file_id[..])).collect();
         let (mut found, mut tried, mut more) = (Vec::new(), Vec::new(), false);
         if !missing.is_empty() {
             let sizes = missing.iter().fold((u64::MAX, 0), |(least, most), f| (least.min(f.size), most.max(f.size)));
-            let mut candidates = ctx.data().link_candidates(ctx.release(), sizes, set)?;
+            let mut candidates = ctx.data().link_candidates(ctx.release(), sizes, set, opaque)?;
             candidates.retain(|c| {
                 !members.contains(&c.id)
                     && c.file.expected.is_some_and(|expected| {
@@ -545,6 +551,9 @@ impl Step for LinkStep {
             let mut ordered = Vec::with_capacity(candidates.len());
             for candidate in candidates {
                 let later = first_article(ctx, &candidate.file)?.is_none();
+                if opaque && later {
+                    continue;
+                }
                 let (joined, gap) = match (my_clock, candidate.clock) {
                     (Some(mine), Some(theirs)) => (mine.joins(&theirs), mine.gap(&theirs)),
                     _ => (false, candidate.apart * 86_400.0),
@@ -583,9 +592,12 @@ impl Step for LinkStep {
                     }
                     Err(e) => return Err(e),
                 };
-                let fits: Vec<usize> = (0..missing.len()).filter(|&at| seen.is(missing[at])).collect();
+                let fits: Vec<usize> =
+                    (0..missing.len()).filter(|&at| seen.matches_volume(missing[at], opaque)).collect();
                 match fits[..] {
                     [at] => found.push((candidate, missing.remove(at))),
+                    // A later visit may have the first article. Don't blacklist an inconclusive check.
+                    [] if opaque && seen.md5_16k.is_none() => {}
                     [] => tried.push(candidate.id),
                     // by its size alone it could be any of them: it's left for a run that can read its first bytes
                     _ => {}
@@ -704,6 +716,35 @@ fn merged(mut a: Outcome, b: Outcome) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_volume_needs_one_sealed_set() {
+        let payload = file(10_595_000_000, 3);
+        let mut inventory = par2::Inventory { files: vec![payload.clone()], ..Default::default() };
+        let check = |inv: &par2::Inventory| sealed_set(inv, &wanted(&inv.files));
+        assert_eq!(check(&inventory), None);
+        inventory.sealed.push(([1; 16], payload.file_id));
+        assert_eq!(check(&inventory), None);
+        inventory.sealed.push((payload.set_id, payload.file_id));
+        assert_eq!(check(&inventory), Some(payload.set_id));
+        inventory.files.push(Par2File { set_id: [1; 16], ..file(2 << 20, 4) });
+        inventory.sealed.push(([1; 16], [4; 16]));
+        assert_eq!(check(&inventory), None);
+    }
+
+    #[test]
+    fn opaque_volume_requires_payload_bytes_even_for_large_files() {
+        let payload = file(10_595_000_000, 3);
+        assert!(parts_fit(payload.size, 13473, 799069, 1));
+        let mut seen = Seen { size: Some(payload.size), md5_16k: None };
+        assert!(!seen.matches_volume(&payload, true));
+        seen.md5_16k = Some([2; 16]);
+        assert!(!seen.matches_volume(&payload, true));
+        seen.md5_16k = Some(payload.md5_16k);
+        assert!(seen.matches_volume(&payload, true));
+        seen.size = Some(payload.size + 1);
+        assert!(!seen.matches_volume(&payload, true));
+    }
 
     fn file(size: u64, md5: u8) -> Par2File {
         Par2File {
