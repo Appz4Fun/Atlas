@@ -1560,11 +1560,13 @@ macro_rules! update_releases_rest {
         from changes c join metadata m using (release_id) join completion f using (release_id)
         left join display_names d using (release_id)
         where r.id = c.release_id
-        returning r.id, r.complete
+        returning r.id, r.complete, r.is_obfuscated, r.display_name, r.size
     )
-    insert into pp_queue (release_id, due_at)
-    select id, case when complete then $1::bigint else $2::bigint end from updated
-    on conflict (release_id) do update set due_at = excluded.due_at, generation = pp_queue.generation + 1"
+    insert into pp_queue (release_id, due_at, recovery_candidate)
+    select id, case when complete then $1::bigint else $2::bigint end,
+        complete and is_obfuscated and display_name is null and size >= 4294967296 from updated
+    on conflict (release_id) do update set due_at = excluded.due_at, generation = pp_queue.generation + 1,
+        recovery_candidate = excluded.recovery_candidate"
     };
 }
 

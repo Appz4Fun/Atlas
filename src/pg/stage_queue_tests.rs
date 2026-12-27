@@ -153,6 +153,55 @@ fn native_pc_junk_refuses_a_real_video_and_preserves_the_row() {
     runtime.owner.close();
 }
 #[test]
+fn remux_recovery_turn_respects_size_leases_and_fallback() {
+    let Some(schema) = super::testing::Schema::new() else { return };
+    let runtime = runtime(&schema);
+    let oldest_first = runtime
+        .owner
+        .with(|client| {
+            let settle = crate::catalog_facts::SETTLE_SECS
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(crate::catalog_facts::COMPLETE_SETTLE_SECS.load(std::sync::atomic::Ordering::Relaxed))
+                .max(1);
+            for n in 0..5 {
+                super::release_writer::save(
+                    client,
+                    &[crate::parser::Release {
+                        name: format!("Recovery.Example.{n}"),
+                        is_obfuscated: n != 4,
+                        group: "example.group".into(),
+                        articles: vec![crate::parser::Article {
+                            filename: Some("sample.bin".into()),
+                            message_id: format!("<fairness-{n}@example.test>"),
+                            part: Some(1),
+                            total_parts: Some(1),
+                            bytes: if n == 0 || n == 3 { (1 << 32) - 1 } else { 1 << 32 },
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    (-10i64).saturating_sub(settle) + n,
+                )?;
+            }
+            Ok(client
+                .query("select release_id from pp_queue order by due_at,release_id", &[])?
+                .into_iter()
+                .map(|row| row.get::<_, i64>(0))
+                .collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(oldest_first.len(), 5);
+    let queue = Queue::for_owner(&runtime.owner).unwrap();
+    // Only rows 1 and 2 are opaque and reach 4 GiB. Leave each lease active.
+    for (turn, index) in [(0, 2), (4, 1), (8, 4), (3, 0), (1, 3)] {
+        let claims = queue.claim_scheduled(10, 1, 60, turn, true).unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].release_id(), oldest_first[index]);
+    }
+    runtime.owner.close();
+}
+
+#[test]
 fn native_database_claim_turns_preserve_latest_three_and_oldest_one_fairness() {
     let Some(schema) = super::testing::Schema::new() else { return };
     let runtime = runtime(&schema);
