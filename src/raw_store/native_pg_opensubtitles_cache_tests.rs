@@ -256,6 +256,7 @@ fn child(url: &str, schema: &str, action: &str) -> tempfile::TempDir {
 // parent retains the URL and schema; workers receive only the real Runtime.
 pub(crate) enum WorkerCase {
     ArchiveListing,
+    PostedZip,
     MissingEnds,
     ArchiveCategory,
     Category,
@@ -278,6 +279,7 @@ pub(crate) enum WorkerCase {
 #[test]
 fn explicit_workers_require_postgres() {
     for name in [
+        "archive::steps::tests::posted_zip_is_listed_and_probed_then_restored_offline",
         "archive::steps::tests::native_zip_inventory_and_listing_decisions_need_no_body_fetches",
         "probe::step::buffered_tags_tests::saved_probe_restores_hash_and_password_when_both_ends_are_missing",
     ] {
@@ -293,12 +295,16 @@ fn explicit_workers_require_postgres() {
 
 pub(crate) fn native_worker_parent(case: WorkerCase) {
     let Some(mut schema) = Schema::new() else {
-        assert!(!matches!(case, WorkerCase::ArchiveListing | WorkerCase::MissingEnds), "requires ATLAS_PG_TEST_URL");
+        assert!(
+            !matches!(case, WorkerCase::PostedZip | WorkerCase::ArchiveListing | WorkerCase::MissingEnds),
+            "requires ATLAS_PG_TEST_URL"
+        );
         return;
     };
     schema.seed();
     let kept = schema.rows();
     let action = match case {
+        WorkerCase::PostedZip => "worker-posted_zip",
         WorkerCase::ArchiveListing => "worker-run_listing",
         WorkerCase::MissingEnds => "worker-run_missing",
         WorkerCase::ArchiveCategory => "worker-archive-category",
@@ -788,7 +794,8 @@ fn configured_cache_child() {
             crate::pg::par2_scope::archive(&native.as_ref().unwrap().owner, [7; 32]).unwrap();
             crate::postprocess::native::worker_tests::run_category_loop(native.as_ref().unwrap());
         }
-        "worker-run_listing" => crate::archive::steps::tests::run_listing(native.as_ref().unwrap()),
+        "worker-run_listing" => crate::archive::steps::tests::run_listing(native.as_ref().unwrap(), false),
+        "worker-posted_zip" => crate::archive::steps::tests::run_listing(native.as_ref().unwrap(), true),
         "worker-run_missing" => crate::probe::step::buffered_tags_tests::run_missing(native.as_ref().unwrap()),
         "worker-loop" => crate::postprocess::native::worker_tests::run_category_loop(native.as_ref().unwrap()),
         "worker-fanout-fence" => crate::postprocess::native::worker_tests::run_fanout_fence(native.as_ref().unwrap()),

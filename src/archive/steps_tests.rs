@@ -118,7 +118,95 @@ fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
     native_worker_parent(WorkerCase::ArchiveListing);
 }
 
-pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
+#[test]
+#[ignore = "requires an isolated PostgreSQL catalogue and native owner"]
+fn posted_zip_is_listed_and_probed_then_restored_offline() {
+    use crate::raw_store::native_pg_opensubtitles_cache_tests::{WorkerCase, native_worker_parent};
+    native_worker_parent(WorkerCase::PostedZip);
+}
+
+async fn serve_zip(listener: std::net::TcpListener) {
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    loop {
+        let (socket, _) = listener.accept().await.unwrap();
+        tokio::spawn(reply_with_zip(socket));
+    }
+}
+
+async fn reply_with_zip(socket: tokio::net::TcpStream) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut socket = BufReader::new(socket);
+    socket.get_mut().write_all(b"200 fixture\r\n").await.unwrap();
+    let zip = stored_zip(b"Feature.mkv", b"fixture");
+    let mut wire = format!("=ybegin line=256 size={} name=Fixture.zip\r\n", zip.len()).into_bytes();
+    for byte in &zip {
+        let mut encoded = byte.wrapping_add(42);
+        if matches!(encoded, 0 | 10 | 13 | b'=') {
+            wire.push(b'=');
+            encoded = encoded.wrapping_add(64);
+        }
+        wire.push(encoded);
+    }
+    wire.extend_from_slice(format!("\r\n=yend size={}\r\n.\r\n", zip.len()).as_bytes());
+    loop {
+        let mut line = String::new();
+        if socket.read_line(&mut line).await.unwrap() == 0 {
+            break;
+        }
+        let out = socket.get_mut();
+        match line.trim_end() {
+            "AUTHINFO USER fixture" => {
+                out.write_all(b"281 authenticated\r\n").await.unwrap();
+                continue;
+            }
+            "BODY <zip@example.invalid>" => out.write_all(b"222 body\r\n").await.unwrap(),
+            "ARTICLE <zip@example.invalid>" => {
+                out.write_all(b"220 article\r\nUser-Agent: fixture\r\n\r\n").await.unwrap()
+            }
+            other => panic!("unexpected command {other}"),
+        }
+        out.write_all(&wire).await.unwrap();
+    }
+}
+
+fn check_posted_zip(ctx: &mut StepCtx<'_>) {
+    let list = ListStep { limits: Mutex::new(ArchiveConfig::default()), next_probe: Mutex::new(None) };
+    let probe = crate::probe::ProbeStep::default();
+    for online in [true, false] {
+        ctx.lane_can_fetch = online;
+        let before = ctx.used_bodies;
+        let listed = list.run(ctx).unwrap();
+        assert!(listed.matched);
+        assert!(listed.writes.iter().any(|w| matches!(w.mutation(),
+            StepMutation::KeepArchiveFile { source: SOURCE_ZIP, file, .. } if file.name == "Feature.mkv")));
+        let probed = probe.run(ctx).unwrap();
+        assert!(probed.matched);
+        let info = probed
+            .writes
+            .iter()
+            .find_map(|w| match w.mutation() {
+                StepMutation::KeepProbe { json, .. } => {
+                    Some(serde_json::from_str::<crate::probe::ProbeInfo>(json).unwrap())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(info.file.as_deref(), Some("Fixture.zip"));
+        assert_eq!(info.health.get("first"), Some(&true));
+        let head = info.archive.unwrap();
+        assert_eq!(head.name.as_deref(), Some("Feature.mkv"));
+        assert_eq!(head.unpacked, Some(7));
+        if online {
+            assert!(ctx.used_bodies >= 2);
+        } else {
+            assert_eq!(ctx.used_bodies, before);
+        }
+    }
+}
+
+pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime, posted: bool) {
+    let (message, part, total) =
+        if posted { ("<zip@example.invalid>", 1, 1) } else { ("<middle@example.invalid>", 2, 3) };
     let group = "alt.binaries.fixture";
     let id = native
         .owner
@@ -130,9 +218,9 @@ pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
                     group: group.into(),
                     articles: vec![crate::parser::Article {
                         filename: Some("Fixture.zip".into()),
-                        message_id: "<middle@example.invalid>".into(),
-                        part: Some(2),
-                        total_parts: Some(3),
+                        message_id: message.into(),
+                        part: Some(part),
+                        total_parts: Some(total),
                         file_total: Some(1),
                         bytes: 100,
                         ..Default::default()
@@ -145,13 +233,26 @@ pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
         })
         .unwrap();
     let reads = crate::pg::stage_reads::StepReads::for_owner(&native.owner).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let pool = Arc::new(crate::nntp::Pool::new(&[]));
+    // BodyFetcher uses Handle::block_on, so the provider needs an independent I/O driver.
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let mut servers = Vec::new();
+    if posted {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut server =
+            crate::config::UsenetServer::new("127.0.0.1", "fixture", "fixture", listener.local_addr().unwrap().port());
+        server.connections = Some(1);
+        server.ssl = Some(false);
+        server.compress = Some(false);
+        servers.push(server);
+        runtime.spawn(serve_zip(listener));
+    }
+    let pool = Arc::new(crate::nntp::Pool::new(&servers).with_body_tries(Duration::from_secs(3), 0));
     let bodies = crate::postprocess::bodies::BodyFetcher::new(
         pool.clone(),
         runtime.handle().clone(),
         Arc::new(AtomicBool::new(false)),
-        Default::default(),
+        crate::config::PostprocessConfig { body_min_size_bytes: 0, ..Default::default() },
         Default::default(),
     );
     let mut ctx = StepCtx {
@@ -165,6 +266,9 @@ pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
         crcs: Vec::new(),
         pictures: false,
     };
+    if posted {
+        return check_posted_zip(&mut ctx);
+    }
     let files = ctx.files().unwrap();
     assert_eq!(files.len(), 1);
     let file = &files[0];
@@ -183,9 +287,8 @@ pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
     assert!(!pool.is_connected());
 }
 
-fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
-    let payload = b"<nzb></nzb>";
-    let (local, directory) = crate::archive::tests::zip_with(b"inside.nzb", payload, 0, 0, &[], 20);
+fn stored_zip(name: &[u8], payload: &[u8]) -> Vec<u8> {
+    let (local, directory) = crate::archive::tests::zip_with(name, payload, 0, 0, &[], 20);
     let mut body = local.clone();
     body.extend_from_slice(&directory);
     body.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
@@ -193,6 +296,12 @@ fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
     body.extend_from_slice(&(local.len() as u32).to_le_bytes());
     body.extend_from_slice(&[0, 0]);
 
+    body
+}
+
+fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
+    let payload = b"<nzb></nzb>";
+    let body = stored_zip(b"inside.nzb", payload);
     files[0].expected = Some(1);
     let file = &files[0];
     let mut kept = Vec::new();
