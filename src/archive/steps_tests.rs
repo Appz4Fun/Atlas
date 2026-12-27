@@ -114,7 +114,11 @@ fn check_archive_writes(ctx: &StepCtx<'_>) {
 #[test]
 #[ignore = "requires an isolated PostgreSQL catalogue and native owner"]
 fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
-    let (_schema, native, _root, _store, _headers) = crate::inferred::native::tests::fixture();
+    use crate::raw_store::native_pg_opensubtitles_cache_tests::{WorkerCase, native_worker_parent};
+    native_worker_parent(WorkerCase::ArchiveListing);
+}
+
+pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime) {
     let group = "alt.binaries.fixture";
     let id = native
         .owner
@@ -173,10 +177,10 @@ fn native_zip_inventory_and_listing_decisions_need_no_body_fetches() {
         assert_eq!(left, budget);
     }
     check_archive_writes(&ctx);
+    check_cached_extraction(&mut ctx);
     check_nested_zip(&mut ctx, files);
     assert_eq!(ctx.used_bodies, 0);
     assert!(!pool.is_connected());
-    native.owner.close();
 }
 
 fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
@@ -212,4 +216,46 @@ fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
         }
     }
     assert!(kept.is_empty());
+}
+
+fn check_cached_extraction(ctx: &mut StepCtx<'_>) {
+    let limits = ArchiveConfig::default();
+    let step = ListStep { limits: Mutex::new(limits.clone()), next_probe: Mutex::new(None) };
+    // Missing volume one and no cache must not invent an archive listing.
+    let cold = step.run(ctx).unwrap();
+    assert!(!cold.matched && cold.writes.is_empty());
+    let wrapper = finish(ctx, SOURCE_ZIP, listing("inside.nzb"), &limits).unwrap();
+    let nested = Some((listing("Feature.mkv"), Some("fixture-key".into())));
+    let fresh = with_nzb(ctx, wrapper, nested, false, true, false, &limits).unwrap();
+    let restored = step.run(ctx).unwrap();
+    for outcome in [fresh, restored] {
+        assert!(outcome.matched);
+        assert_eq!(outcome.rerun, RERUN_ON_INNER_FILES);
+        for (source, name) in [(SOURCE_ZIP, "inside.nzb"), (SOURCE_NZB, "Feature.mkv")] {
+            assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+                StepMutation::KeepArchiveFile { source: actual, file, .. } if *actual == source && file.name == name)));
+        }
+        assert!(outcome.writes.iter().any(|w| matches!(w.mutation(),
+            StepMutation::SetNfoPassword { password } if password == "fixture-key")));
+    }
+}
+
+#[test]
+fn opaque_volume_reads_past_a_recovery_slice() {
+    use md5::{Digest, Md5};
+    let mut body = vec![0; PROBE_PREFIX + 64];
+    let len = body.len() as u64;
+    body[..8].copy_from_slice(b"PAR2\0PKT");
+    body[8..16].copy_from_slice(&len.to_le_bytes());
+    body[32..48].fill(1);
+    body[48..64].copy_from_slice(b"PAR 2.0\0RecvSlic");
+    let digest = Md5::digest(&body[32..]);
+    body[16..32].copy_from_slice(&digest);
+    body.extend(par2::file_desc_packet("feature.mkv", 10_595_000_000));
+    let prefix = &body[..PROBE_PREFIX];
+    assert!(matches!(identify(prefix), Format::Par2));
+    assert!(par2::inventory(prefix).files.is_empty());
+    let got = probe_inventory(prefix, || Ok(Some(par2::inventory(&body)))).unwrap();
+    assert_eq!(got.files.len(), 1);
+    assert_eq!(got.files[0].name, "feature.mkv");
 }

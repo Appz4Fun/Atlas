@@ -2,7 +2,7 @@
 use super::{ApiResponse, Request, fresh, read_form};
 use crate::nxv_store::segment::{ENTRY_LEN, Entry, Segment};
 use anyhow::{Context, Result, ensure};
-use nntp_xover_engine::{AlignedBytes, NxvBlockView};
+use nntp_rs::xover::{AlignedBytes, NxvBlockView};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -193,7 +193,7 @@ pub(super) fn handle(req: &mut Request, key: &str, storage: &crate::pg::StorageC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nntp_xover_engine::container::{BlockMeta, NxvBlockBuilder};
+    use nntp_rs::xover::container::{BlockMeta, NxvBlockBuilder};
     use std::fs;
 
     #[test]

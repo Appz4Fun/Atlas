@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use memmap2::{Mmap, MmapOptions};
-use nntp_xover_engine::container::NxvBlockView;
+use nntp_rs::xover::container::NxvBlockView;
 
 use super::recovery_read::{self, ReadKind, RecoveryReadPacer};
 use super::sync::{fsync_only, full_flush};
@@ -106,7 +106,7 @@ impl Entry {
             if !view.is_cold() {
                 super::store::recovery_pacing_tests::observe(
                     super::store::recovery_pacing_tests::ReadKind::Body,
-                    view.header.total_block_bytes as usize - nntp_xover_engine::container::DATA_START,
+                    view.header.total_block_bytes as usize - nntp_rs::xover::container::DATA_START,
                 );
             }
             view.verify_body()
@@ -145,7 +145,7 @@ pub fn entry_for(block: &[u8], offset: u64, seq: u32, day: i64) -> Option<Entry>
 
 /// The entry a new block gets, given where it goes (`offset`, `seq`) and its bucket span; None when it isn't a block.
 pub fn entry_for_span(block: &[u8], offset: u64, seq: u32, start_ts: i64, span_secs: i64) -> Option<Entry> {
-    let aligned = nntp_xover_engine::container::AlignedBytes::from_slice(block);
+    let aligned = nntp_rs::xover::container::AlignedBytes::from_slice(block);
     let view = NxvBlockView::from_mmap_slice(&aligned).ok()?;
     if !view.verify_body() || (view.is_cold() && view.verify_cold_body().is_err()) {
         return None;
@@ -271,7 +271,7 @@ pub struct Healed {
 }
 
 pub fn day_name(day: i64) -> String {
-    let (y, m, d) = nntp_xover_engine::date::civil_from_days(day);
+    let (y, m, d) = nntp_rs::xover::date::civil_from_days(day);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -283,7 +283,7 @@ pub fn parse_day_name(name: &str) -> Option<i64> {
     if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
-    Some(nntp_xover_engine::date::days_from_civil(y, m, d))
+    Some(nntp_rs::xover::date::days_from_civil(y, m, d))
 }
 
 pub fn segment_name(start_ts: i64, span_secs: i64) -> String {
@@ -292,7 +292,7 @@ pub fn segment_name(start_ts: i64, span_secs: i64) -> String {
     }
     let day = start_ts.div_euclid(DAY);
     let sod = start_ts.rem_euclid(DAY);
-    let (y, m, d) = nntp_xover_engine::date::civil_from_days(day);
+    let (y, m, d) = nntp_rs::xover::date::civil_from_days(day);
     let hh = sod / 3600;
     let mm = (sod % 3600) / 60;
     let ss = sod % 60;
@@ -570,7 +570,7 @@ fn recovery_entry(
     let mut header = [0; 64];
     recovery_read::read_exact_at(arena, &mut header, offset, pacer.as_deref_mut(), ReadKind::Header)?;
     let len = u32::from_le_bytes(header[48..52].try_into().expect("fixed header field")) as usize;
-    if len < nntp_xover_engine::container::DATA_START
+    if len < nntp_rs::xover::container::DATA_START
         || !len.is_multiple_of(64)
         || offset.checked_add(len as u64).is_none_or(|end| end > arena_len)
     {
@@ -617,7 +617,7 @@ fn heal(
         let e = Entry::from_bytes(chunk);
         let ok = e.offset == end
             && e.seq == seq as u32
-            && e.len as usize >= nntp_xover_engine::container::DATA_START
+            && e.len as usize >= nntp_rs::xover::container::DATA_START
             && e.len.is_multiple_of(64)
             && e.offset + e.len as u64 <= arena_len;
         if !ok {
@@ -680,7 +680,7 @@ fn heal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nntp_xover_engine::container::{BlockMeta, NxvBlockBuilder};
+    use nntp_rs::xover::container::{BlockMeta, NxvBlockBuilder};
 
     fn block(first_art: u64, n: u64, slab_gen: u32) -> Vec<u8> {
         let lines: Vec<Vec<u8>> = (0..n)

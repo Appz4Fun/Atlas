@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use nntp_xover_engine::container::NxvBlockView;
-use nntp_xover_engine::streamer::{NxvRangeCursor, XoverStreamScratch};
+use nntp_rs::xover::container::NxvBlockView;
+use nntp_rs::xover::streamer::{NxvRangeCursor, XoverStreamScratch};
 
 use crate::nxv_store::segment::Entry;
 use crate::nxv_store::store::{KeepSet, Store, StoreConfig};

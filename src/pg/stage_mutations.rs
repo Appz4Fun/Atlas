@@ -113,6 +113,7 @@ pub(super) fn apply(tx: &mut Transaction<'_>, id: i64, mutation: &StepMutation) 
         KeepPar2File {file,sealed,complete}=>tx.execute("insert into par2_files(release_id,file_id,set_id,md5,md5_16k,size,name,crc32,bound,sealed,complete) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict(release_id,file_id) do update set set_id=excluded.set_id,md5=excluded.md5,md5_16k=excluded.md5_16k,size=excluded.size,name=excluded.name,crc32=excluded.crc32,bound=excluded.bound,sealed=excluded.sealed,complete=excluded.complete,creator=null",
             &[&id,&&file.file_id[..],&&file.set_id[..],&&file.md5[..],&&file.md5_16k[..],&i64::try_from(file.size).unwrap_or(i64::MAX),&t(&file.name),&file.crc32.map(i64::from),&i64::from(file.bound),&i64::from(*sealed),&i64::from(*complete)])?,
         SetPar2Creator {set_id,creator}=>tx.execute("update par2_files set creator=$3 where release_id=$1 and set_id=$2",&[&id,&&set_id[..],&t(creator)])?,
+        ClearUploadCandidates=>tx.execute("delete from upload_link_tried where release_id=$1",&[&id])?,
         VouchComplete=>tx.execute(VOUCH_COMPLETE,&[&id])?,
         DropPcCategory=>tx.execute("delete from release_category where release_id=$1",&[&id])?,
         // An unported result cannot be silently acknowledged. The worker

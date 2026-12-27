@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::super::segment::{self, day_name};
 use super::*;
-use nntp_xover_engine::container::{AlignedBytes, DATA_START, NxvBlockView, compress_block_to_cold, crc32};
+use nntp_rs::xover::container::{AlignedBytes, DATA_START, NxvBlockView, compress_block_to_cold, crc32};
 
 const RATE: u64 = 64 * 1024 * 1024;
 const CHUNK: usize = 1024 * 1024;

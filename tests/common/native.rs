@@ -395,7 +395,7 @@ impl Harness {
             let (map, entries) = store.segment_blocks(&group, start_ts, span_secs);
             let map = map.expect("committed NXV mapping");
             for entry in entries {
-                let view = nntp_xover_engine::container::NxvBlockView::from_mmap_slice(&map[entry.offset as usize..])
+                let view = nntp_rs::xover::container::NxvBlockView::from_mmap_slice(&map[entry.offset as usize..])
                     .expect("committed NXV block");
                 assert!(view.verify_body(), "committed NXV checksum");
                 if view.is_cold() {

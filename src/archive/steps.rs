@@ -790,13 +790,13 @@ fn finish_full(
         .filter(|n| naming::improves(release, n, naming_source))
         .map(|n| NameChange { display_name: Some(n), obfuscated: Some(release.is_obfuscated), source: name_source });
 
-    Ok(Outcome {
-        matched: stored || pw == super::Password::Yes,
-        writes,
-        name,
-        rerun: if stored { RERUN_ON_INNER_FILES } else { 0 },
-        ..Default::default()
-    })
+    // A hidden volume is recognizable to Link only after its listing commits, even without a rename.
+    let mut rerun = if stored { RERUN_ON_INNER_FILES } else { 0 };
+    if stored && source == SOURCE_PAR2 && files.len() == 1 && !is_par2(&files[0].filename) {
+        rerun |= crate::postprocess::step::mask(super::link::LINK_STEP);
+    }
+
+    Ok(Outcome { matched: stored || pw == super::Password::Yes, writes, name, rerun, ..Default::default() })
 }
 
 /// An archive's list kept in the raw store, and the list of an NZB it holds when that was kept too.
@@ -948,9 +948,23 @@ macro_rules! limits_from_enabled {
 /// The most PAR2 files the step reads a set from before it gives up on the release.
 const PAR2_TRIES: usize = 3;
 
+// A recovery slice can fill the probe prefix before the first description packet.
+fn probe_inventory(
+    prefix: &[u8],
+    read: impl FnOnce() -> Result<Option<par2::Inventory>, StepError>,
+) -> Result<par2::Inventory, StepError> {
+    let partial = par2::inventory(prefix);
+    if !partial.complete
+        && let Some(full) = read()?
+    {
+        return Ok(full);
+    }
+    Ok(partial)
+}
+
 /// A set's list as one PAR2 file gives it, from its first articles or its last. None: the file gave no list, its
 /// articles missing or not indexed.
-fn read_set(ctx: &mut StepCtx<'_>, file: &FileInfo) -> Result<Option<par2::Inventory>, StepError> {
+fn read_set(ctx: &mut StepCtx<'_>, file: &FileInfo, left: &mut usize) -> Result<Option<par2::Inventory>, StepError> {
     let is_base = select::classify(&file.filename) == Kind::Par2Base;
     // a volume can start with a recovery slice and end with the list: either end will do to start from
     let last = |ctx: &StepCtx<'_>| -> Result<Option<SegmentRef>, StepError> {
@@ -964,9 +978,13 @@ fn read_set(ctx: &mut StepCtx<'_>, file: &FileInfo) -> Result<Option<par2::Inven
         },
         None => return Ok(None),
     };
+    if *left == 0 {
+        return Ok(None);
+    }
+    *left -= 1;
     let Some(mut body) = fetch_one(ctx, &seg, &file.filename)? else { return Ok(None) };
     let mut inventory = par2::inventory(&body);
-    if !inventory.complete {
+    if !inventory.complete && *left > 0 {
         // a base's next article, or a volume's other end
         let next = if is_base {
             ctx.segments(file.id, &SegmentPick::First(2)).map_err(StepError::from_inventory)?.into_iter().last()
@@ -975,11 +993,12 @@ fn read_set(ctx: &mut StepCtx<'_>, file: &FileInfo) -> Result<Option<par2::Inven
         } else {
             last(ctx)?
         };
-        if let Some(next) = next.filter(|s| s.message_id != seg.message_id)
-            && let Some(more) = fetch_one(ctx, &next, &file.filename)?
-        {
-            body.extend(more);
-            inventory = par2::inventory(&body);
+        if let Some(next) = next.filter(|s| s.message_id != seg.message_id) {
+            *left -= 1;
+            if let Some(more) = fetch_one(ctx, &next, &file.filename)? {
+                body.extend(more);
+                inventory = par2::inventory(&body);
+            }
         }
     }
     Ok((!inventory.files.is_empty()).then_some(inventory))
@@ -1063,7 +1082,7 @@ impl Par2Step {
             if best.as_ref().is_some_and(|(_, set)| *set != stem) {
                 continue;
             }
-            let Some(inventory) = read_set(ctx, file)? else { continue };
+            let Some(inventory) = read_set(ctx, file, &mut 2)? else { continue };
             let complete = inventory.complete;
             if best.as_ref().is_none_or(|(b, _)| complete || inventory.files.len() > b.files.len()) {
                 best = Some((inventory, stem));
@@ -1608,7 +1627,9 @@ impl Step for ListStep {
                 }
                 Format::Par2 => {
                     // a PAR2 under another name: without a list, it cant replace the rows of one that had
-                    let inventory = par2::inventory(&body);
+                    let inventory = probe_inventory(&body, || {
+                        if head.probe { read_set(ctx, head.file, &mut left) } else { Ok(None) }
+                    })?;
                     if inventory.files.is_empty() {
                         continue;
                     }
@@ -1715,4 +1736,4 @@ impl Step for ListStep {
 
 #[cfg(test)]
 #[path = "steps_tests.rs"]
-mod tests;
+pub(crate) mod tests;
