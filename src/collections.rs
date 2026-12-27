@@ -296,8 +296,10 @@ impl<'g> Collections<'g> {
     }
 
     fn cleaned(&self, base: &str, release_name: &str) -> Option<Cleaned> {
-        // Only recovery filenames lose the volume number. Media volumes are separate posts.
-        static RECOVERY: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.vol-\d+\.par2(["\s]|$)"#));
+        // Normalize before choosing a group rule. In alt.binaries.cores a quoted
+        // .volNN+NN.par2 matches rule 183 while the base PAR2 and RARs reach
+        // rule 600. Stripping the volume from the captured name is too late.
+        static RECOVERY: LazyLock<Regex> = LazyLock::new(|| insensitive(r#"\.vol(?:-\d+|\d+\+\d+)\.par2(["\s]|$)"#));
         let normalized = RECOVERY.replace(base, ".par2$1");
         let base = normalized.as_ref();
         let counter = file_counter(base);
@@ -532,6 +534,46 @@ mod tests {
 
     fn numbered_set(files: i64, subject: impl Fn(i64) -> String) -> Vec<Article> {
         (1..=files).map(|n| art(&subject(n), "p <p@x>")).collect()
+    }
+
+    #[test]
+    fn cores_recovery_volumes_follow_the_archive_across_batches() {
+        let articles = numbered_set(178, |n| {
+            let suffix = match n {
+                1 => "par2".to_owned(),
+                2..=168 => format!("part{:03}.rar", n - 1),
+                _ => format!("vol{:03}+001.par2", n - 169),
+            };
+            format!(r#"Post - [{n:03}/178] - "ExampleFilename.{suffix}" yEnc (1/1)"#)
+        });
+        let group = "alt.binaries.cores";
+        let archive = group_articles(group, articles[..168].to_vec());
+        let recovery = group_articles(group, articles[168..].to_vec());
+        assert_eq!(archive.len(), 1);
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(archive.keys().next(), recovery.keys().next());
+        assert!(!is_complete(&archive.values().next().unwrap().articles));
+        let all = group_articles(group, articles.clone());
+        assert_eq!(all.len(), 1);
+        let release = all.values().next().unwrap();
+        assert_eq!(release.articles.len(), 178);
+        assert!(is_complete(&release.articles));
+
+        let mut reversed = articles;
+        reversed.push(art(r#"Post - [000/178] - "ExampleFilename.nzb" yEnc (1/1)"#, "p <p@x>"));
+        reversed.reverse();
+        let with_nzb = group_articles(group, reversed);
+        assert_eq!(with_nzb.len(), 1);
+        let release = with_nzb.values().next().unwrap();
+        assert_eq!(release.articles.len(), 179);
+        assert!(is_complete(&release.articles));
+    }
+
+    #[test]
+    fn cores_recovery_volumes_keep_short_prefix_poster_boundaries() {
+        let subject = r#"Post - [2/2] - "ExampleFilename.vol000+001.PAR2" yEnc (1/1)"#;
+        let releases = group_articles("alt.binaries.cores", vec![art(subject, "a"), art(subject, "b")]);
+        assert_eq!(releases.len(), 2);
     }
 
     #[test]
