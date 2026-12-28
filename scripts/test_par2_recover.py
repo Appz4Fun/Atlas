@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from par2_recover import MAGIC, md5, recover
+from par2_recover import MAGIC, decode, md5, recover
 
 
 def packet(sid, kind, body):
@@ -87,6 +87,13 @@ class Recovery(unittest.TestCase):
                         self.assertFalse(recover(self.root, "test", self.root)["verified"])
         finally:
             time.tzset()
+
+    def test_unpadded_crc(self):
+        data = self.article(5, b"c", 1).read_bytes()
+        self.assertIn(b"pcrc32=0", data)
+        short = data.replace(b"pcrc32=0", b"pcrc32=")
+        self.assertEqual(decode(short)[-1], b"c")
+        self.assertIsNone(decode(short.replace(b"pcrc32=", b"pcrc32=1")))
 
     def test_ambiguous(self):
         self.article(5, self.content[:6], 1)

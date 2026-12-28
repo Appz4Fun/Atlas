@@ -42,7 +42,7 @@ def decode(body):
             return
         start, end = map(int, pos.groups())
     tail = re.fullmatch(
-        rb"=yend size=(\d{1,9})(?: part=(\d{1,8}))?(?: pcrc32=([\da-fA-F]{8}))?(?: crc32=([\da-fA-F]{8}))?",
+        rb"=yend size=(\d{1,9})(?: part=(\d{1,8}))?(?: pcrc32=([\da-fA-F]{1,8}))?(?: crc32=([\da-fA-F]{1,8}))?",
         lines[-1],
     )
     if not tail or int(tail[2] or part) != part:
