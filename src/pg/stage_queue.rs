@@ -335,7 +335,7 @@ impl Queue {
                         tx.commit()?;return Ok(Settlement::Superseded);
                     }
                 if let crate::postprocess::step::StepMutation::PredbRead {revision}=mutation(write,claim.id,targets)?
-                    && let Err(error)=super::predb_cache::verify_read_in(&mut tx,*revision) {
+                    && let Err(error)=super::predb_cache::verify_read_in(&mut tx,revision) {
                         if error.downcast_ref::<super::predb_cache::StaleRead>().is_none() {return Err(error);}
                         clear_claim(&mut tx,claim,now)?;
                         tx.commit()?;return Ok(Settlement::Superseded);
@@ -344,6 +344,8 @@ impl Queue {
             for (_,write) in &applied.writes {
                 if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(super::outage::AttemptEnded.into());}
                 let mutation=mutation(write,claim.id,targets)?;
+                // Explorer reads were checked above, before applying any writes.
+                if matches!(mutation,crate::postprocess::step::StepMutation::PredbRead {..}) {continue;}
                 if let Some(locked)=&participants {super::stage_mutations::apply_observed(&mut tx,claim.id,mutation,locked)?;}
                 else {super::stage_mutations::apply(&mut tx,claim.id,mutation)?;}
             }

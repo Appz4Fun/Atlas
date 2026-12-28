@@ -45,7 +45,6 @@ pub(crate) struct Drain {
 #[derive(Default)]
 struct Retained {
     stage: Option<StageCounters>,
-    predb: Option<Arc<crate::pg::service_cache::predb::Counters>>,
 }
 struct StageCounters {
     stats: Arc<crate::postprocess::stats::Stats>,
@@ -56,7 +55,6 @@ struct StageCounters {
 }
 pub(crate) struct FinalCounters {
     pub(crate) stage: Option<Value>,
-    pub(crate) predb: Option<Value>,
 }
 impl FinalCounters {
     pub(crate) fn stage_value(
@@ -128,21 +126,6 @@ impl Drain {
         });
         Ok(())
     }
-    pub(super) fn retain_predb(
-        &self,
-        owner: &Arc<Owner>,
-        counters: Arc<crate::pg::service_cache::predb::Counters>,
-    ) -> Result<()> {
-        self.check(owner)?;
-        let mut retained = self.retained.lock().map_err(|_| anyhow::anyhow!("native service drain poisoned"))?;
-        let retained = retained.as_mut().ok_or_else(|| anyhow::anyhow!("native service drain already consumed"))?;
-        ensure!(
-            retained.predb.is_none() && !self.joined.load(Ordering::Acquire),
-            "native PreDB drain duplicate or ended registration"
-        );
-        retained.predb = Some(counters);
-        Ok(())
-    }
     // Only the explicit returned join path calls this. A coordinator panic is
     // not proof its raw descendant JoinHandles drained, so cannot acknowledge.
     pub(super) fn joined(&self) {
@@ -158,7 +141,6 @@ impl Drain {
             stage: retained.stage.map(|stage| {
                 FinalCounters::stage_values(&stage.stats, &stage.lanes, stage.budget, stage.walks, stage.enabled)
             }),
-            predb: retained.predb.map(|predb| predb.snapshot()),
         }))
     }
 }

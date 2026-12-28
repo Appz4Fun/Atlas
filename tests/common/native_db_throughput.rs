@@ -103,20 +103,11 @@ fn drain(f: &Fixture) {
 pub fn measure(paced: bool) {
     let f = Fixture::open_with_workers(300, Some(WORKERS));
     let mut observer = f.observer.get().unwrap();
-    // Production prepares the matcher before DB work. An unbuilt index
-    // makes every lookup transient, deferring the entire sample for 5 min.
-    f.runtime()
-        .owner
-        .with(|client| {
-            let mut tx = client.transaction()?;
-            assert!(matches!(
-                crate::pg::predb_cache::advance_in(&mut tx, 10)?,
-                crate::pg::predb_cache::BuildStatus::Ready(_)
-            ));
-            tx.commit()?;
-            Ok(())
-        })
-        .unwrap();
+    f.runtime().owner.with(|client| {
+client.batch_execute("create table explorer_predb_titles(id bigint primary key, title text, category text, size_bytes bigint, pre_at bigint, nuked bigint);
+create table explorer_predb_title_keys(key bigint,title_id bigint,primary key(key,title_id))")?;
+Ok(())
+}).unwrap();
     let workers = start(&f);
     let stamp = now() - 86400;
     save(&f, 0, WARMUP, stamp);

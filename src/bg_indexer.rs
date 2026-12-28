@@ -196,7 +196,7 @@ impl Stats {
     }
 
     pub(crate) fn retain_final_services(&mut self, services: crate::postprocess::native::FinalCounters, pool: u64) {
-        crate::metrics::report_service_counters(services.stage.as_ref(), services.predb.as_ref(), pool);
+        crate::metrics::report_service_counters(services.stage.as_ref(), pool);
         self.final_services = Some(services);
     }
 
@@ -243,13 +243,6 @@ impl Stats {
                 .map(|services| services.stage.as_ref().cloned().unwrap_or(serde_json::Value::Null))
                 .unwrap_or_else(|| crate::postprocess::native::stats_snapshot().unwrap_or(serde_json::Value::Null));
             map.insert("postprocess".into(), stage);
-            map.insert(
-                "predb".into(),
-                self.final_services
-                    .as_ref()
-                    .and_then(|services| services.predb.as_ref().cloned())
-                    .unwrap_or(serde_json::Value::Null),
-            );
         }
 
         if let Ok(bytes) = crate::postprocess::native::stats_json(&data) {
@@ -966,8 +959,7 @@ impl Scheduler {
         load["unsaved_headers"] = json!(self.ctx.pool.unsaved_headers());
         load["max_unsaved_headers"] = json!(self.ctx.pool.max_unsaved());
         stats.extra.insert("load".into(), load);
-        let live =
-            crate::metrics::Live { pool: self.ctx.pool.id(), stage: self.stage_shape.0, predb: self.stage_shape.3 };
+        let live = crate::metrics::Live { pool: self.ctx.pool.id(), stage: self.stage_shape.0 };
         crate::metrics::report_indexer(&stats.extra, stats.error_count, idle, live);
         stats.write("", &mode, true, idle);
     }

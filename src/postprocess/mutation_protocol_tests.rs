@@ -96,8 +96,6 @@ fn crc_predb_key_and_word_fields_keep_unsigned_and_signed_bits_and_nulls() {
         ),
         vec![i(7), i(9), i(4), Value::Null, Value::Null, i(1), i(100)]
     );
-    assert_eq!(fields(StepMutation::AddPredbInnerKey { key: -7 }, 8), vec![i(-7), i(8)]);
-    assert_eq!(fields(StepMutation::ClearPredbInnerKeys, 7), vec![i(7)]);
     let keys =
         crate::keys::Keys { account: Some(i64::MIN), host: Some(-1), file_crc: Some(i64::MAX), ..Default::default() };
     let values = fields(StepMutation::KeepReleaseKeys { keys }, 7);

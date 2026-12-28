@@ -675,6 +675,13 @@ mod tests {
         tx.commit().unwrap();
     }
 
+    fn seed_legacy_keys(c: &mut postgres::Client) -> i64 {
+        c.batch_execute(
+            "delete from ext_predb_title_keys; insert into ext_predb_title_keys select id,id from ext_predb_titles",
+        )
+        .unwrap();
+        c.query_one("insert into ext_predb_key_meta select 1,1,nextval('ext_predb_key_revision'),max(id),count(*),count(*) from ext_predb_titles returning revision",&[]).unwrap().get(0)
+    }
     #[test]
     fn dump_names_and_next_time() {
         assert!(is_dump_name("20261109T030000Z"));
@@ -862,12 +869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = target.pool.get().unwrap();
         pg_cache_fixture(&mut c);
-        let mut tx = c.transaction().unwrap();
-        assert!(matches!(
-            super::super::predb_cache::advance_in(&mut tx, 16).unwrap(),
-            super::super::predb_cache::BuildStatus::Ready(_)
-        ));
-        tx.commit().unwrap();
+        seed_legacy_keys(&mut c);
         let original: (i64, i64) = {
             let row = c.query_one("select revision,key_rows from ext_predb_key_meta", &[]).unwrap();
             (row.get(0), row.get(1))
@@ -908,12 +910,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = source.pool.get().unwrap();
         pg_cache_fixture(&mut c);
-        let mut tx = c.transaction().unwrap();
-        let restored_revision = match super::super::predb_cache::advance_in(&mut tx, 16).unwrap() {
-            super::super::predb_cache::BuildStatus::Ready(built) => built.revision,
-            _ => panic!("tiny source index must reach actual EOF"),
-        };
-        tx.commit().unwrap();
+        let restored_revision = seed_legacy_keys(&mut c);
         let dump = dump(&mut c, &dir.path().join("dumps"), 3, false).unwrap();
         for prior_calls in [0_i64, 32] {
             let target = super::super::testing::Schema::new().expect("explicit isolated PG required");
@@ -928,27 +925,20 @@ mod tests {
                 .unwrap();
             let prior_revision = prior.last().map(|row| row.get::<_, i64>(0)).unwrap_or(0);
             restore(&mut c, &dump, false).unwrap();
-            let mut tx = c.transaction().unwrap();
-            super::super::predb_cache::verify_read_in(&mut tx, restored_revision).unwrap();
-            tx.commit().unwrap();
+            assert_eq!(
+                c.query_one("select revision from ext_predb_key_meta", &[]).unwrap().get::<_, i64>(0),
+                restored_revision
+            );
             c.execute("update ext_predb_titles set title='Different.Title.2021-GRP' where id=1", &[]).unwrap();
-            let mut tx = c.transaction().unwrap();
-            let changed_revision = match super::super::predb_cache::advance_in(&mut tx, 16).unwrap() {
-                super::super::predb_cache::BuildStatus::Ready(built) => built.revision,
-                _ => panic!("tiny changed index must reach actual EOF"),
-            };
-            tx.commit().unwrap();
+            let changed_revision = seed_legacy_keys(&mut c);
             assert!(
                 changed_revision > restored_revision && changed_revision > prior_revision,
                 "completed change cannot reuse restored or prior revision"
             );
-            let mut tx = c.transaction().unwrap();
-            let stale = super::super::predb_cache::verify_read_in(&mut tx, restored_revision).unwrap_err();
-            assert!(
-                stale.downcast_ref::<super::super::predb_cache::StaleRead>().is_some(),
-                "stale lookup is rejected with the typed settlement refusal"
+            assert_ne!(
+                c.query_one("select revision from ext_predb_key_meta", &[]).unwrap().get::<_, i64>(0),
+                restored_revision
             );
-            tx.rollback().unwrap();
         }
     }
 

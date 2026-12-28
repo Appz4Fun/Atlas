@@ -261,8 +261,6 @@ pub(crate) enum WorkerCase {
     ArchiveCategory,
     Category,
     Held,
-    PredbOnly,
-    FeedHeld,
     Factory,
     FanoutFence,
     AssetReuse,
@@ -310,8 +308,6 @@ pub(crate) fn native_worker_parent(case: WorkerCase) {
         WorkerCase::ArchiveCategory => "worker-archive-category",
         WorkerCase::Category => "worker-loop",
         WorkerCase::Held => "worker-held",
-        WorkerCase::PredbOnly => "worker-predb",
-        WorkerCase::FeedHeld => "worker-feed",
         WorkerCase::Factory => "worker-factory",
         WorkerCase::FanoutFence => "worker-fanout-fence",
         WorkerCase::AssetReuse => "worker-asset-reuse",
@@ -328,9 +324,9 @@ pub(crate) fn native_worker_parent(case: WorkerCase) {
     assert_eq!(schema.rows(), kept, "native completion changed retained cache facts");
     assert_eq!(
         schema.client.query_one("select count(*) from releases", &[]).unwrap().get::<_, i64>(0),
-        if matches!(case, WorkerCase::PredbOnly | WorkerCase::Factory | WorkerCase::HeaderOnly) { 0 } else { 1 }
+        if matches!(case, WorkerCase::Factory | WorkerCase::HeaderOnly) { 0 } else { 1 }
     );
-    if matches!(case, WorkerCase::PredbOnly | WorkerCase::Factory | WorkerCase::HeaderOnly) {
+    if matches!(case, WorkerCase::Factory | WorkerCase::HeaderOnly) {
         assert_eq!(schema.client.query_one("select count(*) from pp_state", &[]).unwrap().get::<_, i64>(0), 0);
         assert_eq!(schema.client.query_one("select count(*) from pp_walks", &[]).unwrap().get::<_, i64>(0), 0);
     }
@@ -800,8 +796,6 @@ fn configured_cache_child() {
         "worker-loop" => crate::postprocess::native::worker_tests::run_category_loop(native.as_ref().unwrap()),
         "worker-fanout-fence" => crate::postprocess::native::worker_tests::run_fanout_fence(native.as_ref().unwrap()),
         "worker-factory" => crate::postprocess::native::run_factory_fixture(native.as_ref().unwrap()),
-        "worker-feed" => crate::postprocess::native::worker_tests::run_held_feed(native.as_ref().unwrap()),
-        "worker-predb" => crate::postprocess::native::worker_tests::run_predb_only(native.as_ref().unwrap()),
         "worker-held" => crate::postprocess::native::worker_tests::run_held_drain(native.as_ref().unwrap()),
         "database-runner" => crate::postprocess::native::run_category_fixture(native.as_ref().unwrap()),
         "network-runner" => crate::postprocess::native::run_network_fixture(native.as_ref().unwrap()),

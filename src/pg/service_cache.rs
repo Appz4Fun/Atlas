@@ -1,10 +1,7 @@
-//! Media/HTTP/PreDB commands use the original native owner session. No Pool,
+//! Media/HTTP commands use the original native owner session. No Pool,
 //! reconnect, SQLite fallback or provider call exists in this storage layer.
 
 pub(crate) mod details;
-pub(crate) mod predb;
-mod predb_late;
-pub(crate) use predb_late::LateReport;
 
 use super::indexer_runtime::{Owner, destination_identity};
 use crate::media::{resolve::Ids, store::TitleRow};
@@ -60,9 +57,6 @@ impl Cache {
         })
     }
 
-    pub(crate) fn predb_advance(&self, page_titles: u16) -> Result<super::predb_cache::BuildStatus> {
-        self.with(|tx| super::predb_cache::advance_in(tx, page_titles))
-    }
     pub(crate) fn title(&self, key: i64) -> Result<Option<TitleRow>> {
         self.with(|tx| title_in(tx, key))
     }

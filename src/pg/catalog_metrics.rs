@@ -140,14 +140,15 @@ impl Scan {
         view.before_query()?;
         // Select only fixed-size extents first. All strings and labels are
         // admitted before postgres decodes them, in the same RR snapshot.
-        let extents=view.tx.borrow_mut().query("select r.id,
+        let extents = view.tx.borrow_mut().query(
+            "select r.id,
             octet_length(r.group_name)::bigint,octet_length(coalesce(r.display_name,r.name))::bigint,
             coalesce(octet_length(p.category),0)::bigint,
-            coalesce(octet_length(case when p.release_id is not null then coalesce(f.key,t.source::text,'unknown') end),0)::bigint
+            coalesce(octet_length(case when p.release_id is not null then 'unknown'::text end),0)::bigint
             from releases r left join predb_match p on p.release_id=r.id
-            left join ext_predb_titles t on t.id=p.title_id left join ext_predb_feeds f on f.source=t.source
             where ($1::bigint is null or r.id>$1) and r.id<=$2 order by r.id limit $3",
-            &[&self.after,&self.high,&limit])?;
+            &[&self.after, &self.high, &limit],
+        )?;
         let mut expected = std::collections::BTreeMap::new();
         let mut owned = 65_536u64;
         for row in extents {
@@ -171,10 +172,9 @@ impl Scan {
             "select r.id,r.group_name,r.size,r.complete,r.parts,r.is_obfuscated,
             r.display_name is not null,r.name_source,coalesce(r.display_name,r.name),c.category,
             p.kind,p.category,p.title_id,
-            case when p.release_id is not null then coalesce(f.key,t.source::text,'unknown') end
+            case when p.release_id is not null then 'unknown'::text end
             from releases r left join release_category c on c.release_id=r.id
             left join predb_match p on p.release_id=r.id
-            left join ext_predb_titles t on t.id=p.title_id left join ext_predb_feeds f on f.source=t.source
             where r.id=any($1) order by r.id",
             &[&ids],
         )?;

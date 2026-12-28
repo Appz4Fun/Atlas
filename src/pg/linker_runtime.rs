@@ -142,7 +142,6 @@ pub(crate) fn failure_diagnostic(error: &anyhow::Error) -> String {
                 "native startup overview repair" => "startup_overview",
                 "native startup inferred repair" => "startup_inferred",
                 "native startup spotnet" => "startup_spotnet",
-                "native startup predb" => "startup_predb",
                 "native startup details" => "startup_details",
                 "native startup media counts" => "startup_media_counts",
                 "native media counts tick" => "media_counts_tick",
@@ -341,7 +340,6 @@ mod tests {
             ("native startup overview repair", "startup_overview"),
             ("native startup inferred repair", "startup_inferred"),
             ("native startup spotnet", "startup_spotnet"),
-            ("native startup predb", "startup_predb"),
             ("native startup details", "startup_details"),
             ("native startup media counts", "startup_media_counts"),
         ] {

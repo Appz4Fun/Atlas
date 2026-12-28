@@ -92,12 +92,8 @@ pub enum StepMutation {
         decoded: i64,
         crc32: u32,
     },
-    ClearPredbInnerKeys,
-    AddPredbInnerKey {
-        key: i64,
-    },
     PredbRead {
-        revision: i64,
+        revision: crate::pg::predb_cache::Snapshot,
     },
     XrefRead {
         generation: i64,
@@ -408,14 +404,10 @@ impl StepMutation {
                 super::result_v1_tags::ARCHIVE_STORE_SET_SEGMENT_CRC,
                 vec![release_id.into(), message_id.clone().into(), (*decoded).into(), i64::from(*crc32).into()],
             ),
-            Self::ClearPredbInnerKeys => ("delete from predb_inner_key where release_id=?1", vec![release_id.into()]),
-            Self::AddPredbInnerKey { key } => (
-                "insert or ignore into predb_inner_key(key,release_id) values(?1,?2)",
-                vec![(*key).into(), release_id.into()],
+            Self::PredbRead { revision } => (
+                "select ?1 as explorer_predb_snapshot",
+                vec![serde_json::to_string(revision).expect("serializable PreDB snapshot").into()],
             ),
-            Self::PredbRead { revision } => {
-                ("select revision from ext_predb_key_meta where singleton=1 and revision=?1", vec![(*revision).into()])
-            }
             Self::XrefRead { generation } => (
                 "select generation from linker_uploads where release_name=(select name from releases where id=?1) and generation=?2",
                 vec![release_id.into(), (*generation).into()],

@@ -144,7 +144,6 @@ pub fn report_errors(errors: u32) {
 pub struct Live {
     pub pool: u64,
     pub stage: bool,
-    pub predb: bool,
 }
 
 /// `extra` is what the indexer puts in stats.json beside its own totals.
@@ -160,9 +159,6 @@ pub fn report_indexer(extra: &Map<String, Value>, errors: u32, idle: bool, live:
     report_load(get("load"));
     if live.stage {
         report_stage(get("postprocess"), live.pool);
-    }
-    if live.predb {
-        report_predb(get("predb"), live.pool);
     }
     if let Some(titles) = get("media")["titles"].as_i64() {
         MEDIA_TITLES.set(&[], titles as f64);
@@ -231,42 +227,11 @@ fn report_stage_counters(stage: &Value, pool: u64) {
     }
 }
 
-fn report_predb(predb: &Value, pool: u64) {
-    if !predb.is_object() {
-        return;
-    }
-    PREDB_TITLES.set(&[], int(&predb["titles"]) as f64);
-    PREDB_FILE_BYTES.set(&[], int(&predb["file_bytes"]) as f64);
-    PREDB_LATE_BEHIND.set(&[], int(&predb["late_behind"]) as f64);
-    report_predb_counters(predb, pool);
-    let Some(sources) = predb["sources"].as_array() else { return };
-    for source in sources {
-        let Some(feed) = source["key"].as_str() else { continue };
-        let labels = [("feed", feed)];
-        PREDB_FEED_FAILURES.set(&labels, int(&source["failures"]) as f64);
-        PREDB_FEED_LAST_OK.set(&labels, int(&source["last_ok_at"]) as f64);
-        for (key, kind) in [("inserted", "inserted"), ("updated", "updated"), ("last_rows", "last")] {
-            PREDB_FEED_ROWS.set(&[("feed", feed), ("kind", kind)], int(&source[key]) as f64);
-        }
-    }
-}
-
-fn report_predb_counters(predb: &Value, pool: u64) {
-    for key in ["titles", "reruns", "overflow", "out_of_budget", "native_budget_pages", "errors"] {
-        if let Some(n) = predb["late"][key].as_u64() {
-            grow(&PREDB_LATE, &[("kind", key)], pool, n);
-        }
-    }
-}
-
 /// Final monotonic service events use the SAME pool generation/growth as the
 /// periodic report, without turning unavailable DB gauges into zero readings.
-pub fn report_service_counters(stage: Option<&Value>, predb: Option<&Value>, pool: u64) {
+pub fn report_service_counters(stage: Option<&Value>, pool: u64) {
     if let Some(stage) = stage {
         report_stage_counters(stage, pool);
-    }
-    if let Some(predb) = predb {
-        report_predb_counters(predb, pool);
     }
 }
 

@@ -137,7 +137,7 @@ mod tests {
             |c| c.postprocess.body_fetches_per_minute += 1,
             |c| c.archive.probe_files += 1,
             |c| c.naming.nfo_step = !c.naming.nfo_step,
-            |c| c.predb.poll_minutes += 1,
+            |c| c.predb.enabled = !c.predb.enabled,
             |c| c.category.foreign = !c.category.foreign,
             |c| c.media.opensubtitles.api_key = "private-test-key".into(),
         ];

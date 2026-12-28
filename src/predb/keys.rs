@@ -29,6 +29,7 @@ pub fn sha1_hex(t: &str) -> String {
 pub fn name_key(name: &str) -> i64 {
     key(&Sha1::digest(identity_key(name).as_bytes()))
 }
+#[cfg(test)]
 pub fn title_keys(title: &str) -> [i64; 3] {
     [name_key(title), key(&Md5::digest(title.as_bytes())), key(&Sha1::digest(title.as_bytes()))]
 }
@@ -39,14 +40,6 @@ pub fn hash_key(name: &str) -> Option<i64> {
     }
     u64::from_str_radix(&name[..16], 16).ok().map(|v| v as i64)
 }
-pub fn valid_title(t: &str) -> bool {
-    let n = t.chars().count();
-    (8..=255).contains(&n)
-        && t == t.trim()
-        && t.chars().any(char::is_alphabetic)
-        && !t.chars().any(|c| c.is_control() || matches!(c, '\\' | '/' | '|' | '"'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,21 +57,5 @@ mod tests {
         assert_eq!(hash_key("zz"), None);
         assert_eq!(hash_key(&"a".repeat(31)), None);
         assert_eq!(hash_key(&"z".repeat(32)), None);
-    }
-
-    #[test]
-    fn valid_title_table() {
-        assert!(valid_title("Good.Title-GRP"));
-        for t in [
-            "short",
-            "bad/slash.title-GRP",
-            "quo\"te.title-GRP",
-            "12345678",
-            "con\u{1}trol.title",
-            " padded.title-GRP ",
-        ] {
-            assert!(!valid_title(t), "{t}");
-        }
-        assert!(!valid_title(&"a".repeat(256)));
     }
 }

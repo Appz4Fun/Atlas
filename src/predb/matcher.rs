@@ -23,7 +23,7 @@ pub enum Kind {
     Hash = 3,
     InnerFile = 4,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct TitleRow {
     pub id: i64,
     pub title: String,
