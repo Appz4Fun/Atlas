@@ -9,9 +9,15 @@ can borrow spare connections when nobody is waiting and more than a quarter of
 the provider limit is free. After that grace period one background reader per
 provider can join the regular FIFO connection queue. It holds its turn through
 the transfer and releases it on success, failure or cancellation. No connection
-is set aside. With several providers Atlas prefers an available turn within the
-same fallback tier. The grace period bounds the initial deferral only. Earlier
-requests, provider response time, retries and outages still affect completion.
+is set aside. When several regular providers are busy, Atlas waits for the
+first one to offer a turn and a connection permit. It cancels the other waits
+before opening a socket or sending a request. Fallback providers remain last.
+The grace period bounds the initial deferral only. Earlier requests, provider
+response time, retries and outages still affect completion.
+
+If several logins hit a provider limit at once, Atlas reduces the connection
+count one permit at a time and keeps at least one permit available for recovery
+after cooldown.
 
 ## Sizing the network workers
 

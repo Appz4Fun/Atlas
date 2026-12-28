@@ -99,7 +99,7 @@ pub fn run_child(case: &str) {
             .spawn()
             .expect("start isolated native mixed child"),
     );
-    let benchmark = matches!(case, "paced" | "saturated");
+    let benchmark = case.starts_with("load") || matches!(case, "paced" | "saturated");
     let deadline = Instant::now() + Duration::from_secs(if benchmark { 600 } else { 90 });
     loop {
         if let Some(status) = child.0.try_wait().expect("observe native mixed child") {
@@ -110,7 +110,8 @@ pub fn run_child(case: &str) {
             }
             if benchmark {
                 let report = std::fs::read_to_string(home.path().join("throughput.json")).expect("benchmark report");
-                println!("native_db_throughput {case} {report}");
+                let label = if case.starts_with("load") { "native_load_throughput" } else { "native_db_throughput" };
+                println!("{label} {case} {report}");
             }
             return;
         }
@@ -383,3 +384,6 @@ pub fn wait(what: &str, mut ready: impl FnMut() -> bool) {
 
 #[path = "native_db_throughput.rs"]
 pub mod throughput;
+
+#[path = "native_load_throughput.rs"]
+pub mod load;

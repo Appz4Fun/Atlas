@@ -84,6 +84,17 @@ impl StepReads<'_> {
             work(&reads)
         })
     }
+    /// A pooled DB visit already proves the epoch and live owner lock at both
+    /// ends of its read-only transaction. Never queue a no-op behind ingest
+    /// while holding that reader. Without a shared snapshot, keep the original
+    /// owner check between Steps. Writes always require their own fence.
+    pub(crate) fn check_attempt(&self) -> Result<()> {
+        if self.snapshot.is_none() {
+            return self.owner.with(|_| Ok(()));
+        }
+        self.owner.check_accepting()
+    }
+
     /// The local article store of this owner's schema, if the process opened
     /// one. Found inside a read that already holds the owner, so construction
     /// never queues on it; no query at all while no store is open.
@@ -668,6 +679,22 @@ mod tests {
     }
 
     #[test]
+    fn database_step_checks_observe_stop_inside_a_proven_snapshot() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = runtime(&schema);
+        let before = runtime.owner.reader_reads();
+        let result = StepReads::database(&runtime.owner, |reads| {
+            reads.check_attempt()?;
+            runtime.owner.stop.store(true, std::sync::atomic::Ordering::Release);
+            reads.check_attempt()
+        });
+        assert_eq!(runtime.owner.reader_reads() - before, 1);
+        assert!(result.unwrap_err().is::<super::super::outage::AttemptEnded>());
+        assert_eq!(runtime.owner.failure(), None);
+        runtime.owner.close();
+    }
+
+    #[test]
     fn database_step_reads_refuse_results_after_owner_loses_exclusive_lock() {
         let Some(schema) = crate::pg::testing::Schema::new() else { return };
         let runtime = runtime(&schema);
@@ -683,6 +710,27 @@ mod tests {
         });
         assert!(finished, "the opening proof passed");
         assert!(result.is_err(), "the closing proof must reject the visit");
+        assert!(runtime.owner.failure().is_some());
+        runtime.owner.close();
+    }
+
+    #[test]
+    fn aborted_reader_refuses_a_handled_result_after_owner_lock_loss() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = runtime(&schema);
+        let mut finished = false;
+        let result = runtime.owner.with_optional_reader(|reader| {
+            let tx = reader.expect("reader session");
+            assert!(tx.batch_execute("select 1/0").is_err());
+            runtime.owner.with(|client| {
+                client.batch_execute("select pg_advisory_unlock_all()")?;
+                Ok(())
+            })?;
+            finished = true;
+            Ok(7)
+        });
+        assert!(finished, "the reader handled the statement error");
+        assert!(result.is_err(), "rollback must not bypass the closing proof");
         assert!(runtime.owner.failure().is_some());
         runtime.owner.close();
     }
@@ -759,7 +807,7 @@ mod tests {
         StepReads::database(&runtime.owner, |reads| {
             assert!(reads.snapshot.is_none());
             assert_eq!(reads.probe_moviehash(1)?, None);
-            runtime.owner.with(|_| Ok(()))
+            reads.check_attempt()
         })
         .unwrap();
         assert_eq!(runtime.owner.reader_reads(), 0);

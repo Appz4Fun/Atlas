@@ -388,6 +388,14 @@ impl Owner {
         })
     }
 
+    /// Cooperative cancellation only. This grants no authority to read or write.
+    pub(super) fn check_accepting(&self) -> Result<()> {
+        if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
+            return Err(AttemptEnded.into());
+        }
+        Ok(())
+    }
+
     /// A database visit can share the two reader proofs across many Steps. Never
     /// run the whole visit under the owner mutex: Steps take their own owner turns.
     #[track_caller]
@@ -398,17 +406,13 @@ impl Owner {
         let (Some(pool), Some(epoch)) = (self.readers.get(), self.epoch.as_ref()) else {
             return work(None);
         };
-        if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
-            return Err(AttemptEnded.into());
-        }
+        self.check_accepting()?;
         let Ok(mut client) = pool.get_before(std::time::Instant::now() + READER_WAIT) else {
             return work(None);
         };
         let caller = caller_diagnostic();
         let result = (|| {
-            if !self.accepting.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
-                return Err(AttemptEnded.into());
-            }
+            self.check_accepting()?;
             let mut tx = client
                 .build_transaction()
                 .isolation_level(postgres::IsolationLevel::RepeatableRead)
@@ -433,6 +437,16 @@ impl Owner {
                 // abort, on the snapshot the opening proof was taken on. On prod this ended the whole attempt.
                 Err(error) if is_aborted_transaction(&error) => {
                     tx.rollback()?;
+                    // Still require the live lock. Prove it on the same reader in a fresh
+                    // transaction, without replaying work or acquiring another session.
+                    let mut proof = client
+                        .build_transaction()
+                        .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                        .read_only(true)
+                        .start()?;
+                    proof.batch_execute(&format!("set local statement_timeout = '{READER_PROOF_TIMEOUT}'"))?;
+                    epoch.verify_reader(&mut proof)?;
+                    proof.commit()?;
                     Ok(value)
                 }
                 Err(error) => Err(error),
