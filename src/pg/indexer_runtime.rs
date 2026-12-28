@@ -13,6 +13,7 @@ use crate::indexer::{Db, PgWriteLimits, shared_postgres_db};
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Profile {
     opaque_yenc_groups: Vec<String>,
+    named_yenc_groups: Vec<String>,
     remux_tiers_only: bool,
     storage: super::StorageConfig,
     headers: HeaderStoreConfig,
@@ -39,6 +40,10 @@ impl Profile {
         ensure!(
             config.opaque_yenc_groups == self.opaque_yenc_groups,
             "restart the indexer after changing opaque_yenc_groups"
+        );
+        ensure!(
+            config.named_yenc_groups == self.named_yenc_groups,
+            "restart the indexer after changing named_yenc_groups"
         );
         ensure!(
             config.remux_tiers_only == self.remux_tiers_only,
@@ -691,6 +696,7 @@ impl Runtime {
         let owner = Arc::new(owner);
         let mut db = crate::indexer::owned_postgres_db(db, owner.clone(), PgWriteLimits::default())?;
         db.opaque_yenc_groups.clone_from(&config.opaque_yenc_groups);
+        db.named_yenc_groups.clone_from(&config.named_yenc_groups);
         db.remux_tiers_only = config.remux_tiers_only;
         if let Some(n) =
             config.native_helper_writers.filter(|&n| n > 0).map(|n| n.min(super::ingest::HELPER_WRITERS_MOST))
@@ -718,6 +724,7 @@ impl Runtime {
                 storage,
                 headers,
                 opaque_yenc_groups: config.opaque_yenc_groups.clone(),
+                named_yenc_groups: config.named_yenc_groups.clone(),
                 remux_tiers_only: config.remux_tiers_only,
             },
             owner,

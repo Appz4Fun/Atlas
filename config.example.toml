@@ -8,6 +8,8 @@ remux_tiers_only = false
 # Exact groups for rotating quoted tokens. One capped BODY per matching segment.
 # Restart after changing. Leave empty for overview-only assembly.
 opaque_yenc_groups = []
+# Remux mode only. One BODY per bare 32-hex subject in these groups. Restart required.
+named_yenc_groups = []
 index_mode = "backfill"
 auto_run_compact = false
 max_unsaved_headers = 500000
