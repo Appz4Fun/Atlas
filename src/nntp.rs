@@ -1340,7 +1340,7 @@ impl Conn {
                 self.server
             )));
         }
-        let message = self.request(Operation::Xzver, Some(&format!("{start}-{end}"))).await?;
+        self.request(Operation::Xzver, Some(&format!("{start}-{end}"))).await?;
         self.read_overview_body("", 0, u64::MAX - 1).await
     }
 
