@@ -1,5 +1,5 @@
 //! Rotating subjects and posters provide no cross-article identity. Only join
-//! a validated multipart yEnc layout with the same opaque name in this group.
+//! a validated multipart yEnc layout with the same name in this group.
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use crate::parser::{Article, Release};
 static SUBJECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^"([A-Za-z0-9]{10,64})" yEnc \(([0-9]{1,8})/([0-9]{1,8})\)$"#).unwrap());
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^=ybegin part=([0-9]+) total=([0-9]+) line=[0-9]+ size=([0-9]+) name=([A-Za-z0-9]{10,64})(\.vol[0-9]+\+[0-9]+\.par2)?\r?\n=ypart begin=([0-9]+) end=([0-9]+)$").unwrap()
+    Regex::new(r"^=ybegin part=([0-9]+) total=([0-9]+) line=[0-9]+ size=([0-9]+) name=([^\r\n]+)\r?\n=ypart begin=([0-9]+) end=([0-9]+)$").unwrap()
 });
 
 fn mixed(token: &str) -> bool {
@@ -28,15 +28,24 @@ fn candidate(subject: &str) -> Option<(i64, i64)> {
     ((2..=crate::parser::MAX_PARTS).contains(&total) && (1..=total).contains(&part)).then_some((part, total))
 }
 
-fn identity(group: &str, (part, total): (i64, i64), body: &[u8]) -> Option<String> {
+struct Layout<'a> {
+    name: &'a str,
+    part: i64,
+    total: i64,
+    size: i64,
+    stride: i64,
+}
+
+fn layout(body: &[u8]) -> Option<Layout<'_>> {
     let prefix = &body[..body.len().min(512)];
     let end = prefix.iter().enumerate().filter(|(_, b)| **b == b'\n').nth(1)?.0;
     let m = HEADER.captures(std::str::from_utf8(&prefix[..end]).ok()?.trim_end_matches('\r'))?;
     let number = |i: usize| m[i].parse::<i64>().ok();
-    if number(1)? != part || number(2)? != total || !mixed(&m[4]) {
+    let (part, total) = (number(1)?, number(2)?);
+    if !(2..=crate::parser::MAX_PARTS).contains(&total) || !(1..=total).contains(&part) {
         return None;
     }
-    let (size, start, last) = (number(3)?, number(6)?, number(7)?);
+    let (size, start, last) = (number(3)?, number(5)?, number(6)?);
     if start < 1 || last < start || last > size {
         return None;
     }
@@ -48,9 +57,29 @@ fn identity(group: &str, (part, total): (i64, i64), body: &[u8]) -> Option<Strin
     {
         return None;
     }
-    let name = &m[4];
-    let suffix = m.get(5).map_or("", |s| s.as_str());
-    Some(format!("{:x}", Sha256::digest(format!("opaque-yenc-v1\0{group}\0{name}{suffix}\0{size}\0{stride}\0{total}"))))
+    Some(Layout { name: m.get(4)?.as_str(), part, total, size, stride })
+}
+
+fn identity(group: &str, counter: (i64, i64), body: &[u8]) -> Option<String> {
+    static TOKEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^([A-Za-z0-9]{10,64})(?:\.vol[0-9]+\+[0-9]+\.par2)?$").unwrap());
+    let Layout { name, part, total, size, stride } = layout(body)?;
+    if (part, total) != counter || !mixed(&TOKEN.captures(name)?[1]) {
+        return None;
+    }
+    Some(format!("{:x}", Sha256::digest(format!("opaque-yenc-v1\0{group}\0{name}\0{size}\0{stride}\0{total}"))))
+}
+
+fn named_layout(body: &[u8]) -> Option<Layout<'_>> {
+    let file = layout(body)?;
+    let name = file.name;
+    (name.len() <= 200
+        && name.trim() == name
+        && name.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
+        && !name.contains(['/', '\\', '"'])
+        && name.to_ascii_lowercase().ends_with(".mkv")
+        && crate::remux::matches(name))
+    .then_some(file)
 }
 
 fn append(
@@ -79,14 +108,18 @@ pub(super) async fn resolve(
     group: &str,
     headers: Vec<Overview>,
     stop: &AtomicBool,
+    quoted: bool,
+    named: bool,
 ) -> Result<(Vec<Overview>, Vec<Release>)> {
     let mut normal = Vec::new();
     let mut files = std::collections::BTreeMap::new();
     for h in headers {
-        let Some(counter) = candidate(&h.subject) else {
+        let counter = if quoted { candidate(&h.subject) } else { None };
+        let bare = named && h.subject.len() == 32 && h.subject.bytes().all(|b| b.is_ascii_hexdigit());
+        if counter.is_none() && !bare {
             normal.push(h);
             continue;
-        };
+        }
         // Bound both pool admission and wire time while holding unsaved room.
         // Fail the slice on transient failures so its cursor cannot skip a part.
         let read = pool.fetch_control_lines(&h.message_id);
@@ -105,11 +138,34 @@ pub(super) async fn resolve(
             Ok(Err(e)) if crate::nntp::says_absent(&e) => None,
             _ => bail!("opaque yEnc lookup failed for article {} in {group}", h.number),
         };
-        if let Some(key) = body.as_deref().and_then(|b| identity(group, counter, b)) {
-            append(&mut files, key, h.into_article(), counter);
-        } else {
+        let Some(body) = body else {
             normal.push(h);
+            continue;
+        };
+        if let Some(counter) = counter {
+            if let Some(key) = identity(group, counter, &body) {
+                append(&mut files, key, h.into_article(), counter);
+                continue;
+            }
+        } else if let Some(Layout { name, part, total, size, stride }) = named_layout(&body) {
+            let digest = Sha256::digest(format!("{group}\0{name}\0{size}\0{stride}\0{total}"));
+            let key = format!("named-yenc:{digest:x}");
+            let file = files.entry(key.clone()).or_insert_with(|| Release {
+                name: name.into(),
+                display_name: Some(name.into()),
+                collection: Some(key),
+                ..Default::default()
+            });
+            let mut article = h.into_article();
+            article.filename = Some(name.into());
+            article.release_name = Some(name.into());
+            article.part = Some(part);
+            article.total_parts = Some(total);
+            file.size += article.bytes;
+            file.articles.push(article);
+            continue;
         }
+        normal.push(h);
     }
     Ok((normal, files.into_values().collect()))
 }
@@ -131,15 +187,29 @@ mod tests {
 
     #[test]
     fn opaque_reads_drain_the_response_and_join_across_slices() {
-        mock_slice(false);
+        mock_slice(false, false);
     }
 
     #[test]
     fn opaque_stop_aborts_slice_before_second_body() {
-        mock_slice(true);
+        mock_slice(true, false);
     }
 
-    fn mock_slice(cancel: bool) {
+    const NAME: &str = "Example.2024.2160p.BluRay.REMUX-FraMeSToR.mkv";
+
+    #[test]
+    fn bare_hex_subjects_use_named_parts_without_overview_counters() {
+        mock_slice(false, true);
+        for bad in ["../", "WEB-DL.", "x265.", " ", "\t"] {
+            assert!(named_layout(header(1, 2, 800000, &format!("{bad}{NAME}")).as_bytes()).is_none());
+        }
+        for bad in ["FraMeSToR", "2160p", "REMUX", ".mkv"] {
+            assert!(named_layout(header(1, 2, 800000, &NAME.replace(bad, "")).as_bytes()).is_none());
+        }
+        assert!(named_layout(header(2, 3, 800000, NAME).as_bytes()).is_none());
+    }
+
+    fn mock_slice(cancel: bool, named: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -166,9 +236,11 @@ mod tests {
                         if cancel {
                             signal.store(true, Ordering::Release);
                         }
+                        let number = if named { 3 - part } else { part };
+                        let file = if named { NAME } else { "aBCdEFgh123" };
                         format!(
                             "222 ok\r\n{}..stuffed\r\n=yend size=1\r\n.\r\n",
-                            header(part, 2, 800000, "aBCdEFgh123")
+                            header(number, 2, 800000, file)
                         )
                     } else {
                         "500 unknown\r\n".into()
@@ -183,19 +255,26 @@ mod tests {
             let pool = Pool::new(&[server]);
             let mut rows = Vec::new();
             let overview = |part| Overview {
-                subject: format!("\"zAbCdeFgH{part}\" yEnc ({part}/2)"),
+                subject: if named { format!("{part:032x}") } else { format!("\"zAbCdeFgH{part}\" yEnc ({part}/2)") },
                 message_id: format!("<p{part}@example.invalid>"),
                 ..Default::default()
             };
+            if named {
+                let input = vec![overview(1)];
+                let (rest, rows) = resolve(&pool, "example", input, &stop, true, false).await.unwrap();
+                assert_eq!(rest.len(), 1);
+                assert!(rows.is_empty());
+            }
             if cancel {
                 let headers = vec![overview(1), overview(2)];
-                assert!(resolve(&pool, "example", headers, &stop).await.is_err());
+                assert!(resolve(&pool, "example", headers, &stop, true, false).await.is_err());
                 drop(pool);
                 task.await.unwrap();
                 return;
             }
             for part in 1..=2 {
-                let (rest, mut releases) = resolve(&pool, "example", vec![overview(part)], &stop).await.unwrap();
+                let (rest, mut releases) =
+                    resolve(&pool, "example", vec![overview(part)], &stop, !named, named).await.unwrap();
                 assert!(rest.is_empty());
                 rows.push(releases.pop().unwrap());
             }
@@ -203,7 +282,14 @@ mod tests {
             assert!(rows[0].collection.is_some());
             assert_eq!(rows[0].collection, rows[1].collection);
             assert_eq!(rows[0].articles[0].filename, rows[1].articles[0].filename);
-            assert_eq!(rows[1].articles[0].part, Some(2));
+            if named {
+                assert_eq!(rows[0].display_name.as_deref(), Some(NAME));
+                assert_eq!(rows[0].articles[0].part, Some(2));
+                assert_eq!(rows[1].articles[0].part, Some(1));
+                assert_eq!(crate::remux::retain(&mut rows), 0);
+            } else {
+                assert_eq!(rows[1].articles[0].part, Some(2));
+            }
         });
     }
 

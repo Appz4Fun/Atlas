@@ -74,6 +74,7 @@ Run `./target/release/atlas` for the web service. Open the configured address in
 | Key | Default | Meaning |
 |---|---|---|
 | `usenet_servers` | | List of servers. See [Server fields](#server-fields-usenet_servers). |
+| `named_yenc_groups` | `[]` | Exact groups for bare hexadecimal subjects in remux mode. |
 | `opaque_yenc_groups` | `[]` | Exact group names for [rotating multipart subjects](#rotating-multipart-subjects). |
 | `remux_tiers_only` | `false` | [Index tier 1 and 2 remuxes](#tier-1-and-2-remuxes) and limit local storage age. |
 | `groups` | `[]` | Newsgroups to index. |
@@ -109,6 +110,14 @@ and slow indexing. Transient read failures stop the slice for retry.
 Atlas matches the group, opaque yEnc filename, file size, segment count and byte
 layout. It keeps files separate until post-processing verifies PAR2 membership.
 Missing or unsupported headers use ordinary subject handling.
+
+For bare 32-digit hexadecimal subjects without part counters, set
+`named_yenc_groups = ["alt.binaries.example"]` with `remux_tiers_only = true`
+and restart. This separate opt-in has the same BODY cost for every matching
+subject, including unrelated posts. Atlas takes part numbers from validated
+yEnc byte ranges and requires a stable qualifying MKV filename within one
+group. It cannot join rotating filenames by size alone. Neither setting
+adds groups or replays past articles.
 
 ### Tier 1 and 2 remuxes
 

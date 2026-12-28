@@ -383,6 +383,7 @@ const MAX_BATCH: usize = 32;
 #[derive(Clone)]
 pub struct Db {
     pub(crate) opaque_yenc_groups: Vec<String>,
+    pub(crate) named_yenc_groups: Vec<String>,
     pub(crate) remux_tiers_only: bool,
     conn: Arc<MainConnection>,
     native: Option<crate::pg::ingest::Native>,
@@ -470,6 +471,7 @@ pub fn shared_postgres_db(
     }
     Ok(Db {
         opaque_yenc_groups: Vec::new(),
+        named_yenc_groups: Vec::new(),
         remux_tiers_only: false,
         conn: Arc::new(MainConnection::Postgres(pool.clone())),
         native: Some(crate::pg::ingest::Native::new(pool, limits)?),
@@ -2734,12 +2736,13 @@ async fn parse_and_save(
     crate::profile::SLICES.add(1);
     crate::profile::HEADERS.add(articles as u64);
 
-    let (headers, verified) =
-        if db.opaque_yenc_groups.iter().any(|g| g == group) && !crate::filters::group_blocked(group) {
-            opaque::resolve(pool, group, headers, stop).await?
-        } else {
-            (headers, Vec::new())
-        };
+    let quoted = db.opaque_yenc_groups.iter().any(|g| g == group);
+    let named = db.remux_tiers_only && db.named_yenc_groups.iter().any(|g| g == group);
+    let (headers, verified) = if (quoted || named) && !crate::filters::group_blocked(group) {
+        opaque::resolve(pool, group, headers, stop, quoted, named).await?
+    } else {
+        (headers, Vec::new())
+    };
     // parsing is cpu work, keep it off the async threads
     let t = std::time::Instant::now();
     let parsing = {
@@ -3101,6 +3104,7 @@ mod tests {
         );
         let db = Db {
             opaque_yenc_groups: Vec::new(),
+            named_yenc_groups: Vec::new(),
             remux_tiers_only: false,
             conn: Arc::new(MainConnection::Postgres(pg.clone())),
             native: Some(crate::pg::ingest::Native::new(pg, PgWriteLimits::default()).unwrap()),
