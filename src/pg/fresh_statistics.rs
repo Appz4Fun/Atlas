@@ -348,7 +348,6 @@ pub(crate) struct NativeStatistics {
     pub window: Window,
     pub pace: crate::web_pending::NativePace,
     pub catalog: crate::web_stats::NativeCatalog,
-    pub predb: crate::web_stats::NativePredb,
     pub now: f64,
     pub live_owner: bool,
 }
@@ -360,7 +359,7 @@ struct Observation {
 }
 impl super::fresh_reader::ReadView<'_> {
     pub(crate) fn live_statistics(&self) -> Result<NativeStatistics> {
-        use crate::web_stats::{NativeCatalog, NativeFeed, NativePredb};
+        use crate::web_stats::NativeCatalog;
         self.before_query()?;
         let owner = super::fresh_live::RuntimeObservation::read_in(&mut *self.tx.borrow_mut())?;
         let now = self.statistics_clock()?;
@@ -485,56 +484,8 @@ impl super::fresh_reader::ReadView<'_> {
                 && catalog.bytes >= 0,
             "invalid native catalog statistics"
         );
-        self.before_query()?;
-        let row=self.tx.borrow_mut().query_one("select count(*),case when (select value from ext_predb_meta where key='late_after_id') is not null
-            then count(*) filter(where id>(select value from ext_predb_meta where key='late_after_id')) else null::bigint end from ext_predb_titles",&[])?;
-        let titles: i64 = row.try_get(0)?;
-        let behind: Option<i64> = row.try_get(1)?;
-        ensure!(
-            titles >= 0 && behind.is_none_or(|behind| (0..=titles).contains(&behind)),
-            "invalid retained PreDB statistics"
-        );
-        self.before_query()?;
-        let extent=self.tx.borrow_mut().query_one("select count(*),coalesce(sum(octet_length(key)::bigint+coalesce(octet_length(last_error),0)::bigint),0)::bigint from ext_predb_feeds where failures>0",&[])?;
-        let count: i64 = extent.try_get(0)?;
-        let bytes: i64 = extent.try_get(1)?;
-        ensure!(count >= 0 && bytes >= 0, "negative native feed extent");
-        let overhead = (count as u64)
-            .checked_mul(1024)
-            .and_then(|n| n.checked_add(4096))
-            .context("native feed row extent overflow")?;
-        self.admit_owned(
-            (bytes as u64)
-                .checked_mul(32)
-                .and_then(|n| n.checked_add(overhead))
-                .context("native feed display extent overflow")?,
-        )?;
-        self.before_query()?;
-        let rows = self.tx.borrow_mut().query(
-            "select key,failures,last_ok_at,last_error from ext_predb_feeds where failures>0 order by source",
-            &[],
-        )?;
-        ensure!(rows.len() as i64 == count, "native feed inventory changed");
-        let feeds = rows
-            .into_iter()
-            .map(|row| {
-                Ok(NativeFeed {
-                    key: row.try_get(0)?,
-                    failures: row.try_get(1)?,
-                    last_ok: row.try_get(2)?,
-                    error: row.try_get(3)?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
         self.verify_runtime(owner.as_ref())?;
-        Ok(NativeStatistics {
-            window,
-            pace,
-            catalog,
-            predb: NativePredb { titles, behind, feeds },
-            now: now as f64,
-            live_owner: owner.is_some(),
-        })
+        Ok(NativeStatistics { window, pace, catalog, now: now as f64, live_owner: owner.is_some() })
     }
     fn metric_frame(&self, id: i64, extent: (i64, i64)) -> Result<Vec<Raw>> {
         use postgres::fallible_iterator::FallibleIterator;
@@ -788,7 +739,6 @@ mod pg_observation_tests {
             assert_eq!(facts.catalog.bytes, 123);
             assert!(facts.window.now.is_none() && facts.window.computed.is_none());
             assert!(facts.pace.measured().is_none());
-            assert_eq!(facts.predb.behind, None);
             let fragment = crate::web_stats::native_live_from_facts(&facts);
             assert!(
                 fragment.contains("LIVE OWNER UNAVAILABLE")
@@ -802,7 +752,7 @@ mod pg_observation_tests {
             );
         }
         // Offline is an observation state, not permission to hide broken SQL.
-        client.batch_execute("alter table ext_predb_titles rename to unavailable_predb_titles").unwrap();
+        client.batch_execute("alter table predb_match rename to unavailable_predb_match").unwrap();
         let view = ReadView::open(
             &mut client,
             &schema.name,
@@ -863,33 +813,6 @@ mod pg_observation_tests {
             let facts = view.live_statistics().unwrap();
             assert!(!facts.window.computed.as_ref().unwrap().rates.series.contains_key("atlas_articles_total"));
             assert_eq!(facts.catalog.total, 0, "fresh empty catalog is an actual SQL result");
-        }
-        runtime.owner.with(|owner|{
-            owner.execute("insert into ext_predb_titles(id,title,source,added_at) values(1,'Cursor.First.Example',1,1),(2,'Cursor.Second.Example',1,1)",&[])?;
-            owner.execute("delete from ext_predb_meta where key='late_after_id'",&[])?;Ok(())
-        }).unwrap();
-        {
-            let view = ReadView::open(
-                &mut client,
-                &schema.name,
-                Budget { rows: 100, bytes: 64 * 1024 * 1024 },
-                Instant::now() + Duration::from_secs(10),
-            )
-            .unwrap();
-            assert_eq!(view.live_statistics().unwrap().predb.behind, None, "absent cursor is not a zero backlog");
-        }
-        for (cursor, want) in [(None, None), (Some(0i64), Some(2i64)), (Some(1), Some(1)), (Some(2), Some(0))] {
-            runtime.owner.with(|owner|{owner.execute("insert into ext_predb_meta(key,value) values('late_after_id',$1) on conflict(key) do update set value=excluded.value",&[&cursor])?;Ok(())}).unwrap();
-            let view = ReadView::open(
-                &mut client,
-                &schema.name,
-                Budget { rows: 100, bytes: 64 * 1024 * 1024 },
-                Instant::now() + Duration::from_secs(10),
-            )
-            .unwrap();
-            let facts = view.live_statistics().unwrap();
-            assert_eq!(facts.predb.titles, 2);
-            assert_eq!(facts.predb.behind, want, "actual nullable cursor must retain its meaning");
         }
         std::thread::sleep(Duration::from_secs(31));
         crate::metrics::names::ARTICLES.inc(&[("group", group)], 42);

@@ -880,17 +880,6 @@ pub(crate) struct NativeCatalog {
     pub obfuscated: i64,
     pub bytes: i64,
 }
-pub(crate) struct NativeFeed {
-    pub key: String,
-    pub failures: i64,
-    pub last_ok: Option<i64>,
-    pub error: Option<String>,
-}
-pub(crate) struct NativePredb {
-    pub titles: i64,
-    pub behind: Option<i64>,
-    pub feeds: Vec<NativeFeed>,
-}
 
 pub(crate) fn native_live_from_facts(facts: &crate::pg::fresh_statistics::NativeStatistics) -> String {
     let w = &facts.window;
@@ -916,37 +905,13 @@ pub(crate) fn native_live_from_facts(facts: &crate::pg::fresh_statistics::Native
         ]
         .concat()
     );
-    let mut feeds = String::new();
-    for feed in &facts.predb.feeds {
-        let _ = write!(
-            feeds,
-            "<tr><td>{}</td><td class=\"num\">{}</td><td>{}</td><td class=\"name dim\">{}</td></tr>",
-            escape(&feed.key),
-            feed.failures,
-            feed.last_ok.map(|at| ago(at as f64, now)).unwrap_or_else(|| "never".into()),
-            escape(feed.error.as_deref().unwrap_or(""))
-        );
-    }
-    let feed_table = if feeds.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<div class=\"table-wrap\"><table><thead><tr><th>Feed failing</th><th>In a row</th><th>Last answered</th><th>Error</th></tr></thead><tbody>{feeds}</tbody></table></div>"
-        )
-    };
     let predb = format!(
-        "<h2>PreDB</h2><div class=\"stat-grid\">{}{}{}</div>{feed_table}",
-        tile("PreDB titles", &thousands(facts.predb.titles), "retained PostgreSQL cache"),
+        "<h2>PreDB</h2><div class=\"stat-grid\">{}</div>",
         tile(
             "Matched an hour",
             &opt(w.per_minute("atlas_predb_matches_total", |_| true).map(|rate| rate * 60.0)),
             "releases matched to a title"
         ),
-        tile(
-            "Titles to look at",
-            &facts.predb.behind.map(thousands).unwrap_or_else(|| "–".into()),
-            "the recorded late matcher's backlog"
-        )
     );
     let offline = if facts.live_owner {
         ""

@@ -15,13 +15,11 @@ fn final_service_counters_survive_the_later_index_stop_write() {
     let mut stats = Stats::new();
     let queue = crate::metrics::names::STAGE_QUEUE.rows();
     let walk = crate::metrics::names::STAGE_WALK.rows();
-    let predb = crate::metrics::names::PREDB_TITLES.rows();
-    stats.retain_final_services(crate::postprocess::native::FinalCounters { stage: Some(stage), predb: None }, 91);
+    stats.retain_final_services(crate::postprocess::native::FinalCounters { stage: Some(stage) }, 91);
     assert_eq!(crate::metrics::names::STAGE_QUEUE.rows(), queue);
     assert_eq!(crate::metrics::names::STAGE_WALK.rows(), walk);
-    assert_eq!(crate::metrics::names::PREDB_TITLES.rows(), predb, "counter-only drain must not zero gauges");
     let before = crate::metrics::render();
-    crate::metrics::report_service_counters(stats.final_services.as_ref().unwrap().stage.as_ref(), None, 91);
+    crate::metrics::report_service_counters(stats.final_services.as_ref().unwrap().stage.as_ref(), 91);
     assert_eq!(crate::metrics::render(), before, "same pool total must be counted once");
     stats.write("", "backfill", false, true);
     // index() performs this later write after supervisor/observer shutdown.

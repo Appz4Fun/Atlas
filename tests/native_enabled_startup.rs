@@ -196,13 +196,13 @@ fn normal_binary_starts_configured_native_services_without_disabling_them() {
             .as_ref()
             .is_some_and(|row| row.get::<_, bool>(0) && row.get::<_, Option<i64>>(1).is_some_and(|mask| mask != 0));
         let names = thread_names(runner.0.id());
+        assert_eq!(lane_count(&names, "atlas-native-predb-feed"), 0);
         let lanes = [
             "atlas-native-db-0",
             "atlas-native-net-0",
             "atlas-native-cache",
             "atlas-native-details",
             "atlas-native-inferred",
-            "atlas-native-predb-feed",
         ]
         .iter()
         .all(|name| lane_count(&names, name) >= 1)

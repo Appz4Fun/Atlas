@@ -491,45 +491,32 @@ These go in a `naming` object:
 
 ### PreDB
 
-Atlas can match releases against titles from public feeds. Enable polling in `config.toml`.
+NZB Explorer owns feed ingestion and indexing. Atlas reads its PostgreSQL title
+and key tables only while matching a release. It does no feed polling, history
+import or late-match scan. Existing source and polling settings are ignored.
 
-```toml
-[predb]
-enabled = true
-sources = ["predb_club", "predb_net"]
+In the Atlas catalogue schema, have a database administrator expose these
+views. Replace `atlas`, `explorer` and `atlas_reader` with the catalogue schema,
+Explorer schema and Atlas runtime role. Grant only SELECT on the views.
+
+```sql
+CREATE VIEW atlas.explorer_predb_titles AS
+  SELECT id, title, category, size_bytes, pre_at, nuked FROM explorer.predb_titles;
+CREATE VIEW atlas.explorer_predb_title_keys AS
+  SELECT key, title_id FROM explorer.predb_title_keys;
+GRANT SELECT ON atlas.explorer_predb_titles, atlas.explorer_predb_title_keys TO atlas_reader;
 ```
 
-When you turn it on, Atlas contacts the third parties you list, and walks your existing releases once at `backlog_per_second`.
+For separate databases, first set up a PostgreSQL `postgres_fdw` server and
+user mapping with read-only access to those two Explorer tables. Import them
+into a separate schema before creating the views above. For example, with
+server `explorer_server` and remote schema `public` run
+`IMPORT FOREIGN SCHEMA public LIMIT TO (predb_titles, predb_title_keys) FROM SERVER explorer_server INTO explorer;`
+as the view owner. Keep credentials in PostgreSQL.
 
-| Source | Contacts | What it's for | Load |
-|---|---|---|---|
-| `predb_club` | `predb.club` | Recent scene titles | At the defaults, up to 3 requests per 5 minutes |
-| `predb_net` | `api.predb.net` | Recent scene titles, about 4 days back | The same |
-| `xrel` | `api.xrel.to` | Scene titles | The same, and never over 900 requests an hour |
-| `xrel_p2p` | `api.xrel.to` | P2P titles | The same |
-| `predb_org` | `predb.org` | History, through `history_pages` | The same |
-| `srrdb` | `api.srrdb.com` | Scene titles, with no pre time | The same |
-| `predatabase` | `predataba.se` | The newest ten titles | One request a poll |
-| `predb_me`, `scnsrc_me`, `eztv`, `nfodb`, `one_techno`, `one_gabba`, `ddlvalley`, `hdencode`, `hdencode_tv`, `mp3scene`, `gload`, `hdworld`, `movieblog`, `scnlog` | Each one's RSS feed | Recent titles | One request a poll |
-| `apibay`, `knaben` | `apibay.org`, `api.knaben.org` | Recent movie and TV names | One request a poll |
-| `crowdnfo`, `nima4k`, `g4u`, `gabber`, `seriousaboutsound` | Each site's listing page | Recent titles | One request a poll. A site that changes its page reads as no rows, and backs off |
-| `nswdb`, `3dsdb`, `dats_pciso_1998`, `nzedb_archive` | Each one's whole catalogue | Older titles | One request a week |
-
-`predb_ovh` is retired: its domain stopped resolving. A config that still lists it logs that once and skips it. When a history page past the first answers HTTP 400 or 404, the source has run out of pages: history ends there, the log says at which page, and the poll still counts as a success. On newer pages it is still a failure.
-
-All of these go in the `predb` object:
-
-| Key | Default | What it does |
-|---|---|---|
-| `enabled` | `false` | Run the feeds and the match step. Off: no file, no network, no step. |
-| `sources` | `[]` | The feeds to poll. Empty with `enabled` on: matches against what's in the file, with no network. |
-| `poll_minutes` | `5` | Between polls of a source. At least 1. |
-| `page_size` | `100` | Clamped to each source's range. |
-| `max_pages_per_poll` | `3` | Requests per source per poll, from 1 to 20. A poll with a gap to finish or history to read takes at least 2. |
-| `request_delay_ms` | `1000` | Between requests to one source. At least 250, and a source's own floor applies. |
-| `timeout_secs` | `15` | For a whole request, from 1 to 120. |
-| `history_pages` | `0` | Older pages to read in total per source, beyond catching up. |
-| `late_per_second` | `1` | Titles the late path takes per second. 0 turns it off. |
+Then set `enabled = true` under `[predb]` in config.toml. Missing views leave
+matching pending. A miss is reconsidered on normal release reprocessing.
+Atlas retains match results and ignores historical local feed tables for lookups.
 
 ### Spots
 
@@ -664,7 +651,7 @@ See the [contributor guide](AGENTS.md) for toolchain setup, test databases and C
 
 ## Credits
 
-- **Upstream Ports & Libraries:** The rule for articles obfuscated per article, collection regexes and cleaner, release rules, naming regexes and name fixing, PreDB feeds and matching rules, category rules, title parsing, candidate scoring, and ID provider ordering are ported/shared from [newznab-tmux](https://github.com/xbmc4lyfe/newznab-tmux) / [NNTmux](https://github.com/NNTmux/newznab-tmux), GPLv3. 7z headers are decoded with [lzma-rs](https://github.com/gendx/lzma-rs), MIT.
+- **Upstream Ports & Libraries:** The rule for articles obfuscated per article, collection regexes and cleaner, release rules, naming regexes and name fixing, PreDB matching rules, category rules, title parsing, candidate scoring, and ID provider ordering are ported/shared from [newznab-tmux](https://github.com/xbmc4lyfe/newznab-tmux) / [NNTmux](https://github.com/NNTmux/newznab-tmux), GPLv3. 7z headers are decoded with [lzma-rs](https://github.com/gendx/lzma-rs), MIT.
 - **Media Metadata:** This product uses the TMDB API but is not endorsed or certified by TMDB. TV data comes from [TVMaze](https://www.tvmaze.com) (CC BY-SA), [Wikidata](https://www.wikidata.org) (CC0), [AlloCiné](https://www.allocine.fr), [Trakt](https://trakt.tv), and [TheTVDB](https://thetvdb.com) (please consider adding missing information or subscribing).
 
 ## License

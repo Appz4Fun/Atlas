@@ -1,18 +1,14 @@
 //! The step that gives a release its catalogue title.
 
 use crate::config::Config;
-use crate::naming::{
-    Grade, NameSource, best_from_paths, clean_candidate, current_name, is_image_name, judge, renames_pack_to_episode,
-};
+use crate::naming::{Grade, NameSource, clean_candidate, current_name, is_image_name, judge, renames_pack_to_episode};
 use crate::postprocess::step::{
     NameChange, Needs, Outcome, ReleaseInfo, Reruns, Step, StepCtx, StepError, StepId, StepMask, StepMutation,
     StepWrite,
 };
 
-use super::keys::{hash_key, name_key};
+use super::keys::hash_key;
 use super::matcher::Evidence;
-
-const KEYS_KEPT: usize = 4;
 
 pub const PREDB_MATCH: StepId = StepId(16);
 /// Parts 7 and 8: ids 24..=39. A match that keeps the same name is not a rename, and they still want to look again.
@@ -76,26 +72,19 @@ impl Step for PredbMatch {
         };
         let lookup = match ctx.data().predb_find(&evidence)? {
             crate::pg::predb_cache::LookupStatus::Pending => {
-                return Err(StepError::Transient("PreDB matcher index is rebuilding".into()));
+                return Err(StepError::Transient("Explorer PreDB views are unavailable".into()));
             }
             crate::pg::predb_cache::LookupStatus::Ready(lookup) => lookup,
         };
         let found = lookup.found;
         let revision = lookup.revision;
-        let guard = || StepWrite::for_mutation(id, StepMutation::PredbRead { revision });
+        let guard = || StepWrite::for_mutation(id, StepMutation::PredbRead { revision: revision.clone() });
 
         let hit = found.filter(|m| !renames_pack_to_episode(current_name(r), &m.title.title));
         let lookup = if hit.is_some() { "matched" } else { "no_match" };
         crate::metrics::names::PREDB_LOOKUPS.inc(&[("result", lookup)], 1);
         let Some(m) = hit else {
-            let mut writes: Vec<_> = vec![guard()];
-            if !inner.is_empty() {
-                writes.push(StepWrite::for_mutation(id, StepMutation::ClearPredbInnerKeys));
-                let paths = inner.iter().map(|f| (f.name.as_str(), f.size.unwrap_or(1).max(1) as u64));
-                for name in best_from_paths(paths, Grade::Weak).into_iter().take(KEYS_KEPT) {
-                    writes.push(StepWrite::for_mutation(id, StepMutation::AddPredbInnerKey { key: name_key(&name) }));
-                }
-            }
+            let writes = vec![guard()];
             return Ok(Outcome { writes, ..Outcome::default() });
         };
 
@@ -115,20 +104,17 @@ impl Step for PredbMatch {
             facts.push(("predb.category", category.clone()));
         }
         let mut writes: Vec<_> = vec![guard()];
-        writes.extend([
-            StepWrite::for_mutation(
-                id,
-                StepMutation::KeepPredbMatch {
-                    title_id: t.id,
-                    kind: m.kind,
-                    category: t.category.clone(),
-                    pre_at: t.pre_at,
-                    nuked: t.nuked,
-                    matched_at: now,
-                },
-            ),
-            StepWrite::for_mutation(id, StepMutation::ClearPredbInnerKeys),
-        ]);
+        writes.extend([StepWrite::for_mutation(
+            id,
+            StepMutation::KeepPredbMatch {
+                title_id: t.id,
+                kind: m.kind,
+                category: t.category.clone(),
+                pre_at: t.pre_at,
+                nuked: t.nuked,
+                matched_at: now,
+            },
+        )]);
         Ok(Outcome {
             matched: true,
             writes,

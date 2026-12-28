@@ -30,6 +30,7 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
     (22, "save_sql_costs", include_str!("migrations/0022_save_sql_costs.sql")),
     (23, "subday_segments", include_str!("migrations/0023_subday_segments.sql")),
     (24, "recovery_queue", include_str!("migrations/0024_recovery_queue.sql")),
+    (25, "explorer_predb", include_str!("migrations/0025_explorer_predb.sql")),
 ];
 
 /// Bring the schema `schema` up to the last migration. Returns the versions applied now.

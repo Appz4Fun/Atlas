@@ -512,29 +512,19 @@ mod scenarios {
                 Ok(())
             })
             .unwrap();
-        let service = Arc::new(pg::service_cache::predb::Service::new(&owner).unwrap());
-        let (paused, resume) = service.pause_after_index_for_test();
+        let (paused, ready) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
         let (completed, done) = mpsc::channel();
-        let work = service.clone();
         retained.handles().push(
-            spawn(&owner, "fixture-predb-maintenance".into(), move || {
-                let mut cfg = crate::config::PredbConfig::default();
-                cfg.enabled = true;
-                cfg.late_per_second = 1;
-                let report = work.maintenance(&cfg, now())?;
-                completed.send(report.indexed)?;
+            spawn(&owner, "fixture-paused-worker".into(), move || {
+                paused.send(())?;
+                wait.recv_timeout(Duration::from_secs(90))?;
+                completed.send(())?;
                 Ok(None)
             })
             .unwrap(),
         );
-        paused.recv_timeout(Duration::from_secs(10)).unwrap();
-        owner
-            .with(|client| {
-                assert_eq!(client.query_one("select count(*) from predb_name_pending", &[])?.get::<_, i64>(0), 31);
-                assert!(client.query_one("select count(*) from predb_name_keys", &[])?.get::<_, i64>(0) > 0);
-                Ok(())
-            })
-            .unwrap();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
         let (producer, lanes, weak) = f.producer();
         let before = chrono::Utc::now().timestamp_millis();
         start_publication(&owner, Some(producer), Some(lanes), retained.handles()).unwrap();
@@ -549,7 +539,7 @@ mod scenarios {
         assert!(done.try_recv().is_err(), "maintenance has not returned while both real frames published");
         assert!(weak.upgrade().is_some());
         resume.send(()).unwrap();
-        assert_eq!(done.recv_timeout(Duration::from_secs(15)).unwrap(), 32);
+        done.recv_timeout(Duration::from_secs(15)).unwrap();
         // Hold original work until the actual publication worker queues another read.
         let (entered, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
@@ -655,7 +645,6 @@ mod scenarios {
             None,
             f.runtime.db.clone(),
             f.runtime.configured_headers(),
-            None,
             None,
             retained.handles(),
         )

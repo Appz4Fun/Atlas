@@ -56,7 +56,7 @@ fn native_catalog_walk_reads_real_rows_feeds_and_finite_pages() {
             .rows()
             .contains(&("file=\"native_schema\",kind=\"relations\"".into(), completed.relation_bytes as f64))
     );
-    assert!(crate::metrics::names::CATALOG_PREDB_FEED.rows().contains(&("feed=\"feed-seven\"".into(), 1.0)));
+    assert!(crate::metrics::names::CATALOG_PREDB_FEED.rows().contains(&("feed=\"unknown\"".into(), 1.0)));
     assert!(crate::metrics::names::CATALOG_PREDB_KIND.rows().contains(&("kind=\"exact\"".into(), 1.0)));
     assert!(crate::metrics::names::CATALOG_GROUP_BYTES.rows().contains(&("group=\"example.group\"".into(), 1.0)));
     let mut walk = {

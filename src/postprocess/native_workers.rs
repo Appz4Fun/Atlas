@@ -45,11 +45,6 @@ fn nap(owner: &Owner, duration: Duration) -> bool {
     }
     true
 }
-// Feed polling's legacy callback returns true to continue after a delay.
-// The worker nap helper instead returns true when interrupted by shutdown.
-pub(super) fn predb_pause(owner: &Owner, duration: Duration) -> bool {
-    !nap(owner, duration)
-}
 pub(super) fn spawn(
     owner: &Arc<Owner>,
     name: String,
@@ -163,7 +158,6 @@ impl Workers {
                 db,
                 headers,
                 ctx,
-                drain,
                 &mut handles,
             )?;
             Ok(())
@@ -467,7 +461,6 @@ fn start_services(
     db: crate::indexer::Db,
     headers: crate::config::HeaderStoreConfig,
     ctx: Option<crate::indexer::PassContext>,
-    drain: Option<Arc<super::telemetry::Drain>>,
     handles: &mut Vec<Worker>,
 ) -> Result<()> {
     check_inferred_platform(config.inferred_parts)?;
@@ -516,32 +509,9 @@ fn start_services(
         );
         start_spotnet(owner, service, handles)?;
     }
-    let predb = if config.predb.enabled {
-        Some(Arc::new(crate::pg::service_cache::predb::Service::new(owner).context("native startup predb")?))
-    } else {
-        None
-    };
-    if let (Some(drain), Some(predb)) = (&drain, &predb) {
-        drain.retain_predb(owner, predb.counters.clone())?;
-    }
     let config = Arc::new(config.clone());
     if let Some(details) = details_service(owner, &config, assets)? {
         start_details(owner, details, handles)?;
-    }
-    if let Some(predb) = predb.as_ref() {
-        let owner_work = owner.clone();
-        let config = config.clone();
-        let predb = predb.clone();
-        handles.push(spawn(owner, "atlas-native-predb-feed".into(), move || {
-            let fetch = crate::predb::test_fetch().unwrap_or_else(|| {
-                Arc::new(crate::predb::poll::UreqFetch::new(Duration::from_secs(config.predb.timeout_secs.max(1))))
-            });
-            while !owner_work.stop.load(Ordering::Acquire) {
-                predb.tick(&config.predb, fetch.as_ref(), now(), &|duration| predb_pause(&owner_work, duration))?;
-                nap(&owner_work, Duration::from_secs(1));
-            }
-            Ok(None)
-        })?);
     }
     // Publication is independently retained before later maintenance setup.
     // A later constructor failure still returns through the existing join path.
@@ -561,9 +531,6 @@ fn start_services(
             // the same canonical owner; fanout still works with credentials off.
             if config.postprocess.enabled {
                 crate::media::native_fanout(&owner_work)?;
-                if let Some(predb) = &predb {
-                    predb.maintenance(&config.predb, now())?;
-                }
             }
             nap(&owner_work, Duration::from_secs(1));
         }
@@ -614,7 +581,6 @@ pub(crate) async fn run_with_drain(
                 db,
                 headers,
                 Some(ctx),
-                retained,
                 &mut handles,
             ) {
                 fail(&worker_owner, &error);

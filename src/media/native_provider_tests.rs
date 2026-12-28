@@ -271,10 +271,7 @@ pub(super) fn run_runtime_case(selector: &'static str, body: impl FnOnce(&crate:
                 | "media::steps::tests::each_step_has_its_lane"
                 | "postprocess::native::media_settlement_tests::a_files_own_tags_pin_its_ids_against_a_lookup_by_name"
                 | "postprocess::native::predb_revision_tests::no_import_control_persists_buffered_movie_classification"
-                | "postprocess::native::predb_revision_tests::noop_feed_page_keeps_buffered_movie_classification"
-                | "postprocess::native::predb_revision_tests::changed_matcher_metadata_still_supersedes_buffered_classification"
                 | "postprocess::native::predb_revision_tests::matching_title_insert_supersedes_old_no_match_and_retry_applies"
-                | "postprocess::native::predb_revision_tests::noop_multichunk_and_rolled_back_import_preserve_facts"
         ),
         "closed native runtime fixture selector"
     );
