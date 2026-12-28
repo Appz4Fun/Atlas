@@ -818,6 +818,7 @@ fn run_case(case: &str) {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", selector.as_str(), "--nocapture", "--test-threads=1"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home.path())
         .env("ATLAS_HOME", home.path())

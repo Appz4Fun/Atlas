@@ -197,6 +197,7 @@ fn native_generated_stills_prepared_settlement_serves_exact_jpeg_without_manifes
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", SELECTOR, "--nocapture"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env(CHILD, "1")
         .env("ATLAS_HOME", home.path())
         .env("HOME", home.path())

@@ -101,6 +101,7 @@ pub fn run_child_on(case: &str, child_test: &str) {
         Command::new(std::env::current_exe().expect("native test executable"))
             .args(["--exact", child_test, "--ignored", "--test-threads=1", "--nocapture"])
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("ATLAS_HOME", home.path())
             .env("ATLAS_NO_KEYRING", "1")
             .env("ATLAS_PG_TEST_URL", url)

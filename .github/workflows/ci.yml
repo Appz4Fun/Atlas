@@ -214,6 +214,29 @@ jobs:
             web::fresh::advanced_native_ web::fresh::drawer_tests:: web::fresh::field_reader_tests:: \
             web::fresh::kept_details_tests:: web::fresh::native_ web::fresh::relationship_reader_tests:: \
             web::fresh::stored_stats_reader_tests:: web::fresh::visual_related_tests::
+      - name: Exercise isolated native services and binary startup
+        if: runner.os == 'Linux'
+        run: |
+          : "${ATLAS_PG_TEST_URL:?expected disposable PostgreSQL database}"
+          cargo test --locked --lib -- --ignored --test-threads=1 --skip fixture_child \
+            api::native_asset_http_tests:: pg::reaper:: category::step::tests:: chunks::day_batches_tests:: \
+            chunks::tests:: filters::tests:: images::step:: indexer::native_blocked_contract:: \
+            indexer::native_multi_server_contract:: indexer::native_provider_contract:: inferred::tests:: \
+            junk::tests:: media::native_provider_tests:: nntp::group_capture:: pg::content_id:: \
+            pg::fresh_assets:: pg::fresh_group_capture:: pg::fresh_meta:: pg::fresh_processing:: \
+            pg::fresh_statistics:: pg::fresh_stats:: pg::fresh_waits:: pg::indexer_runtime:: pg::migrate:: \
+            pg::service_cache::details:: pg::stage_mutations::nul_text_tests:: pg::stage_reads::tests:: \
+            pg::stage_stats::tests:: pg::worker_assets::image_tests:: postprocess::native::asset_tests:: \
+            postprocess::native::inferred_tests:: postprocess::native::provider_tests:: \
+            postprocess::native::still_asset_tests:: postprocess::native::workers::publication_tests:: \
+            postprocess::rules::tests:: probe::audio_print::tests:: probe::nfo_store::tests:: \
+            probe::stills::tests:: raw_store::native_pool_tests:: release_info::native_grouping_tests:: \
+            pg::stage_reads::keys:: pg::ingest::tests:: bg_indexer::tests:: \
+            spotnet::native_peer_tests::native_spot_owned_nntp_ \
+            spotnet::native_peer_tests::native_spot_forged_header_ \
+            spotnet::native_peer_tests::native_spot_tag_failure_
+          cargo test --locked --test cursor_progress --test stop --test native_enabled_startup --test \
+            native_pg_web_startup -- --ignored --test-threads=1
       - name: Stop Postgres
         if: always() && runner.os == 'Linux'
         run: docker rm -f postgres 2>/dev/null || true
