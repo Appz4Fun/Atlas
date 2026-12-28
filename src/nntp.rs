@@ -6994,3 +6994,4 @@ mod admission_tests {
     }
 }
 static PAIR_OLD: std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static PAIR_ZIP:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);

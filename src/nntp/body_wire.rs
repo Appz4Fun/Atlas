@@ -126,7 +126,7 @@ impl Conn {
             }
         }
         let mut frame = Frame::new(max, rows_max)?;
-        let mut inflater = Inflater::default();
+        super::PAIR_ZIP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let mut inflater = Inflater::default();
         let mut wire = 0usize;
         loop {
             if frame.terminated && inflater.finished() {
@@ -404,7 +404,7 @@ mod tests {
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
         encoder.write_all(&[b'x'; 80]).unwrap();
         let wire = encoder.finish().unwrap();
-        let mut inflater = Inflater::default();
+        super::PAIR_ZIP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let mut inflater = Inflater::default();
         let mut frame = Frame::new(32, 33).unwrap();
         let mut seen = 0;
         let mut refused = false;
@@ -435,7 +435,7 @@ mod tests {
             if !inside {
                 wire.extend(b".\r\n");
             }
-            let mut inflater = Inflater::default();
+            super::PAIR_ZIP.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let mut inflater = Inflater::default();
             let mut frame = Frame::new(8, 9).unwrap();
             let mut rows = Vec::new();
             let mut callback = |line: &[u8]| {

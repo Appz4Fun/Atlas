@@ -364,3 +364,48 @@ fn yenc_wire_keeps_line_boundaries_and_the_next_reply() {
         server.await.unwrap();
     });
 }
+
+#[allow(unused)]
+#[test]
+#[ignore]
+fn timed_live_sample(){run(async {
+ let read=|s:&str| std::fs::read_to_string(s).unwrap();
+ let ids:Vec<String>=read("ids").lines().map(str::to_owned).collect();
+ let cfg=read("conf");
+ let old=std::path::Path::new("old").exists();
+ let now=std::time::Instant::now();
+ let mut buf=Vec::<u8>::new();
+ let mut extra=0u128;
+ let mut secondary=0usize;
+ let mut zipped=0usize;
+
+ let v:std::collections::HashMap<_,_>=cfg.lines().filter_map(|l|l.split_once('=')).collect();
+ let port=v["Server1.Port"].parse::<u16>().unwrap();
+ let host=v["Server1.Host"];
+ let user=v["Server1.Username"];
+ let pass=v["Server1.Password"];
+ let n=v["Server1.Connections"].parse::<usize>().unwrap();
+
+ PAIR_OLD.store(old,std::sync::atomic::Ordering::Relaxed);
+ let mut srv=UsenetServer::new(host,user,pass,port);
+ srv.ssl=Some(true);
+ let mut tasks=Vec::new();
+ for i in 0..n{
+ let mut srv=UsenetServer::new(&srv.host,&srv.username,&srv.password,port);srv.ssl=Some(true);
+ let batch=ids.iter().skip(i).step_by(n).cloned().collect::<Vec<_>>();
+ tasks.push(tokio::spawn(async move{
+ let mut conn=Conn::open(&srv,Duration::from_secs(15),true).await.unwrap();
+ let mut parts=Vec::new();
+ for id in batch{parts.push(conn.body(&format!("<{id}>")).await.unwrap());}
+ parts
+ }));
+ }
+ let mut rows=Vec::new();
+ for task in tasks{rows.push(task.await.unwrap());}
+ for i in 0..ids.len(){buf.extend(&rows[i%n][i/n]);}
+ zipped=super::PAIR_ZIP.load(std::sync::atomic::Ordering::Relaxed);
+ let elapsed=now.elapsed().as_nanos();
+
+ std::fs::write("result",format!("{} {} {} {} {}",buf.len(),elapsed,extra,secondary,zipped)).unwrap();
+ std::fs::write("decoded",buf).unwrap();
+});}
