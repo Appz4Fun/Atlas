@@ -10,8 +10,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use nntp_rs::reader::{Operation, Session, SessionPool};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -135,7 +135,8 @@ impl NntpError {
     /// "430 Failed forwarding": a reseller's front end couldnt ask its backend for the article just now. It says
     /// nothing about whether the article is there, unlike a plain 430 ("No Such Article").
     pub fn failed_forwarding(&self) -> bool {
-        matches!(self, NntpError::Reply { code: 430, message } if message.to_lowercase().contains("forward"))
+        matches!(self, NntpError::Reply { code: code @ (423 | 430), message }
+            if nntp_rs::classify_presence_reply(*code, message.as_bytes()) == nntp_rs::Presence::Unknown)
     }
 
     /// 5xx
@@ -518,10 +519,7 @@ fn refusal(e: &NntpError) -> Refusal {
     let NntpError::Reply { message, .. } = e else { return Refusal::Other };
     let m = message.to_lowercase();
 
-    if ["too many", "connection limit", "number of connections", "max connections", "maximum connections"]
-        .iter()
-        .any(|k| m.contains(k))
-    {
+    if nntp_rs::is_connection_limit(message) {
         Refusal::TooMany
     } else if ["auth", "denied", "login", "password", "credential", "not authorized", "unauthorized"]
         .iter()
@@ -544,14 +542,6 @@ enum Capped {
 /// Whether a reply says the server hasn't the article: 423, or a 430 that isn't a failed forward.
 pub fn says_absent(e: &NntpError) -> bool {
     matches!(e.code(), Some(423 | 430)) && !e.failed_forwarding()
-}
-
-/// The error worth reporting after one more server failed: one that may pass (a timeout, a failed forward, a
-/// dropped connection) is kept over a server saying it hasn't the article, which another server may still have.
-fn keep_worse(kept: &mut Option<NntpError>, e: NntpError) {
-    if !(says_absent(&e) && kept.as_ref().is_some_and(|k| !says_absent(k))) {
-        *kept = Some(e);
-    }
 }
 
 /// A GROUP reply that says the server lacks the group: 411, or 500/501 from a
@@ -920,19 +910,8 @@ impl Conn {
         status_limit: Option<usize>,
     ) -> Result<Conn> {
         let host = server.host.trim().trim_matches(['[', ']']).to_string();
-        let tcp = with_timeout(timeout, TcpStream::connect((host.as_str(), server.port))).await?;
-        let _ = tcp.set_nodelay(true);
-
-        let stream: Box<dyn AsyncStream> = if server.use_ssl() {
-            let name = rustls::pki_types::ServerName::try_from(host.clone())
-                .map_err(|e| NntpError::Protocol(format!("bad host name: {e}")))?;
-            let connector = tokio_rustls::TlsConnector::from(tls_config());
-            Box::new(with_timeout(timeout, connector.connect(name, tcp)).await?)
-        } else {
-            Box::new(tcp)
-        };
-
-        let mut conn = Conn::over(stream, timeout);
+        let stream = nntp_rs::reader::connect(&host, server.port, server.use_ssl(), timeout).await?;
+        let mut conn = Conn::over(Box::new(stream), timeout);
         conn.status_limit = Some(status_limit.unwrap_or(512));
         conn.server = server_key(server).into();
         let measure = conn.measure("LOGIN", "nntp.login");
@@ -957,28 +936,53 @@ impl Conn {
 
     /// The greeting, the login, and asking for compression.
     async fn log_in(&mut self, server: &UsenetServer, compress: bool) -> Result<()> {
+        use nntp_rs::proto::{AuthField, AuthReply, accepts_reader};
+
         let conn = self;
         let (code, message) = conn.read_status().await?;
-        if code != 200 && code != 201 {
+        if matches!(code, 423 | 430) {
+            return Err(NntpError::Protocol(format!("unexpected greeting {code}")));
+        }
+        if !accepts_reader(code) {
             return Err(NntpError::Reply { code, message });
         }
 
         if !server.username.is_empty() {
-            let (code, message) = conn.command("AUTHINFO USER", Some(&server.username)).await?;
-            let (code, message) = match code {
-                381 => conn.command("AUTHINFO PASS", Some(&server.password)).await?,
-                _ => (code, message),
-            };
-
-            if code != 281 {
-                return Err(NntpError::Reply { code, message });
+            let mut user = Vec::new();
+            let mut pass = Vec::new();
+            if !AuthField::User.append(&mut user, server.username.as_bytes())
+                || !AuthField::Pass.append(&mut pass, server.password.as_bytes())
+            {
+                return Err(NntpError::Protocol("invalid authentication field".into()));
+            }
+            for (field, wire) in [(AuthField::User, user), (AuthField::Pass, pass)] {
+                conn.send_wire(&wire).await?;
+                let (code, message) = conn.read_status().await?;
+                match field.reply(code) {
+                    AuthReply::Accepted => break,
+                    AuthReply::PasswordRequired => continue,
+                    AuthReply::Unexpected if matches!(code, 423 | 430) => {
+                        return Err(NntpError::Protocol(format!("unexpected authentication status {code}")));
+                    }
+                    AuthReply::Refused | AuthReply::Unexpected => {
+                        // Keep the provider classification without retaining a possible credential echo.
+                        let label = match refusal(&NntpError::Reply { code, message }) {
+                            Refusal::TooMany => "connection limit",
+                            Refusal::Auth => "authentication rejected",
+                            Refusal::Other => "command rejected",
+                        };
+                        return Err(NntpError::Reply { code, message: label.into() });
+                    }
+                }
             }
         }
 
         if compress {
-            let (code, _) = conn.command("XFEATURE COMPRESS GZIP", None).await?;
-            conn.compressed = code == 290;
-            conn.gzip_refused = code != 290;
+            match conn.request(Operation::Compress, None).await {
+                Ok(_) => conn.compressed = true,
+                Err(NntpError::Reply { .. }) if !conn.poisoned => conn.gzip_refused = true,
+                Err(error) => return Err(error),
+            }
         }
 
         Ok(())
@@ -1016,19 +1020,11 @@ impl Conn {
         Ok(result)
     }
 
-    async fn send_line(&mut self, line: &str) -> Result<()> {
-        if line.contains(['\r', '\n']) {
-            return Err(NntpError::Protocol("newline in command".into()));
-        }
-
-        self.sent += line.len() as u64 + 2;
-        let mut buf = Vec::with_capacity(line.len() + 2);
-        buf.extend_from_slice(line.as_bytes());
-        buf.extend_from_slice(b"\r\n");
-
+    async fn send_wire(&mut self, buf: &[u8]) -> Result<()> {
+        self.sent += buf.len() as u64;
         let s = self.io.get_mut();
         with_timeout(self.timeout, async {
-            s.write_all(&buf).await?;
+            s.write_all(buf).await?;
             s.flush().await
         })
         .await
@@ -1049,12 +1045,12 @@ impl Conn {
                 .await?
                 .ok_or_else(|| NntpError::Protocol("NNTP status exceeds control-line admission".into()))?
         };
-        let line = String::from_utf8_lossy(&line);
-        let (code, message) = line.split_once(' ').unwrap_or((&line, ""));
-
-        let code = code.parse::<u16>().map_err(|_| NntpError::Protocol(format!("bad status line: {line}")))?;
-
-        Ok((code, message.to_string()))
+        // Framing already removed exactly one line ending.
+        if line.ends_with(b"\r") {
+            return Err(NntpError::Protocol("bad status line".into()));
+        }
+        let status = nntp_rs::proto::parse_status(&line).map_err(|_| NntpError::Protocol("bad status line".into()))?;
+        Ok((status.code, String::from_utf8_lossy(status.text).into_owned()))
     }
 
     /// No payload growth past the caller's limit; only the possible CRLF
@@ -1070,51 +1066,21 @@ impl Conn {
         max: usize,
         visit: impl FnOnce(std::borrow::Cow<'_, [u8]>) -> T,
     ) -> Result<Option<T>> {
-        let buf = self.io.buffer();
-        let buffered = nntp_rs::bytes::complete_line(&buf[..buf.len().min(max.saturating_add(2))]);
-        if let Some((bytes, used)) = buffered.filter(|(line, _)| line.len() <= max) {
-            self.rate_limiter.acquire(used).await;
-            let result = visit(std::borrow::Cow::Borrowed(bytes));
-            self.io.consume(used);
-            self.wire += used as u64;
-            self.text += used as u64;
-            return Ok(Some(result));
+        let limiter = &self.rate_limiter;
+        let result = nntp_rs::reader::visit_line(
+            &mut self.io,
+            self.timeout,
+            max,
+            |used| limiter.acquire(used),
+            &mut self.wire,
+            &mut self.text,
+            visit,
+        )
+        .await?;
+        if result.is_none() {
+            self.poisoned = true;
         }
-        let mut buf = Vec::new();
-        loop {
-            let (used, ended) = {
-                let chunk = with_timeout(self.timeout, self.io.fill_buf()).await?;
-                if chunk.is_empty() {
-                    return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
-                }
-                let ended = nntp_rs::bytes::find_byte(chunk, b'\n');
-                let used = ended.map_or(chunk.len(), |n| n + 1);
-                if used > max.saturating_add(2).saturating_sub(buf.len()) {
-                    self.poisoned = true;
-                    return Ok(None);
-                }
-                buf.reserve_exact(used);
-                buf.extend_from_slice(&chunk[..used]);
-                (used, ended.is_some())
-            };
-            self.rate_limiter.acquire(used).await;
-            self.io.consume(used);
-            self.wire += used as u64;
-            self.text += used as u64;
-            if ended {
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
-                }
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
-                }
-                if buf.len() > max {
-                    self.poisoned = true;
-                    return Ok(None);
-                }
-                return Ok(Some(visit(std::borrow::Cow::Owned(buf))));
-            }
-        }
+        Ok(result)
     }
 
     /// `body` with a bound. None: over `max_bytes`, or more than one line per
@@ -1127,11 +1093,8 @@ impl Conn {
     }
 
     async fn body_capped_unmeasured(&mut self, message_id: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-        let (code, message) = self.command("BODY", Some(message_id)).await?;
-        if code != 222 {
-            return Err(NntpError::Reply { code, message });
-        }
-        if message.to_ascii_uppercase().contains("COMPRESS=GZIP") {
+        let message = self.request(Operation::Body, Some(message_id)).await?;
+        if nntp_rs::reader::compressed_reply(&message) {
             self.poisoned = true;
             return Ok(None);
         }
@@ -1145,10 +1108,7 @@ impl Conn {
     // Keep only the two multipart control lines, draining through the NNTP
     // terminator so the next article can reuse this connection.
     async fn control_lines(&mut self, message_id: &str, max: usize) -> Result<Option<Vec<u8>>> {
-        let (code, message) = self.command("BODY", Some(message_id)).await?;
-        if code != 222 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Body, Some(message_id)).await?;
         let mut lines = Vec::new();
         let mut remaining = 2;
         let result = self
@@ -1175,10 +1135,7 @@ impl Conn {
     /// ARTICLE, undecoded: headers, a blank line, then the body, lines ending in `\n`. None: past `max_bytes`,
     /// with the rest left unread.
     pub async fn article_raw(&mut self, message_id: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-        let (code, message) = self.command("ARTICLE", Some(message_id)).await?;
-        if code != 220 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Article, Some(message_id)).await?;
         match self.raw_body(&message, max_bytes, false).await {
             Ok((body, true)) => Ok(Some(body)),
             Ok((_, false)) => Ok(None),
@@ -1189,19 +1146,13 @@ impl Conn {
     /// `article_raw`'s first `max_bytes` or so, in whole lines. False: the rest is left unread, soo the connection
     /// cant take another request.
     pub async fn article_raw_prefix(&mut self, message_id: &str, max_bytes: usize) -> Result<(Vec<u8>, bool)> {
-        let (code, message) = self.command("ARTICLE", Some(message_id)).await?;
-        if code != 220 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Article, Some(message_id)).await?;
         self.raw_body(&message, max_bytes, true).await
     }
     /// HEAD: the headers, lines ending in `\n`, and nothing of the body. None: past `max_bytes`, with the rest left
     /// unread.
     pub async fn head(&mut self, message_id: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
-        let (code, message) = self.command("HEAD", Some(message_id)).await?;
-        if code != 221 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Head, Some(message_id)).await?;
         match self.raw_body(&message, max_bytes, false).await {
             Ok((body, true)) => Ok(Some(body)),
             Ok((_, false)) => Ok(None),
@@ -1211,8 +1162,7 @@ impl Conn {
     }
     /// Whether a server has the article, with nothing transferred.
     pub async fn stat(&mut self, message_id: &str) -> Result<()> {
-        let (code, message) = self.command("STAT", Some(message_id)).await?;
-        if code == 223 { Ok(()) } else { Err(NntpError::Reply { code, message }) }
+        self.request(Operation::Stat, Some(message_id)).await.map(|_| ())
     }
 
     /// BODY's first `max_bytes` or so, decoded. False: the rest is left unread, soo the
@@ -1226,29 +1176,38 @@ impl Conn {
     }
 
     async fn body_prefix_unmeasured(&mut self, message_id: &str, max_bytes: usize) -> Result<(Vec<u8>, bool)> {
-        let (code, message) = self.command("BODY", Some(message_id)).await?;
-        if code != 222 {
-            return Err(NntpError::Reply { code, message });
-        }
-        if message.to_ascii_uppercase().contains("COMPRESS=GZIP") {
+        let message = self.request(Operation::Body, Some(message_id)).await?;
+        if nntp_rs::reader::compressed_reply(&message) {
             self.poisoned = true;
             return Ok((Vec::new(), false));
         }
         self.decoded_body(&message, max_bytes, true).await
     }
-    pub async fn command(&mut self, verb: &str, args: Option<&str>) -> Result<(u16, String)> {
-        match args {
-            Some(a) if !a.is_empty() => self.send_line(&format!("{verb} {a}")).await?,
-            _ => self.send_line(verb).await?,
+    async fn request(&mut self, op: Operation, args: Option<&str>) -> Result<String> {
+        let (verb, expected) = op.spec();
+        let (code, message) = self.command(verb, args).await?;
+        if code == expected {
+            return Ok(message);
         }
+        // A different success may introduce a data block, or require a continuation.
+        if code <= 400 {
+            self.poisoned = true;
+        }
+        Err(NntpError::Reply { code, message })
+    }
 
+    pub async fn command(&mut self, verb: &str, args: Option<&str>) -> Result<(u16, String)> {
+        if self.poisoned {
+            return Err(NntpError::Protocol("unusable NNTP connection".into()));
+        }
+        let buf =
+            nntp_rs::reader::command(verb, args).ok_or_else(|| NntpError::Protocol("invalid NNTP command".into()))?;
+        self.send_wire(&buf).await?;
         self.read_status().await
     }
 
     pub async fn quit(&mut self) {
-        if self.send_line("QUIT").await.is_ok() {
-            let _ = self.read_status().await;
-        }
+        let _ = self.request(Operation::Quit, None).await;
     }
 
     /// GROUP -> (count, first, last, name)
@@ -1260,21 +1219,12 @@ impl Conn {
     }
 
     async fn select_group_unmeasured(&mut self, group: &str) -> Result<(u64, u64, u64, String)> {
-        let (code, message) = self.command("GROUP", Some(group)).await?;
-
-        if code != 211 {
-            self.group = None;
-            return Err(NntpError::Reply { code, message });
-        }
-
+        self.group = None;
+        let message = self.request(Operation::Group, Some(group)).await?;
         self.group = Some(group.to_string());
 
-        let parts: Vec<&str> = message.split_whitespace().collect();
-        // numbers aint always there soo dont crash on em
-        let num = |i: usize| parts.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-        let name = parts.get(3).map(|s| s.to_string()).unwrap_or_else(|| group.to_string());
-
-        Ok((num(0), num(1), num(2), name))
+        let (count, low, high, name) = nntp_rs::reader::group_estimate(&message, group);
+        Ok((count, low, high, name.to_owned()))
     }
 
     /// XOVER pulls a whole header range in one shot
@@ -1330,20 +1280,14 @@ impl Conn {
     }
 
     async fn xover_raw_unmeasured(&mut self, start: u64, end: u64) -> Result<Vec<Vec<u8>>> {
-        let (code, message) = self.command("XOVER", Some(&format!("{start}-{end}"))).await?;
-        if code != 224 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Xover, Some(&format!("{start}-{end}"))).await?;
         self.read_overview_body(&message, start, end).await
     }
 
     /// Queries the NNTP server's UTC clock via `DATE` (`111 YYYYMMDDhhmmss`).
     pub async fn server_date_utc(&mut self) -> Result<chrono::DateTime<chrono::Utc>> {
-        let (code, message) = self.command("DATE", None).await?;
-        if code != 111 {
-            return Err(NntpError::Reply { code, message });
-        }
-        let line = format!("{code} {message}");
+        let message = self.request(Operation::Date, None).await?;
+        let line = format!("{} {message}", Operation::Date.spec().1);
         crate::discovery::ServerClock::parse_nntp_date(&line)
             .ok_or_else(|| NntpError::Protocol(format!("invalid DATE response: {line}")))
     }
@@ -1396,10 +1340,7 @@ impl Conn {
                 self.server
             )));
         }
-        let (code, message) = self.command("XZVER", Some(&format!("{start}-{end}"))).await?;
-        if code != 224 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Xzver, Some(&format!("{start}-{end}"))).await?;
         self.read_overview_body("", 0, u64::MAX - 1).await
     }
 
@@ -1412,10 +1353,7 @@ impl Conn {
     }
 
     async fn body_unmeasured(&mut self, message_id: &str) -> Result<Vec<u8>> {
-        let (code, message) = self.command("BODY", Some(message_id)).await?;
-        if code != 222 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Body, Some(message_id)).await?;
         let (body, whole) = self.decoded_body(&message, body_wire::default_limit(), false).await?;
         if !whole {
             return Err(body_wire::limit_error());
@@ -1438,7 +1376,7 @@ impl Conn {
     ) -> Result<Vec<Vec<u8>>> {
         let mut budget = OverviewBudget::new(start, end);
         let mut rows = Vec::new();
-        if !status.to_ascii_uppercase().contains("COMPRESS=GZIP") {
+        if !nntp_rs::reader::compressed_reply(status) {
             loop {
                 let mut line = self.read_line_capped(OVERVIEW_LINE).await?.ok_or_else(overview_budget)?;
                 if line == b"." {
@@ -1467,7 +1405,7 @@ impl Conn {
                         terminated = true;
                         break;
                     }
-                    let raw = if raw.starts_with(b"..") { &raw[1..] } else { raw };
+                    let raw = nntp_rs::proto::dot_unstuff_line(raw);
                     budget.row(raw.len())?;
                     rows.push(raw.to_vec());
                     self.text += raw.len() as u64 + 2;
@@ -1543,11 +1481,7 @@ impl Conn {
     }
 
     async fn xover_ends_unmeasured(&mut self, start: u64, end: u64, rows: usize) -> Result<Ends> {
-        let (code, message) = self.command("XOVER", Some(&format!("{start}-{end}"))).await?;
-
-        if code != 224 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::Xover, Some(&format!("{start}-{end}"))).await?;
 
         let result = self.read_overview_body_in(&message, start, end, Some(rows.saturating_add(1))).await;
         if result.is_err() {
@@ -1571,11 +1505,7 @@ impl Conn {
             None => "ACTIVE".to_string(),
         };
 
-        let (code, message) = self.command("LIST", Some(&args)).await?;
-
-        if code != 215 {
-            return Err(NntpError::Reply { code, message });
-        }
+        let message = self.request(Operation::List, Some(&args)).await?;
 
         self.read_response_body(&message).await
     }
@@ -1633,166 +1563,33 @@ impl Conn {
     }
 }
 
-/// Streaming inflate for compressed header listings. Works out zlib vs gzip
-/// vs raw deflate from the first bytes.
-#[derive(Default)]
-struct Inflater {
-    state: InflateState,
-    /// bytes held back until the stream header can be read
-    head: Vec<u8>,
-    /// gzip ends with an 8 byte crc/size trailer after the deflate data
-    trailer_left: usize,
-}
+#[cfg(test)]
+use nntp_rs::compressed::gzip_header_len;
 
-#[derive(Default)]
-enum InflateState {
-    #[default]
-    Start,
-    Running(Box<flate2::Decompress>, bool),
-    Done,
+struct Codec(flate2::Decompress);
+impl nntp_rs::compressed::Deflate for Codec {
+    fn start(zlib: bool) -> Self {
+        Self(flate2::Decompress::new(zlib))
+    }
+    fn step(&mut self, input: &[u8], out: &mut [u8]) -> std::result::Result<(usize, usize, bool), String> {
+        let d = &mut self.0;
+        let (i, o) = (d.total_in(), d.total_out());
+        let status = d.decompress(input, out, flate2::FlushDecompress::None).map_err(|e| e.to_string())?;
+        Ok(((d.total_in() - i) as usize, (d.total_out() - o) as usize, status == flate2::Status::StreamEnd))
+    }
 }
-
+#[derive(Default)]
+struct Inflater(nntp_rs::compressed::Inflater<Codec>);
 impl Inflater {
     fn finished(&self) -> bool {
-        matches!(self.state, InflateState::Done) && self.trailer_left == 0
-    }
-
-    /// Inflate `input` into `out`. Returns bytes that came after the end of
-    /// the compressed stream (plain text).
-    fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Vec<u8>> {
-        self.feed_bounded(input, out, usize::MAX)
+        self.0.finished()
     }
     fn feed_bounded(&mut self, input: &[u8], out: &mut Vec<u8>, max: usize) -> Result<Vec<u8>> {
-        let bad = |m: &str| NntpError::Decompress(m.to_string());
-
-        if let InflateState::Start = self.state {
-            if input.len() > max.saturating_sub(self.head.len()) {
-                return Err(overview_budget());
-            }
-            self.head.reserve_exact(input.len());
-            self.head.extend_from_slice(input);
-            let head = std::mem::take(&mut self.head);
-
-            if head.len() < 2
-                || (head[0] == b'.' && head.len() < 3 && !head.ends_with(b"\n"))
-                || (head.iter().all(|b| b.is_ascii_digit()) && head.len() < 20)
-            {
-                self.head = head;
-                return Ok(Vec::new());
-            }
-
-            // Some providers send a plain ".\r\n" terminator on an empty range or
-            // plain "<number>\t..." overview lines even when the 224 banner advertises
-            // [COMPRESS=GZIP].
-            let digits = head.iter().take_while(|b| b.is_ascii_digit()).count();
-            if head.starts_with(b".\r\n")
-                || head.starts_with(b".\n")
-                || (digits > 0 && head.get(digits) == Some(&b'\t'))
-            {
-                self.state = InflateState::Done;
-                return Ok(head);
-            }
-
-            let (decompress, gzip, skip) = if head[0] == 0x1f && head[1] == 0x8b {
-                match gzip_header_len(&head) {
-                    None => {
-                        self.head = head;
-                        return Ok(Vec::new());
-                    }
-                    Some(Err(e)) => return Err(e),
-                    Some(Ok(n)) => (flate2::Decompress::new(false), true, n),
-                }
-            } else if head[0] & 0x0f == 8
-                && (head[0] >> 4) <= 7
-                && (head[1] & 0x20) == 0
-                && (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 == 0
-            {
-                (flate2::Decompress::new(true), false, 0)
-            } else {
-                (flate2::Decompress::new(false), false, 0)
-            };
-
-            self.state = InflateState::Running(Box::new(decompress), gzip);
-            return self.feed_bounded(&head[skip..], out, max);
-        }
-
-        let mut rest: &[u8] = input;
-
-        if let InflateState::Running(d, gzip) = &mut self.state {
-            let gzip = *gzip;
-            // keep going while there is input left OR the last round filled the
-            // output space: headers compress way better than 8:1 and whatever
-            // didnt fit stays buffered inside the decompressor
-            loop {
-                // Fixed scratch: never reserve from an advertised compression
-                // ratio and never let decompress_vec grow an entire expansion.
-                let mut scratch = [0u8; 64 * 1024];
-                let (in_before, out_before) = (d.total_in(), d.total_out());
-                let status = d
-                    .decompress(rest, &mut scratch, flate2::FlushDecompress::None)
-                    .map_err(|e| NntpError::Decompress(e.to_string()))?;
-                rest = &rest[(d.total_in() - in_before) as usize..];
-                let produced = (d.total_out() - out_before) as usize;
-                if produced > max.saturating_sub(out.len()) {
-                    return Err(overview_budget());
-                }
-                out.reserve_exact(produced);
-                out.extend_from_slice(&scratch[..produced]);
-
-                if status == flate2::Status::StreamEnd {
-                    self.state = InflateState::Done;
-                    self.trailer_left = if gzip { 8 } else { 0 };
-                    break;
-                }
-
-                if produced == 0 {
-                    if rest.is_empty() {
-                        // needs more input
-                        return Ok(Vec::new());
-                    }
-                    if d.total_in() == in_before {
-                        return Err(bad("stuck"));
-                    }
-                }
-            }
-        }
-
-        // past the end of the compressed stream
-        let skip = self.trailer_left.min(rest.len());
-        self.trailer_left -= skip;
-        Ok(rest[skip..].to_vec())
+        self.0.feed_bounded(input, out, max).map_err(|e| match e {
+            nntp_rs::compressed::InflateError::Limit => overview_budget(),
+            nntp_rs::compressed::InflateError::Invalid(s) => NntpError::Decompress(s),
+        })
     }
-}
-
-/// Size of a gzip member header. None = need more bytes.
-fn gzip_header_len(b: &[u8]) -> Option<Result<usize>> {
-    if b.len() < 10 {
-        return None;
-    }
-
-    if b[2] != 8 {
-        return Some(Err(NntpError::Decompress("unknown gzip method".into())));
-    }
-
-    let flags = b[3];
-    let mut pos = 10;
-
-    if flags & 0x04 != 0 {
-        let xlen = u16::from_le_bytes([*b.get(pos)?, *b.get(pos + 1)?]) as usize;
-        pos += 2 + xlen;
-    }
-
-    for bit in [0x08, 0x10] {
-        if flags & bit != 0 {
-            pos += b.get(pos..)?.iter().position(|c| *c == 0)? + 1;
-        }
-    }
-
-    if flags & 0x02 != 0 {
-        pos += 2;
-    }
-
-    (b.len() >= pos).then_some(Ok(pos))
 }
 
 /// One server's connections, capped at its `connections` setting.
@@ -1802,7 +1599,7 @@ struct Server {
     key: String,
     /// what earlier builds named it, see `legacy_server_keys`
     legacy_keys: Vec<String>,
-    idle: Mutex<Vec<Conn>>,
+    idle: SessionPool<Conn>,
     permits: Arc<Semaphore>,
     down_until: Mutex<Option<Instant>>,
     /// set when the server's compressed headers couldnt be read
@@ -2027,54 +1824,51 @@ impl Server {
 /// A connection borrowed from a server. Goes back to the idle list on drop
 /// unless an error left it unusable, or a request on it never finished.
 struct Lease {
-    conn: Option<Conn>,
+    session: Session<Conn>,
     server: Arc<Server>,
-    _permit: OwnedSemaphorePermit,
-    /// a request was sent and its reply not fully read yet
-    busy: bool,
 }
 
 impl Lease {
     fn new(conn: Conn, server: Arc<Server>, permit: OwnedSemaphorePermit) -> Lease {
-        Lease { conn: Some(conn), server, _permit: permit, busy: false }
+        let session = server.idle.lease(conn, permit, |conn| {
+            conn.idle_since = Some(Instant::now());
+            !conn.poisoned
+        });
+        Lease { session, server }
     }
 
-    /// The connection, for one request: `check` its result to end it. A
-    /// request dropped part way (stopping) never reaches `check`, soo the
-    /// lease knows the reply is still on the wire and throws the connection away.
     fn begin(&mut self) -> &mut Conn {
-        self.busy = true;
-        self.conn.as_mut().expect("lease without a connection")
+        self.session.begin()
     }
 
     fn group(&self) -> Option<&str> {
-        self.conn.as_ref().and_then(|c| c.group.as_deref())
+        self.session.connection().and_then(|c| c.group.as_deref())
     }
 
     /// A listing came back whole on this connection: compressed, that clears the server's compression failures
     /// (a plain one says nothing about them).
     fn listing_read(&self) {
-        if self.conn.as_ref().is_some_and(|c| c.compressed) {
+        if self.session.connection().is_some_and(|c| c.compressed) {
             self.server.compress_refusals.store(0, Ordering::Relaxed);
         }
     }
 
     /// end the request: drop the connection when `r` broke it
     fn check<T>(&mut self, r: Result<T>) -> Result<T> {
-        self.busy = false;
+        self.session.complete();
         if let Err(e) = &r {
             note_failure(&self.server.key, failure_kind(e));
         }
         if r.as_ref().err().is_some_and(NntpError::breaks_connection) {
             self.collect_traffic();
-            self.conn = None;
+            drop(self.session.detach());
         }
         r
     }
 
     /// move the connection's byte counts onto its server
     fn collect_traffic(&mut self) {
-        if let Some(c) = self.conn.as_mut() {
+        if let Some(c) = self.session.connection_mut() {
             self.server.wire.fetch_add(std::mem::take(&mut c.wire), Ordering::Relaxed);
             self.server.text.fetch_add(std::mem::take(&mut c.text), Ordering::Relaxed);
         }
@@ -2084,11 +1878,6 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.collect_traffic();
-        // half a reply left unread would be the next request's answer
-        if let Some(mut conn) = self.conn.take().filter(|c| !self.busy && !c.poisoned) {
-            conn.idle_since = Some(Instant::now());
-            self.server.idle.lock().unwrap().push(conn);
-        }
     }
 }
 
@@ -2481,7 +2270,7 @@ impl Pool {
                         cfg: cfg.clone(),
                         key,
                         legacy_keys,
-                        idle: Mutex::new(Vec::new()),
+                        idle: SessionPool::default(),
                         permits: Arc::new(Semaphore::new(cfg.connections().max(1) as usize)),
                         down_until: Mutex::new(None),
                         no_compress: AtomicBool::new(false),
@@ -3075,16 +2864,7 @@ impl Pool {
         force: bool,
         status_limit: Option<usize>,
     ) -> Result<Option<Lease>> {
-        let idle = {
-            let mut idle = server.idle.lock().unwrap();
-            // a server closes a connection that sat idle a while, and the next request on it would fail the pass
-            idle.retain(|c| !is_stale(c.idle_since));
-            let on_group = group.and_then(|g| idle.iter().rposition(|c| c.group.as_deref() == Some(g)));
-            match on_group {
-                Some(pos) => Some(idle.swap_remove(pos)),
-                None => idle.pop(),
-            }
-        };
+        let idle = server.idle.take(|c| !is_stale(c.idle_since), |c| group.is_some() && c.group.as_deref() == group);
         if let Some(mut conn) = idle {
             // Reset capture-only policy when a normal caller reuses this connection.
             conn.status_limit = status_limit;
@@ -3458,7 +3238,7 @@ impl Pool {
         if old != i
             && let Some(s) = self.servers.get(old)
         {
-            s.idle.lock().unwrap().clear();
+            drop(s.idle.drain());
         }
         *self.failed_over_at.lock().unwrap() = (i > 0).then(Instant::now);
     }
@@ -3493,7 +3273,7 @@ impl Pool {
     pub fn disconnect(&self) {
         self.ready.store(false, Ordering::Relaxed);
         for s in &self.servers {
-            s.idle.lock().unwrap().clear();
+            drop(s.idle.drain());
         }
     }
 
@@ -3501,7 +3281,7 @@ impl Pool {
     pub async fn close(&self) {
         self.ready.store(false, Ordering::Relaxed);
         for s in &self.servers {
-            let conns: Vec<Conn> = std::mem::take(&mut *s.idle.lock().unwrap());
+            let conns: Vec<Conn> = s.idle.drain();
             for mut c in conns {
                 c.quit().await;
             }
@@ -4136,13 +3916,13 @@ impl Pool {
     /// (`no_compression`), and an idle connection would be compressed too. The compressed one is closed, and the plain
     /// one goes once the listing is read.
     async fn uncompressed(&self, lease: &mut Lease) -> Result<()> {
-        if !lease.conn.as_ref().is_some_and(|c| c.compressed) {
+        if !lease.session.connection().is_some_and(|c| c.compressed) {
             return Ok(());
         }
         lease.collect_traffic();
         // closed first: at the provider's connection limit the plain one takes its place, once the provider has seen
         // the old one go, which can take it a moment
-        lease.conn = None;
+        drop(lease.session.detach());
         let mut tries = 0;
         let mut conn = loop {
             match Conn::open(&lease.server.cfg, self.timeout, false).await {
@@ -4155,8 +3935,7 @@ impl Pool {
         };
         conn.set_rate_limiter(self.rate_limiter.clone());
         // used for this listing only, never kept idle: the server's other listings go on coming compressed
-        conn.poisoned = true;
-        lease.conn = Some(conn);
+        lease.session.replace_once(conn);
         Ok(())
     }
 
@@ -4170,7 +3949,7 @@ impl Pool {
                 *server.compress_off.lock().unwrap() = Some(Instant::now());
                 println!("{}: couldnt read compressed headers ({e}), turning compression off", server.cfg.host);
             }
-            server.idle.lock().unwrap().retain(|c| !c.compressed);
+            server.idle.retain(|c| !c.compressed);
         }
     }
 
@@ -4285,7 +4064,7 @@ impl Pool {
             }
 
             let sent = Instant::now();
-            let ask = match lease.conn.as_ref() {
+            let ask = match lease.session.connection() {
                 Some(c) if xzver_allowed => self.wants_xzver(&lease.server, c),
                 _ => Ask::No,
             };
@@ -4293,7 +4072,7 @@ impl Pool {
             let wide = end.saturating_sub(start) + 1 >= 2 * MIN_CHUNK;
             let mut requests = 1;
             let (method, r) = if matches!(ask, Ask::No) {
-                let compressed = lease.conn.as_ref().is_some_and(|c| c.compressed);
+                let compressed = lease.session.connection().is_some_and(|c| c.compressed);
                 let method = if compressed { "xover_gzip" } else { "xover" };
                 (method, lease.begin().xover_timed(start, end, Some(self.xover_deadline), fetch).await)
             } else {
@@ -4303,7 +4082,7 @@ impl Pool {
                     // nothing to tell it works by, and a server that ignores the range would read empty for good:
                     // the connection takes a plain XOVER of the slice, and the next listing probes
                     Ok(rows) if probing && rows.is_empty() => {
-                        lease.busy = false;
+                        lease.session.complete();
                         requests = 2;
                         let r = lease.begin().xover_timed(start, end, Some(self.xover_deadline), fetch).await;
                         if r.as_ref().is_ok_and(|rows| !rows.is_empty()) {
@@ -4323,14 +4102,14 @@ impl Pool {
                         self.xzver_works(&lease.server);
                         ("xzver", Err(e))
                     }
-                    // "400": the server is closing the connection, soo the slice goes again plain on another one
-                    Err(e) if e.code() == Some(400) => {
+                    // Closing or unexpected positive replies leave no reliable next status boundary.
+                    Err(e) if matches!(e.code(), Some(..=400)) => {
                         self.xzver_failed(&lease.server, &e, probing, false);
                         crate::profile::Load::add_since(&crate::profile::LOAD.xover_ns, sent);
                         crate::profile::LOAD.xovers.fetch_add(1, Ordering::Relaxed);
                         let _ = lease.check(Err::<(), _>(e));
                         lease.collect_traffic();
-                        lease.conn = None;
+                        drop(lease.session.detach());
                         xzver_allowed = false;
                         continue;
                     }
@@ -4338,7 +4117,7 @@ impl Pool {
                     // plain XOVER of the slice
                     Err(e @ (NntpError::Reply { .. } | NntpError::Decompress(_))) => {
                         self.xzver_failed(&lease.server, &e, probing, false);
-                        lease.busy = false;
+                        lease.session.complete();
                         requests = 2;
                         ("xover", lease.begin().xover_timed(start, end, Some(self.xover_deadline), fetch).await)
                     }
@@ -4391,7 +4170,7 @@ impl Pool {
             return (Err(error), asked);
         }
         while let Some(last) = rows.iter().map(|o| o.number).max().filter(|&n| n < end) {
-            lease.busy = false;
+            lease.session.complete();
             asked += 1;
             match lease.begin().xzver_timed(last + 1, end, Some(deadline), fetch).await {
                 Ok(mut more) => {
@@ -4501,7 +4280,7 @@ impl Pool {
                     connections: s.cfg.connections(),
                     limit,
                     in_use,
-                    open: in_use + s.idle.lock().unwrap().len(),
+                    open: in_use + s.idle.idle_count(),
                     indexing: indexing.contains(&i),
                     state,
                     headers: s.headers.load(Ordering::Relaxed),
@@ -4683,38 +4462,28 @@ impl Pool {
         (in_use + s.waiting.load(Ordering::Relaxed)) as f64 / limit as f64
     }
 
-    /// BODY from the least busy indexing server first, soo name lookups dont
+    /// BODY from the least busy indexing server first, so name lookups dont
     /// all queue on one server (equally busy ones in priority order), then
     /// from the others in priority order until one has it.
     pub async fn fetch_body(&self, message_id: &str) -> Result<Vec<u8>> {
-        let mut order = self.indexing_tier();
-        order.sort_by(|&a, &b| self.busy(a).total_cmp(&self.busy(b)));
-        let rest: Vec<usize> = (0..self.servers.len()).filter(|i| !order.contains(i)).collect();
-        order.extend(rest);
-        let mut last_err = Self::no_servers();
-
-        for i in order {
-            let mut lease = match self.lease(i, false).await {
-                Ok(l) => l,
-                Err(e) => {
-                    last_err = e;
-                    continue;
-                }
-            };
-
-            let r = within(self.body_deadline, "BODY", lease.begin().body(message_id)).await;
-            match lease.check(r) {
-                Ok(body) => return Ok(body),
-                Err(e) => last_err = e,
-            }
-        }
-
-        Err(last_err)
+        nntp_rs::reader::fetch_with_fallback(
+            self.indexing_tier(),
+            0..self.servers.len(),
+            |i| self.busy(i),
+            |i| async move {
+                let mut lease = self.lease(i, false).await?;
+                let r = within(self.body_deadline, "BODY", lease.begin().body(message_id)).await;
+                lease.check(r)
+            },
+            says_absent,
+            Self::no_servers,
+        )
+        .await
     }
 
     /// HEAD, the way `fetch_body` reads a BODY: least busy indexing server first, then the others until one has
     /// it. None: past `max_bytes` on the server that had it. When every server fails, a failure that may pass beats
-    /// a server saying it hasn't the article (`keep_worse`), so a caller can tell "gone" from "try again".
+    /// a server saying it hasn't the article, so a caller can tell "gone" from "try again".
     pub async fn fetch_head(&self, message_id: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
         self.fetch_capped(message_id, max_bytes, Capped::Head).await
     }
@@ -4730,40 +4499,35 @@ impl Pool {
     }
 
     async fn fetch_capped(&self, message_id: &str, max_bytes: usize, read: Capped) -> Result<Option<Vec<u8>>> {
-        let mut order = self.indexing_tier();
-        order.sort_by(|&a, &b| self.busy(a).total_cmp(&self.busy(b)));
-        let rest: Vec<usize> = (0..self.servers.len()).filter(|i| !order.contains(i)).collect();
-        order.extend(rest);
-        let mut kept: Option<NntpError> = None;
-        for i in order {
-            let mut lease = match self.lease(i, false).await {
-                Ok(l) => l,
-                Err(e) => {
-                    keep_worse(&mut kept, e);
-                    continue;
+        nntp_rs::reader::fetch_with_fallback(
+            self.indexing_tier(),
+            0..self.servers.len(),
+            |i| self.busy(i),
+            |i| async move {
+                let mut lease = self.lease(i, false).await?;
+                let r = match read {
+                    Capped::ControlLines => {
+                        within(self.body_deadline, "BODY", lease.begin().control_lines(message_id, max_bytes)).await
+                    }
+                    Capped::Head => within(self.body_deadline, "HEAD", lease.begin().head(message_id, max_bytes)).await,
+                    Capped::Body => {
+                        within(self.body_deadline, "BODY", lease.begin().body_capped(message_id, max_bytes)).await
+                    }
+                };
+                match lease.check(r) {
+                    // a cut read leaves the rest unread: the connection can't take another request
+                    Ok(None) => {
+                        lease.collect_traffic();
+                        drop(lease.session.detach());
+                        Ok(None)
+                    }
+                    result => result,
                 }
-            };
-            let r = match read {
-                Capped::ControlLines => {
-                    within(self.body_deadline, "BODY", lease.begin().control_lines(message_id, max_bytes)).await
-                }
-                Capped::Head => within(self.body_deadline, "HEAD", lease.begin().head(message_id, max_bytes)).await,
-                Capped::Body => {
-                    within(self.body_deadline, "BODY", lease.begin().body_capped(message_id, max_bytes)).await
-                }
-            };
-            match lease.check(r) {
-                // a cut read leaves the rest unread: the connection can't take another request
-                Ok(None) => {
-                    lease.collect_traffic();
-                    lease.conn = None;
-                    return Ok(None);
-                }
-                Ok(found) => return Ok(found),
-                Err(e) => keep_worse(&mut kept, e),
-            }
-        }
-        Err(kept.unwrap_or_else(Self::no_servers))
+            },
+            says_absent,
+            Self::no_servers,
+        )
+        .await
     }
 
     pub async fn list_groups(&self, pattern: Option<&str>) -> Result<Vec<(String, u64)>> {
@@ -4974,24 +4738,6 @@ pub fn detect_use_ssl(host: &str, port: u16) -> bool {
     !(matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") || host.ends_with(".local"))
 }
 
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("tls versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-
-        Arc::new(config)
-    });
-
-    CONFIG.clone()
-}
-
 /// An overview line as the indexer reads it (`parse_overview`), for tools that read stored lines back.
 pub fn overview_of(line: &[u8]) -> Option<Overview> {
     parse_overview(line)
@@ -5080,38 +4826,8 @@ pub fn wildmatch(name: &str, pattern: &str) -> bool {
     re.is_match(name)
 }
 
-/// Decode a yEnc article body. None when there is no `=ybegin` line.
-pub fn yenc_decode(lines: &[Vec<u8>]) -> Option<Vec<u8>> {
-    Some(decode_payload(yenc_lines(lines)?, &mut LineDecoder::<false>::default()))
-}
-
-use nntp_rs::yenc_simd::LineDecoder;
-
-/// The probe checks the part checksum only when its trailer supplies one.
-pub(crate) fn yenc_decode_checked(lines: &[Vec<u8>]) -> Option<(Vec<u8>, u32)> {
-    let mut decoder = LineDecoder::<true>::default();
-    let body = decode_payload(yenc_lines(lines)?, &mut decoder);
-    Some((body, decoder.checksum()))
-}
-
-fn yenc_lines(lines: &[Vec<u8>]) -> Option<&[Vec<u8>]> {
-    let start = lines.iter().position(|l| l.starts_with(b"=ybegin "))?;
-    let data = &lines[start + 1..];
-    let end = data.iter().position(|l| l.starts_with(b"=yend")).unwrap_or(data.len());
-    Some(&data[..end])
-}
-
-// The input is already dot-unstuffed. Headerless XZVER skips all =yend
-// lines. Normal articles are sliced at the first one by yenc_lines.
-fn decode_payload<const CHECK: bool>(lines: &[Vec<u8>], decoder: &mut LineDecoder<CHECK>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(lines.iter().map(Vec::len).sum());
-    for line in lines {
-        if !line.starts_with(b"=ypart ") && !line.starts_with(b"=yend") {
-            decoder.append_line(line, &mut out);
-        }
-    }
-    out
-}
+pub use nntp_rs::article_lines::yenc_decode;
+pub(crate) use nntp_rs::article_lines::yenc_decode_with_crc as yenc_decode_checked;
 
 /// Returns `true` for Highwinds / Omicron backends (e.g. `news.eweka.nl`,
 /// `news.newshosting.com`) where `XZVER` is advertised in `HELP` but hangs on the
@@ -5160,11 +4876,7 @@ fn inflate_xzver_in(lines: &[Vec<u8>], max: usize) -> Result<Vec<u8>> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let compressed = if let Some(decoded) = yenc_decode(lines) {
-        decoded
-    } else {
-        decode_payload(lines, &mut LineDecoder::<false>::default())
-    };
+    let compressed = nntp_rs::article_lines::xzver_payload(lines);
     let mut inflater = Inflater::default();
     let mut inflated = Vec::new();
     inflater.feed_bounded(&compressed, &mut inflated, max)?;
@@ -5374,19 +5086,30 @@ mod tests {
 
     #[test]
     fn a_failure_that_may_pass_beats_an_absent_article() {
-        let reply = |code, message: &str| NntpError::Reply { code, message: message.into() };
-        let mut kept = None;
-        keep_worse(&mut kept, reply(400, "busy"));
-        keep_worse(&mut kept, reply(430, "No Such Article"));
-        assert_eq!(kept.as_ref().and_then(NntpError::code), Some(400));
-        let mut kept = None;
-        keep_worse(&mut kept, reply(430, "No Such Article"));
-        keep_worse(&mut kept, reply(430, "Failed forwarding"));
-        assert!(kept.as_ref().is_some_and(|e| !says_absent(e)));
-        let mut kept = None;
-        keep_worse(&mut kept, reply(430, "No Such Article"));
-        keep_worse(&mut kept, reply(423, "no such number"));
-        assert!(kept.as_ref().is_some_and(says_absent));
+        run(async {
+            for (code, message, absent) in [
+                (400, "busy", false),
+                (430, "Failed forwarding", false),
+                (423, "Failed forwarding", false),
+                (423, "no such number", true),
+            ] {
+                let err = nntp_rs::reader::fetch_with_fallback(
+                    vec![0],
+                    [1],
+                    |_| 0.0,
+                    |i| {
+                        let (code, message) = if i == 0 { (code, message) } else { (430, "No Such Article") };
+                        std::future::ready(Err::<(), _>(NntpError::Reply { code, message: message.into() }))
+                    },
+                    says_absent,
+                    || unreachable!(),
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(says_absent(&err), absent);
+                assert_eq!(err.code(), Some(if absent { 430 } else { code }));
+            }
+        });
     }
 
     #[test]
@@ -5448,6 +5171,75 @@ mod tests {
 
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn login_preserves_limit_classification_without_echoing_credentials() {
+        run(async {
+            let (client, mut peer) = tokio::io::duplex(4096);
+            peer.write_all(b"201 ready\r\n381 password\r\n502 too many connections token42\r\n").await.unwrap();
+            let mut conn = Conn::over(Box::new(client), Duration::from_secs(5));
+            let server = UsenetServer::new("test", "u", "token42", 563);
+            let err = conn.log_in(&server, false).await.unwrap_err();
+            assert_eq!(refusal(&err), Refusal::TooMany);
+            assert!(!err.to_string().contains("token42"));
+            assert_eq!(conn.sent, b"AUTHINFO USER u\r\nAUTHINFO PASS token42\r\n".len() as u64);
+        });
+    }
+
+    #[test]
+    fn unexpected_block_on_stat_disables_reuse() {
+        run(async {
+            let (client, mut peer) = tokio::io::duplex(4096);
+            peer.write_all(b"222 unexpected body\r\n223 fake status\r\n.\r\n").await.unwrap();
+            let mut conn = Conn::over(Box::new(client), Duration::from_secs(5));
+            assert_eq!(conn.stat("<id@test>").await.unwrap_err().code(), Some(222));
+            assert!(conn.poisoned);
+            assert!(conn.stat("<other@test>").await.is_err());
+        });
+    }
+
+    #[test]
+    fn login_requires_one_line_ending() {
+        run(async {
+            for (ending, valid) in [("\r\n", true), ("\r\r\n", false)] {
+                let (client, mut peer) = tokio::io::duplex(4096);
+                peer.write_all(format!("200 ready\r\n281{ending}").as_bytes()).await.unwrap();
+                let mut conn = Conn::over(Box::new(client), Duration::from_secs(5));
+                let server = UsenetServer::new("test", "u", "secret", 563);
+                assert_eq!(conn.log_in(&server, false).await.is_ok(), valid);
+            }
+        });
+    }
+
+    #[test]
+    fn login_never_reports_missing_articles() {
+        run(async {
+            for prefix in ["", "200 ready\r\n", "200 ready\r\n381 password\r\n"] {
+                for code in [423, 430] {
+                    let (client, mut peer) = tokio::io::duplex(4096);
+                    let reply = format!("{prefix}{code} Failed forwarding token42\r\n");
+                    peer.write_all(reply.as_bytes()).await.unwrap();
+                    let mut conn = Conn::over(Box::new(client), Duration::from_secs(5));
+                    let server = UsenetServer::new("test", "u", "token42", 563);
+                    let err = conn.log_in(&server, false).await.unwrap_err();
+                    assert!(!says_absent(&err));
+                    assert!(!err.to_string().contains("token42"));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn login_validates_both_fields_before_writing() {
+        run(async {
+            let (client, mut peer) = tokio::io::duplex(4096);
+            peer.write_all(b"200 ready\r\n").await.unwrap();
+            let mut conn = Conn::over(Box::new(client), Duration::from_secs(5));
+            let server = UsenetServer::new("test", "u", "pass\r\nQUIT", 563);
+            assert!(matches!(conn.log_in(&server, false).await, Err(NntpError::Protocol(_))));
+            assert_eq!(conn.sent, 0);
+        });
+    }
 
     #[test]
     fn a_connection_idle_a_while_is_stale() {
@@ -5958,6 +5750,8 @@ mod tests {
         for (code, m) in many {
             assert_eq!(r(code, m), Refusal::TooMany, "{m}");
         }
+        assert_eq!(r(481, "Too many failed logins on this connection"), Refusal::Auth);
+        assert_eq!(r(400, "Too many commands"), Refusal::Other);
         assert_eq!(r(502, "Authentication Failed"), Refusal::Auth);
         assert_eq!(r(502, "Access Denied. Please check your login/pw."), Refusal::Auth);
         assert_eq!(r(400, "service temporarily unavailable"), Refusal::Other);
@@ -6627,55 +6421,70 @@ mod xzver_fallback_tests {
     /// slice is read plain on a third connection, not handed to the indexer as a deflate error.
     #[test]
     fn an_unreadable_listing_after_a_hang_up_is_read_plain() {
-        run(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let connections = Arc::new(AtomicUsize::new(0));
-            let seen = connections.clone();
-            tokio::spawn(async move {
-                loop {
-                    let Ok((sock, _)) = listener.accept().await else { return };
-                    let n = seen.fetch_add(1, Ordering::SeqCst);
-                    tokio::spawn(async move {
-                        let (read, mut write) = sock.into_split();
-                        let mut lines = tokio::io::BufReader::new(read);
-                        let _ = write.write_all(b"200 hi\r\n").await;
-                        loop {
-                            let mut line = String::new();
-                            if tokio::io::AsyncBufReadExt::read_line(&mut lines, &mut line).await.unwrap_or(0) == 0 {
-                                return;
+        for prior in [0, 1] {
+            run(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let connections = Arc::new(AtomicUsize::new(0));
+                let seen = connections.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((sock, _)) = listener.accept().await else { return };
+                        let n = seen.fetch_add(1, Ordering::SeqCst);
+                        tokio::spawn(async move {
+                            let (read, mut write) = sock.into_split();
+                            let mut lines = tokio::io::BufReader::new(read);
+                            let _ = write.write_all(b"200 hi\r\n").await;
+                            loop {
+                                let mut line = String::new();
+                                if tokio::io::AsyncBufReadExt::read_line(&mut lines, &mut line).await.unwrap_or(0) == 0
+                                {
+                                    return;
+                                }
+                                let reply: &[u8] = match line.split_whitespace().next().unwrap_or("") {
+                                    "AUTHINFO" if line.contains("USER") => b"381 more\r\n",
+                                    "AUTHINFO" => b"281 ok\r\n",
+                                    "GROUP" => b"211 2 1 2 g\r\n",
+                                    "XFEATURE" => b"290 compressing\r\n",
+                                    "XOVER" if n == 0 => return,
+                                    "XOVER" if n == 1 => {
+                                        b"224 ok [COMPRESS=GZIP]\r\nnot a deflate stream at all\r\n.\r\n"
+                                    }
+                                    "XOVER" => XOVER_ROWS,
+                                    _ => b"500 what\r\n",
+                                };
+                                let _ = write.write_all(reply).await;
                             }
-                            let reply: &[u8] = match line.split_whitespace().next().unwrap_or("") {
-                                "AUTHINFO" if line.contains("USER") => b"381 more\r\n",
-                                "AUTHINFO" => b"281 ok\r\n",
-                                "GROUP" => b"211 2 1 2 g\r\n",
-                                "XFEATURE" => b"290 compressing\r\n",
-                                "XOVER" if n == 0 => return,
-                                "XOVER" if n == 1 => b"224 ok [COMPRESS=GZIP]\r\nnot a deflate stream at all\r\n.\r\n",
-                                "XOVER" => XOVER_ROWS,
-                                _ => b"500 what\r\n",
-                            };
-                            let _ = write.write_all(reply).await;
-                        }
-                    });
-                }
+                        });
+                    }
+                });
+                let pool = pool(port, true);
+                pool.servers[0].headers.store(prior, Ordering::Relaxed);
+                assert_eq!(numbers(&pool.xover_on(0, "g", 1, 2).await.unwrap()), [1, 2]);
+                assert_eq!(connections.load(Ordering::SeqCst), if prior == 0 { 3 } else { 4 });
+                assert_eq!(pool.servers[0].idle.idle_count(), usize::from(prior == 0));
             });
-            let pool = pool(port, true);
-            assert_eq!(numbers(&pool.xover_on(0, "g", 1, 2).await.unwrap()), [1, 2]);
-            assert_eq!(connections.load(Ordering::SeqCst), 3);
-        });
+        }
     }
 
-    /// a "400" to XZVER means the server is closing: the slice is read on another connection
+    /// Closing and unexpected multiline replies both need a fresh connection.
     #[test]
-    fn a_400_to_xzver_reads_the_slice_on_another_connection() {
-        run(async {
-            let (port, log) = serve(b"400 closing\r\n".to_vec()).await;
-            let pool = pool(port, true);
-            assert_eq!(numbers(&pool.xover_on(0, "g", 1, 2).await.unwrap()), [1, 2]);
-            assert_eq!(count(&log, "AUTHINFO"), 4, "two logins");
-            assert!(matches!(*pool.servers[0].xzver.lock().unwrap(), Xzver::Cooling(_)));
-        });
+    fn xzver_fallback_discards_closing_and_misaligned_connections() {
+        for reply in [b"400 closing\r\n".as_slice(), b"222 unexpected body\r\n224 misleading\r\n.\r\n"] {
+            run(async move {
+                let (port, log) = serve(reply.to_vec()).await;
+                let pool = pool(port, true);
+                assert_eq!(numbers(&pool.xover_on(0, "g", 1, 2).await.unwrap()), [1, 2]);
+                assert_eq!(count(&log, "AUTHINFO"), 4, "two logins");
+                let state = *pool.servers[0].xzver.lock().unwrap();
+                if reply.starts_with(b"400") {
+                    assert!(matches!(state, Xzver::Cooling(_)));
+                } else {
+                    // A BODY response demonstrates a broken XZVER implementation.
+                    assert!(matches!(state, Xzver::Refused(_)));
+                }
+            });
+        }
     }
 }
 

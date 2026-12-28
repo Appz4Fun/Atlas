@@ -1,6 +1,6 @@
 //! Owned-loopback transport boundaries; no configured provider participates.
 use super::*;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 async fn response(wire: Vec<u8>) -> (Conn, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
