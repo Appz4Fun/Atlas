@@ -1,0 +1,91 @@
+# Return candidate Cargo files to the maintainer. Signing, PRs and merging
+# happen outside this read-only workflow and go through normal review.
+name: Prepare nntp-rs pin
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/prepare-nntp.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'Appz4Fun/Atlas' &&
+      github.actor == 'xbmc4lyfe' && github.triggering_actor == 'xbmc4lyfe' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login == 'xbmc4lyfe'))
+    runs-on: [self-hosted, home-linux]
+    timeout-minutes: 15
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify patch baseline and full history
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse --is-shallow-repository)" = false
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+
+      - uses: ./.github/actions/private-deps
+        with:
+          nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
+      - name: Resolve the main revision and lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          url=https://github.com/Appz4Fun/nntp-rs
+          rev=$(git ls-remote --exit-code "$url" refs/heads/main | cut -f1)
+          [[ $rev =~ ^[0-9a-f]{40}$ ]]
+          prefix='nntp-rs = { git = "'"$url"'", rev = "'
+          [[ $(grep -Fc "$prefix" Cargo.toml) == 1 ]]
+          sed -Ei '/^nntp-rs = /s/rev = "[a-f0-9]{40}"/rev = "'"$rev"'"/' Cargo.toml
+          [[ $(grep -Fc "$prefix$rev\"" Cargo.toml) == 1 ]]
+
+          # Cargo owns the lockfiles. Fetching does not execute build scripts.
+          cargo +1.100.0 fetch
+          cargo +1.100.0 fetch --locked --offline
+          grep -Fxq "source = \"git+$url?rev=$rev#$rev\"" Cargo.lock
+      - name: Remove deploy keys
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:?}/deps-ssh"
+
+      - name: Return a checksummed Cargo patch without artifact storage
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, difflib, hashlib, re, subprocess
+          from pathlib import Path
+
+          # Zero context. Export only pin lines and Cargo package metadata.
+          url = re.escape("https://github.com/Appz4Fun/nntp-rs")
+          pin = rf'nntp-rs = {{ git = "{url}", rev = "[0-9a-f]{{40}}", [a-z0-9"=[\], -]+}}'
+          source = rf'source = "git\+{url}\?rev=[0-9a-f]{{40}}#[0-9a-f]{{40}}"'
+          package = r'(?:\[\[package\]\]|dependencies = \[|\]|(?:name = |version = |checksum = )"[a-zA-Z0-9.+_-]+"| "[a-zA-Z0-9.+_ -]+",|source = "registry\+https://github\.com/rust-lang/crates.io-index"|)'
+          patch = []
+          for path in ['Cargo.toml', 'Cargo.lock']:
+              before = subprocess.check_output(["git", "show", "HEAD:" + path]).decode()
+              after = Path(path).read_text()
+              allowed = pin if path.endswith(".toml") else source + "|" + package
+              for line in difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                               "a/" + path, "b/" + path, n=0):
+                  if line.startswith(("+", "-")) and line not in ("--- a/" + path + "\n", "+++ b/" + path + "\n"):
+                      if not re.fullmatch(allowed, line[1:].rstrip("\n")):
+                          raise SystemExit("Unexpected Cargo content, review manually")
+                  patch.append(line)
+          data = "".join(patch).encode()
+          print("NNTP-PIN-V1", hashlib.sha256(data).hexdigest(), base64.b64encode(data).decode() or "-")
+          PY
