@@ -1607,6 +1607,12 @@ async fn run_servers(
             config.postprocess.settle_secs,
         )
     ));
+    if sched.remux_only {
+        tasks.spawn(named!(
+            "assisted remux recovery".into(),
+            assisted::run(sched.clone(), db.clone(), runtime.schema().to_owned())
+        ));
+    }
     tasks.spawn(named!("native media group priority".into(), follow_media(sched.clone(), db.clone())));
     for &(server, count) in &plan {
         for _ in 0..count {
@@ -2121,6 +2127,8 @@ fn index(config: Config, stop: Arc<AtomicBool>, native: NativeRuntime) -> i32 {
     stats.lock().unwrap().write("", "", false, false);
     code
 }
+
+mod assisted;
 
 #[cfg(test)]
 mod tests {
