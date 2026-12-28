@@ -228,7 +228,10 @@ def recover(root, schema, output):
                             raise ValueError("split the evidence window")
                         records.add(packet)
                 try:
-                    posted = int(parsedate_to_datetime(fields[3].decode("ascii")).timestamp())
+                    date = parsedate_to_datetime(fields[3].decode("ascii"))
+                    if date.utcoffset() is None:
+                        continue
+                    posted = int(date.timestamp())
                 except (ValueError, OverflowError, OSError):
                     continue
                 if stats["bodies"] > 300000:

@@ -1,8 +1,11 @@
+import os
 import struct
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 from par2_recover import MAGIC, md5, recover
 
@@ -70,6 +73,20 @@ class Recovery(unittest.TestCase):
         rows = result.read_text().splitlines()
         self.assertTrue(rows[1].endswith("\tpar2-v1"))
         self.assertEqual(rows[2:], ["1\t123\t4@example.invalid", "2\t123\t2@example.invalid"])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "requires tzset")
+    def test_unknown_timezone(self):
+        path = self.root / "alt.binaries.test4" / "overview"
+        original = path.read_text()
+        try:
+            for zone in ("UTC", "EST5EDT"):
+                with patch.dict(os.environ, TZ=zone):
+                    time.tzset()
+                    for suffix in (" -0000", ""):
+                        path.write_text(original.replace(" GMT", suffix))
+                        self.assertFalse(recover(self.root, "test", self.root)["verified"])
+        finally:
+            time.tzset()
 
     def test_ambiguous(self):
         self.article(5, self.content[:6], 1)
