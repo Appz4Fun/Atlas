@@ -3464,6 +3464,38 @@ mod tests {
     }
 
     #[test]
+    fn mp4_track_languages_follow_each_media_header_version() {
+        let mut entry = vec![0; 86];
+        entry[..4].copy_from_slice(&86u32.to_be_bytes());
+        entry[4..8].copy_from_slice(b"avc1");
+        let mut stsd = vec![0; 8];
+        stsd[7] = 1;
+        stsd.extend(entry);
+        let stbl = mp4_box(b"stbl", &mp4_box(b"stsd", &stsd));
+        let track = |header: &[u8]| {
+            let mut mdia = mp4_box(b"hdlr", &[&[0; 8][..], b"vide"].concat());
+            mdia.extend(mp4_box(b"mdhd", header));
+            mdia.extend(mp4_box(b"minf", &stbl));
+            mp4_box(b"trak", &mp4_box(b"mdia", &mdia))
+        };
+        let mut header = [0; 36];
+        header[20..22].copy_from_slice(&0x15c7u16.to_be_bytes()); // eng
+        let mut tracks = track(&header[..24]);
+        header[0] = 1;
+        // The old language offset now falls inside the modification time.
+        header[32..34].copy_from_slice(&0x1a41u16.to_be_bytes()); // fra
+        tracks.extend(track(&header));
+        tracks.extend(track(&header[..33]));
+        header[32..34].copy_from_slice(&0x55c4u16.to_be_bytes()); // und
+        tracks.extend(track(&header));
+
+        let mut info = MediaInfo::default();
+        moov(&tracks, &[], &[], &mut info);
+        let languages: Vec<_> = info.video.iter().map(|v| v.language.as_deref()).collect();
+        assert_eq!(languages, [Some("eng"), Some("fra"), None, None]);
+    }
+
+    #[test]
     fn mp4_tracks_come_out() {
         let mut entry = vec![0u8; 86];
         entry[4..8].copy_from_slice(b"hvc1");
