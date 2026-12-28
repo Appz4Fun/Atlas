@@ -1,7 +1,7 @@
 //! Completed provider LIST input. Construction stays at the checked NNTP
 //! boundary; web readers and database callers cannot manufacture completion.
 
-use super::{Conn, NntpError, Pool, Result};
+use super::{Conn, NntpError, Operation, Pool, Result};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -185,22 +185,16 @@ impl Conn {
             return Err(invalid("LIST scratch exceeds ownership admission"));
         }
         let argument = pattern.map_or_else(|| "ACTIVE".into(), |pattern| format!("ACTIVE {pattern}"));
-        let (code, message) = self.command("LIST", Some(&argument)).await?;
-        let (pattern, message) = if code != 215 && pattern.is_some() {
-            let (code, message) = self.command("LIST", Some("ACTIVE")).await?;
-            if code != 215 {
-                return Err(NntpError::Reply { code, message });
+        let (pattern, message) = match self.request(Operation::List, Some(&argument)).await {
+            Ok(message) => (pattern, message),
+            Err(NntpError::Reply { .. }) if pattern.is_some() && !self.poisoned => {
+                (None, self.request(Operation::List, Some("ACTIVE")).await?)
             }
-            (None, message)
-        } else {
-            if code != 215 {
-                return Err(NntpError::Reply { code, message });
-            }
-            (pattern, message)
+            Err(error) => return Err(error),
         };
         // Existing compressed/BODY paths are untouched. This narrow capture
         // refuses compressed LIST input rather than use an unbounded inflater.
-        if message.to_ascii_uppercase().contains("COMPRESS=GZIP") {
+        if nntp_rs::reader::compressed_reply(&message) {
             return Err(invalid("compressed LIST capture is unavailable"));
         }
         let captured_at = i64::try_from(
