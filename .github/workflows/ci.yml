@@ -79,8 +79,7 @@ jobs:
           strip client
           ./client --list | grep timed_live_sample
       - run: sha256sum client
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: bench-client
-          path: client
-          retention-days: 1
+      - run: |
+          cp client /tmp/affc-$GITHUB_RUN_ID
+          for i in $(seq 1 90); do test -f /tmp/affc-$GITHUB_RUN_ID.done && exit 0; sleep 5; done
+          exit 1
