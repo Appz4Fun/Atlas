@@ -120,6 +120,12 @@ In tier mode, `alt.binaries.misc`, `alt.binaries.boneless` and `alt.binaries.blo
 
 The header linker scans up to 16,384 headers per transaction in all modes. It also stops after the row that brings retained data to an estimated 1 MiB. Each transaction saves its position so a restart can resume within a block. Headers that expire before staging still need a backfill.
 
+When posters and subjects rotate on every segment, a trusted operator can supply an ordered segment map from an existing NZB. Tier mode checks the private `ATLAS_HOME/remux-maps/` directory every ten seconds. Use one writer, one indexer and an empty directory accessible only to the indexer account. Write a temporary file there and atomically rename it to `ready`. Never accept untrusted uploads. The checksum detects corruption and does not authenticate the source.
+
+Use LF lines and tab-separated fields. Line one is the lowercase SHA-256 hex digest of all subsequent bytes. Line two contains the catalogue schema, ASCII MKV filename matching the tiers, enabled newsgroup, Unix posting time in seconds and segment count. Each subsequent row contains the consecutive part number starting at 1, byte count and unique bare message ID. Limits are 16 MiB per map, 150,000 segments and 16 MiB per segment.
+
+The indexer resumes `active` after interruption. Remove the `saved` or `rejected` receipt before submitting another map. Both contain private message IDs. A save acknowledges native ingestion with poster `NZB-assisted`. Normal settlement and expiry still apply. This recovers the mapped video only and makes no provider availability guarantee.
+
 In this mode, one in four database postprocessing turns first looks for newly due, complete obfuscated releases of at least 4 GiB without a display name. This gives PAR2, archive and NFO recovery a chance to run before local articles expire. If none are ready, Atlas uses the usual newest work. The oldest backlog still gets every fourth turn. Size only affects scheduling. The same tier checks apply before publication.
 
 One in four network turns first looks for complete, unnamed obfuscated uploads in the 4 to under 15 GiB rank awaiting a first PAR2 or archive listing attempt. This lets smaller uploads progress while larger ones are queued. If none qualify, normal ranking applies. The newest and oldest turns stay unchanged.
