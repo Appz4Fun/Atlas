@@ -354,3 +354,101 @@ fn a_retry_that_says_not_here_leaves_the_article_missing() {
     let pool = Pool::new(&[mock(spawn_server(s), "secret", 2, 1)]);
     assert_eq!(rt.block_on(pool.background_body("<msg1@mock>", MIB)).unwrap(), BackgroundBody::Missing);
 }
+
+/// Keep the foreground FIFO nonempty across successive connection handoffs.
+/// A background request that only polls for spare connections cannot finish.
+#[test]
+fn background_progress_under_continuous_indexing() {
+    let rt = runtime();
+    let mut state = stalling(0, Duration::ZERO, yenc_body("a.bin", b"hello"));
+    Arc::get_mut(&mut state).unwrap().xover_delay = Duration::from_millis(30);
+    let pool = Arc::new(Pool::new(&[mock(spawn_server(state.clone()), "secret", 2, 1)]));
+    let foreground: Vec<_> = (0..6)
+        .map(|_| {
+            let pool = pool.clone();
+            rt.spawn(async move {
+                loop {
+                    pool.fetch_headers(GROUP, 1, 2).await.unwrap();
+                }
+            })
+        })
+        .collect();
+    common::wait_for("queued indexing", || pool.server_stats()[0].waiting >= 2);
+    let before = state.xovers.load(Ordering::SeqCst);
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..2 {
+                let body = pool.background_body("<msg1@mock>", MIB).await.unwrap();
+                assert_eq!(body, BackgroundBody::Body(b"hello".to_vec()));
+            }
+        })
+        .await
+        .expect("background starved by a continuous stream of overviews");
+    });
+    assert!(state.xovers.load(Ordering::SeqCst) > before);
+    assert!(state.peak.load(Ordering::SeqCst) <= 2);
+    for task in foreground {
+        task.abort();
+    }
+}
+
+#[test]
+fn cancelling_a_contended_reader_passes_its_turn_to_the_next() {
+    let rt = runtime();
+    let state = stalling(1, Duration::from_secs(2), yenc_body("a.bin", b"hello"));
+    let pool =
+        Arc::new(Pool::new(&[mock(spawn_server(state.clone()), "secret", 1, 1)]).with_body_patience(Duration::ZERO));
+    let indexing = {
+        let pool = pool.clone();
+        rt.spawn(async move { pool.fetch_headers(GROUP, 1, 2).await })
+    };
+    common::wait_for("indexer has sole connection", || state.stalled.load(Ordering::SeqCst) == 1);
+    rt.block_on(async {
+        let mut first = Box::pin(pool.background_body("<msg1@mock>", MIB));
+        let mut second = Box::pin(pool.background_body("<msg1@mock>", MIB));
+        for read in [&mut first, &mut second] {
+            assert!(tokio::time::timeout(Duration::from_millis(20), read).await.is_err());
+            assert_eq!(pool.server_stats()[0].waiting, 1, "only one reader may enter the provider FIFO");
+        }
+        drop(first);
+        assert_eq!(pool.server_stats()[0].waiting, 0);
+        let body = tokio::time::timeout(Duration::from_secs(5), second).await.unwrap().unwrap();
+        assert_eq!(body, BackgroundBody::Body(b"hello".to_vec()));
+        indexing.await.unwrap().unwrap();
+    });
+    assert_eq!(pool.server_stats()[0].waiting, 0);
+    assert_eq!(state.peak.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn spare_connections_allow_parallel_background_transfers() {
+    let rt = runtime();
+    let mut state = stalling(0, Duration::ZERO, yenc_body("a.bin", b"hello"));
+    Arc::get_mut(&mut state).unwrap().body_delay = Duration::from_millis(500);
+    let pool = Arc::new(Pool::new(&[mock(spawn_server(state.clone()), "secret", 4, 1)]));
+    rt.block_on(async {
+        let other = pool.clone();
+        let first = rt.spawn(async move { other.background_body("<msg1@mock>", MIB).await });
+        let second = pool.background_body("<msg1@mock>", MIB).await;
+        for body in [first.await.unwrap(), second] {
+            assert_eq!(body.unwrap(), BackgroundBody::Body(b"hello".to_vec()));
+        }
+    });
+    assert_eq!(state.peak.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn failed_background_turn_is_released_before_retry() {
+    let rt = runtime();
+    let state = troubled(1);
+    let pool = Pool::new(&[mock(spawn_server(state.clone()), "secret", 1, 1)]).with_body_patience(Duration::ZERO);
+    rt.block_on(async {
+        let read = pool.background_body("<msg1@mock>", MIB);
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), read).await.unwrap().unwrap(),
+            BackgroundBody::Body(_)
+        ));
+    });
+    assert_eq!(state.body_troubles_left.load(Ordering::SeqCst), 0);
+    assert_eq!(pool.server_stats()[0].waiting, 0);
+}

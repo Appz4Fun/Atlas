@@ -1804,6 +1804,8 @@ struct Server {
     legacy_keys: Vec<String>,
     idle: Mutex<Vec<Conn>>,
     permits: Arc<Semaphore>,
+    // One contended background transfer at a time. Never reserves a connection.
+    background_turn: Semaphore,
     down_until: Mutex<Option<Instant>>,
     /// set when the server's compressed headers couldnt be read
     no_compress: AtomicBool,
@@ -1927,7 +1929,7 @@ pub enum BackgroundRead {
 }
 
 /// how long a background body waits for room before it queues like anything else
-const BODY_PATIENCE: Duration = Duration::from_secs(20);
+const BODY_PATIENCE: Duration = Duration::from_millis(500);
 
 /// Counts a request waiting for a connection while it lives (a request
 /// dropped while it waits is counted out too).
@@ -2482,6 +2484,7 @@ impl Pool {
                         key,
                         legacy_keys,
                         idle: Mutex::new(Vec::new()),
+                        background_turn: Semaphore::new(1),
                         permits: Arc::new(Semaphore::new(cfg.connections().max(1) as usize)),
                         down_until: Mutex::new(None),
                         no_compress: AtomicBool::new(false),
@@ -2758,7 +2761,7 @@ impl Pool {
         self
     }
 
-    /// At most `headers` fetched and not saved yet, over every pass at once.
+    /// Grace period for indexing before a background read joins the provider queue.
     pub fn with_body_patience(mut self, patience: Duration) -> Self {
         self.body_patience = patience;
         self
@@ -3217,7 +3220,7 @@ impl Pool {
 
     /// A body for background work. Tries each server, least busy first, taking a
     /// connection only when nobody waits for one and more than limit/4 are free.
-    /// Past its patience with none it queues normally, soo it cant starve either.
+    /// After the grace period one reader per server can join the ordinary FIFO.
     /// Missing: every server said so. Err: a server couldnt be asked.
     pub async fn background_body(&self, message_id: &str, max_bytes: usize) -> Result<BackgroundBody> {
         self.background_read(message_id, max_bytes, BackgroundRead::Capped).await
@@ -3328,6 +3331,11 @@ impl Pool {
                 }
                 failed[i] = Some(e);
             };
+            // Prefer an open turn within each tier when several providers are
+            // saturated. Take a snapshot since the permits change concurrently.
+            if start.elapsed() >= self.body_patience && left.len() > 1 {
+                left.sort_by_cached_key(|&i| (fallback(i), self.servers[i].background_turn.available_permits() == 0));
+            }
             for i in left.drain(..) {
                 // a fallback server waits while any other server waits for room: it's asked only once they've answered
                 if fallback(i) && no_room.iter().any(|&j| !fallback(j)) {
@@ -3343,12 +3351,25 @@ impl Pool {
                     continue;
                 }
                 // a server resting after a failure was counted then, not each time it's passed over
+                let acquisition = crate::metrics::span("nntp.background_lease");
+                // Keep this fair turn until the lease is dropped, including on
+                // cancellation. A burst of background readers cannot fill the
+                // foreground FIFO. Spare capacity bypasses this gate on initial probes.
+                let turn = if start.elapsed() >= self.body_patience {
+                    Some(self.servers[i].background_turn.acquire().await.expect("semaphore closed"))
+                } else {
+                    None
+                };
                 let resting = self.is_down(i);
-                let lease = if start.elapsed() >= self.body_patience {
+                let lease = if turn.is_some() {
                     self.lease_for_with_status_bound(i, None, false, status_limit).await.map(Some)
                 } else {
                     self.background_lease_bounded(i, status_limit).await
                 };
+                if lease.is_err() {
+                    acquisition.failed();
+                }
+                drop(acquisition);
                 let mut lease = match lease {
                     Ok(Some(lease)) => lease,
                     Ok(None) => {
@@ -3364,6 +3385,7 @@ impl Pool {
                     }
                 };
                 let request_started = Instant::now();
+                let transfer = crate::metrics::span("nntp.background_transfer");
                 // the body, and whether it was read to its end
                 let r = within(self.body_deadline, "BODY", async {
                     match read {
@@ -3388,6 +3410,10 @@ impl Pool {
                     }
                 })
                 .await;
+                if r.as_ref().is_err_and(|e| !says_absent(e)) {
+                    transfer.failed();
+                }
+                drop(transfer);
                 use nntp_rs::routing::{Attempt, Outcome};
                 let elapsed = request_started.elapsed().as_micros() as u64;
                 let observation = |which: usize, micros, outcome| {
@@ -3440,6 +3466,7 @@ impl Pool {
             }
             left = no_room;
             if !left.is_empty() {
+                let _defer = crate::metrics::span("nntp.background_defer");
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }

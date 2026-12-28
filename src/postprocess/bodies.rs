@@ -166,7 +166,10 @@ impl BodyFetcher {
             return Ok(Got::Refused(why));
         }
         let token_at = Instant::now();
-        self.wait_for_token(deadline)?;
+        {
+            let _wait = crate::metrics::span("stage.body_token_wait");
+            self.wait_for_token(deadline)?;
+        }
         let token_wait = token_at.elapsed();
         let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
             return Err(StepError::OutOfBudget);
@@ -181,7 +184,10 @@ impl BodyFetcher {
         let span = crate::metrics::span("stage.fetch_body");
         let asked = Instant::now();
         let fetched = self.handle.block_on(unless_stopped(&self.stop, async {
-            let _permit = tokio::time::timeout(left, self.in_flight.acquire()).await?.expect("semaphore closed");
+            let _permit = {
+                let _wait = crate::metrics::span("stage.body_slot_wait");
+                tokio::time::timeout(left, self.in_flight.acquire()).await?.expect("semaphore closed")
+            };
             Ok(self.pool.background_read(&request.message_id, max_bytes, read).await)
         }));
         if matches!(fetched, Some(Ok(Err(_))) | Some(Err(_))) {

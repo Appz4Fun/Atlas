@@ -821,3 +821,6 @@ fn native_batch_racing_workers_split_ties_and_settle_walk_and_stale_rows_indepen
         .unwrap();
     runtime.owner.close();
 }
+
+#[path = "stage_net_throughput_tests.rs"]
+mod net_throughput;
