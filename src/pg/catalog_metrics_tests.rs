@@ -9,6 +9,31 @@ fn view<'a>(client: &'a mut postgres::Client, schema: &str) -> ReadView<'a> {
 }
 
 #[test]
+#[ignore = "requires isolated PostgreSQL and native runtime admission"]
+fn empty_catalog_requires_a_completed_page_before_reporting_zero() {
+    let schema = pg::testing::Schema::new().expect("explicit isolated PostgreSQL");
+    let runtime = pg::stage_queue_tests::runtime(&schema);
+    let destination = runtime.owner.cache_destination().unwrap();
+    let catalog = runtime.owner.epoch().unwrap().catalog();
+    let stop = AtomicBool::new(false);
+    {
+        let mut client = schema.pool.get().unwrap();
+        let view = view(&mut client, &schema.name);
+        let start = || Scan::begin(&view, destination, &destination.storage, catalog, &stop).unwrap();
+        assert!(start().finish(&stop).is_err());
+
+        let mut walk = start();
+        walk.page(&view, &destination.storage, &stop).unwrap();
+        assert!(walk.is_complete());
+        assert!(walk.page(&view, &destination.storage, &stop).is_err());
+        let completed = walk.finish(&stop).unwrap();
+        assert_eq!(completed.tally.rows, 0);
+        assert!(completed.relation_bytes > 0);
+    }
+    runtime.owner.close();
+}
+
+#[test]
 #[ignore = "Root-only isolated PostgreSQL and native runtime admission"]
 fn native_catalog_walk_reads_real_rows_feeds_and_finite_pages() {
     let schema = pg::testing::Schema::new().expect("explicit isolated PostgreSQL");
@@ -281,6 +306,36 @@ fn native_catalog_observer_private_cancel_inside_view_keeps_owner_usable() {
         })
         .unwrap();
     runtime.owner.close();
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for each configured observer"]
+fn isolated_catalog_observers() {
+    for case in [
+        "native_catalog_observer_reports_completed_size_and_joins_before_owner_close",
+        "native_catalog_observer_failure_never_calls_completed_and_preserves_owner_failure",
+        "native_catalog_observer_private_cancel_inside_view_keeps_owner_usable",
+    ] {
+        let schema = pg::testing::Schema::new().expect("explicit isolated PostgreSQL");
+        let home = tempfile::tempdir().unwrap();
+        let mut config = toml_edit::DocumentMut::new();
+        config["storage"]["backend"] = toml_edit::value("postgres");
+        config["storage"]["url"] = toml_edit::value(schema.url.as_str());
+        config["storage"]["schema"] = toml_edit::value(schema.name.as_str());
+        config["storage"]["allow_plaintext"] = toml_edit::value(true);
+        std::fs::write(home.path().join("config.toml"), config.to_string()).unwrap();
+        let test = format!("pg::catalog_metrics::tests::{case}");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", &test])
+            .env("ATLAS_HOME", home.path())
+            .env("ATLAS_METRICS_TEST_OWNED", "1")
+            .env("ATLAS_NO_KEYRING", "1")
+            .env_remove("ATLAS_PG_TEST_URL")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{case} failed: {}", output.status);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"), "{case} did not run");
+    }
 }
 
 // Observer checks the actual configured destination on every page. Root must

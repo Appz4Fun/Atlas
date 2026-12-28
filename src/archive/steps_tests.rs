@@ -283,6 +283,7 @@ pub(crate) fn run_listing(native: &crate::pg::indexer_runtime::Runtime, posted: 
     check_archive_writes(&ctx);
     check_cached_extraction(&mut ctx);
     check_nested_zip(&mut ctx, files);
+    check_restored_par2(&ctx);
     assert_eq!(ctx.used_bodies, 0);
     assert!(!pool.is_connected());
 }
@@ -325,6 +326,42 @@ fn check_nested_zip(ctx: &mut StepCtx<'_>, mut files: Vec<FileInfo>) {
         }
     }
     assert!(kept.is_empty());
+}
+
+fn check_restored_par2(ctx: &StepCtx<'_>) {
+    use crate::raw_store::{SavedArchiveFile, SavedPar2};
+
+    for (name, complete) in [("Feature.mkv", false), ("Feature.mkv", true), ("Feature.rar", true)] {
+        let file = SavedArchiveFile {
+            seq: 0,
+            name: name.into(),
+            size: Some(4096),
+            source: SOURCE_PAR2,
+            crc32: None,
+            mtime: None,
+            host_os: None,
+        };
+        let meta = SavedPar2 {
+            covers_all: complete,
+            posted: complete.then(|| vec![7; 32]),
+            sizes: Some((1024, 4)),
+            content_fp: Some(vec![9; 32]),
+            inventory: None,
+        };
+        let outcome = restore_par2(ctx, vec![file], Some(meta), &ArchiveConfig::default()).unwrap();
+        let writes = || outcome.writes.iter().map(|w| w.mutation());
+        assert!(writes().any(|m| matches!(m, StepMutation::SetPar2Sizes { block: 1024, blocks: 4 })));
+        assert_eq!(writes().any(|m| matches!(m, StepMutation::ClearPostedFingerprint)), !complete);
+        assert_eq!(
+            writes().any(|m| matches!(m, StepMutation::SetPostedFingerprint { posted } if posted == &[7; 32])),
+            complete
+        );
+        // Even a complete inventory of volumes cannot identify the extracted content.
+        assert_eq!(
+            writes().any(|m| matches!(m, StepMutation::SetContentFingerprint { .. })),
+            complete && name == "Feature.mkv"
+        );
+    }
 }
 
 fn check_cached_extraction(ctx: &mut StepCtx<'_>) {
