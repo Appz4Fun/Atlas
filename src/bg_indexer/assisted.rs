@@ -40,7 +40,7 @@ fn parse(text: &str, schema: &str) -> Option<Release> {
     {
         return None;
     }
-    let date = chrono::DateTime::from_timestamp(posted, 0)?.format("%Y-%m-%d %H:%M:%S").to_string();
+    let date = chrono::DateTime::from_timestamp(posted, 0)?.to_rfc2822();
     let mut release = Release {
         name: file.into(),
         display_name: Some(file.into()),
@@ -165,6 +165,26 @@ mod tests {
         assert!(parse(&text.replace("234", "235"), "test").is_none());
         let changed = text.split_once('\n').unwrap().1.replace("REMUX", "WEB-DL");
         assert!(parse(&format!("{:x}\n{changed}", Sha256::digest(&changed)), "test").is_none());
+    }
+
+    #[test]
+    fn assisted_posting_time_survives_non_utc_export() {
+        // Isolate the host timezone from concurrent tests.
+        if std::env::var_os("ATLAS_ASSISTED_TZ_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("assisted_posting_time_survives_non_utc_export")
+                .env("TZ", "America/Chicago")
+                .env("ATLAS_ASSISTED_TZ_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let text = record("1\t123\ta@example.invalid\n2\t234\tb@example.invalid\n");
+        let r = parse(&text, "test").unwrap();
+        assert_eq!(crate::dates::explicit_utc_timestamp(&r.date), Some(1_700_000_000));
+        assert_eq!(crate::dates::article_timestamp(&r.date), 1_700_000_000);
+        assert_eq!(r.articles[0].date, r.date);
     }
 
     #[test]
