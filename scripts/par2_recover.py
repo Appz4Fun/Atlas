@@ -67,11 +67,72 @@ def packets(data):
             return
         length = int.from_bytes(data[offset + 8 : offset + 16], "little")
         if length < 64 or length % 4 or offset + length > len(data):
-            return
+            offset += 1
+            continue
         packet = data[offset : offset + length]
         offset += length
         if md5(packet[32:]) == packet[16:32] and packet[48:56] == b"PAR 2.0\0":
             yield packet[32:48], packet[56:64].rstrip(b"\0"), packet[64:]
+
+
+def split_starts(data):
+    """Possible packet starts whose bytes continue into another article."""
+    pos = data.find(MAGIC)
+    while pos >= 0:
+        available = len(data) - pos
+        if available < 16 or int.from_bytes(data[pos + 8 : pos + 16], "little") > available:
+            yield pos
+        pos = data.find(MAGIC, pos + 1)
+    for n in range(1, min(len(data) + 1, len(MAGIC))):
+        if data.endswith(MAGIC[:n]):
+            yield len(data) - n
+
+
+def split_packets(rows, starts):
+    """Explore contiguous yEnc ranges. Only a complete packet digest establishes a match."""
+    budget = 8 << 30
+    for size, seeds in starts.items():
+        following = collections.defaultdict(list)
+        for offset, number, count, path in rows[size]:
+            following[offset, number].append((count, path))
+        for offset, number, count, prefix in seeds:
+            pending = [(offset, number, count, prefix)]
+            reads = 512
+            remaining = 256 << 20
+            while pending:
+                pos, part, total, data = pending.pop()
+                if data[:8] != MAGIC[: len(data)]:
+                    continue
+                length = MAX
+                if len(data) >= 16:
+                    length = int.from_bytes(data[8:16], "little")
+                    if not 64 <= length <= MAX or length % 4:
+                        continue
+                    if len(data) >= length:
+                        yield from packets(data[:length])
+                        continue
+                if total is not None and part >= total:
+                    continue
+                for declared, path in following.get((pos, part + 1), ()):
+                    if total and declared and total != declared:
+                        continue
+                    reads -= 1
+                    if reads < 0:
+                        raise ValueError("split the evidence window")
+                    body = read(path)
+                    budget -= len(body) + len(data)
+                    if budget < 0:
+                        raise ValueError("split the evidence window")
+                    decoded = decode(body)
+                    if not decoded or decoded[:4] != (size, part + 1, declared, pos):
+                        continue
+                    chunk = decoded[-1]
+                    remaining -= len(data) + len(chunk)
+                    if remaining < 0:
+                        raise ValueError("split the evidence window")
+                    pending.append(
+                        (pos + len(chunk), part + 1, total or declared, data + chunk[: length - len(data)])
+                    )
 
 
 def descriptors(records):
@@ -198,6 +259,19 @@ def recover(root, schema, output):
     records = set()
     record_bytes = 0
     stats = collections.Counter()
+    fragments = collections.defaultdict(list)
+    starts = collections.defaultdict(list)
+    saved = 0
+
+    def collect(items):
+        nonlocal record_bytes
+        for packet in items:
+            if packet[1] in (b"Main", b"FileDesc", b"IFSC") and packet not in records:
+                record_bytes += len(packet[2])
+                if record_bytes > 128 << 20 or len(records) >= 65536:
+                    raise ValueError("split the evidence window")
+                records.add(packet)
+
     for overview in sorted(root.glob("*/overview")):
         group = overview.parent.name
         if not re.fullmatch(r"alt\.binaries\.[a-zA-Z0-9._-]{1,180}", group):
@@ -219,17 +293,21 @@ def recover(root, schema, output):
                 if not path.is_file():
                     continue
                 stats["bodies"] += 1
+                if stats["bodies"] > 300000:
+                    raise ValueError("split the evidence window")
                 decoded = decode(read(path))
                 if not decoded:
                     continue
                 stats["decoded"] += 1
                 size, number, count, offset, data = decoded
-                for packet in packets(data):
-                    if packet[1] in (b"Main", b"FileDesc", b"IFSC") and packet not in records:
-                        record_bytes += len(packet[2])
-                        if record_bytes > 128 << 20 or len(records) >= 65536:
+                collect(packets(data))
+                fragments[size].append((offset, number, count, path))
+                if offset + len(data) < size:
+                    for start in split_starts(data):
+                        saved += len(data) - start + 128
+                        if saved > 128 << 20:
                             raise ValueError("split the evidence window")
-                        records.add(packet)
+                        starts[size].append((offset + len(data), number, count, data[start:]))
                 try:
                     date = parsedate_to_datetime(fields[3].decode("ascii"))
                     if date.utcoffset() is None:
@@ -237,11 +315,10 @@ def recover(root, schema, output):
                     posted = int(date.timestamp())
                 except (ValueError, OverflowError, OSError):
                     continue
-                if stats["bodies"] > 300000:
-                    raise ValueError("split the evidence window")
                 rows[size].append(
                     (offset, number, count, path, mid[1].decode(), int(fields[6]), group, posted)
                 )
+    collect(split_packets(fragments, starts))
     stats["packets"] = len(records)
     candidates = set(descriptors(records))
     labels = collections.defaultdict(set)
