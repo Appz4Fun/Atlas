@@ -132,9 +132,31 @@ impl Conn {
             if frame.terminated && inflater.finished() {
                 return Ok(true);
             }
+            let before=frame.expanded;
+            if super::PAIR_OLD.load(std::sync::atomic::Ordering::Relaxed){
+            let chunk = if frame.terminated {
+                match self.read_chunk(STREAM_END_WAIT).await {
+                    Err(error) if error.is_timeout() => {
+                        self.poisoned = true;
+                        return Ok(true);
+                    }
+                    result => result?,
+                }
+            } else {
+                self.read_chunk(self.timeout).await?
+            };
+            wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
+            if wire > frame.max_expanded.saturating_add(64 * 1024) {
+                return Err(limit_error());
+            }
+
+            if !inflater.feed_body(&chunk, &mut frame, line)? {
+                return Ok(false);
+            }
+            }else{
             let terminated = frame.terminated;
             let limit = if terminated { STREAM_END_WAIT } else { self.timeout };
-            let before = frame.expanded;
+
             let result = self
                 .with_chunk(limit, |chunk| {
                     wire = wire.checked_add(chunk.len()).ok_or_else(limit_error)?;
@@ -154,6 +176,7 @@ impl Conn {
                         return Ok(false);
                     }
                 }
+            }
             }
             self.text += (frame.expanded - before) as u64;
         }

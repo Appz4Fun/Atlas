@@ -303,7 +303,12 @@ fn yenc_loopback_speed() {
                 .into_bytes();
         wire.extend(data);
         wire.extend(format!("=yend size={size} part=1 pcrc32={crc:08x}\r\n.\r\n").bytes());
-        let wire_len = wire.len();
+        use std::io::Write;
+        let mut enc=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());
+        enc.write_all(&wire).unwrap();
+        let compressed=enc.finish().unwrap();
+        for zipped in [true,false]{
+        let wire=if zipped{compressed.clone()}else{wire.clone()};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         socket.set_nodelay(true).unwrap();
@@ -314,7 +319,7 @@ fn yenc_loopback_speed() {
             let mut line = String::new();
             while peer.read_line(&mut line).await.unwrap() != 0 {
                 let reply: &[u8] = if line.starts_with("BODY ") {
-                    b"222 body\r\n"
+                    if zipped {b"222 [COMPRESS=GZIP]\r\n"}else{b"222 body\r\n"}
                 } else {
                     assert!(line.starts_with("ARTICLE "));
                     b"220 article\r\nSubject: test\r\n\r\n"
@@ -325,33 +330,21 @@ fn yenc_loopback_speed() {
             }
         });
         let mut conn = Conn::over(Box::new(socket), Duration::from_secs(15));
-        for command in ["BODY", "ARTICLE"] {
-            let mut samples = Vec::new();
-            for _ in 0..34 {
-                let start = std::time::Instant::now();
-                let bytes = if command == "BODY" {
-                    conn.body("<owned@test>").await.unwrap()
-                } else {
-                    let raw = conn.article_raw("<owned@test>", wire_len + 256).await.unwrap().unwrap();
-                    let article = crate::probe::yenc::split_article(&raw);
-                    let expected = crate::probe::yenc::parse(&article.lines).unwrap().pcrc32.unwrap();
-                    let (bytes, actual) = yenc_decode_checked(&article.lines).unwrap();
-                    assert_eq!(expected, actual);
-                    bytes
-                };
-                samples.push(start.elapsed());
-                assert_eq!(bytes, plain);
-            }
-            let samples = &mut samples[3..];
-            samples.sort();
-            let median = samples[samples.len() / 2];
-            println!(
-                "{command} wire={wire_len} decoded={size} crc={crc:08x} median={median:?} decoded={:.2} MiB/s",
-                size as f64 / 1048576. / median.as_secs_f64()
-            );
-        }
+        for t in 0..64{
+ let old=matches!(t%4,0|3);
+ PAIR_OLD.store(old,std::sync::atomic::Ordering::Relaxed);
+ let mut nanos=0;
+ for _ in 0..12{
+ let start=std::time::Instant::now();
+ let bytes=conn.body("<owned@test>").await.unwrap();
+ nanos+=start.elapsed().as_nanos();
+ assert_eq!(bytes,plain);
+ }
+ println!("ATPAIR {zipped} {t} {old} {size} {nanos}");
+ }
         drop(conn);
         server.await.unwrap();
+        }
     });
 }
 

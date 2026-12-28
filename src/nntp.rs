@@ -1002,6 +1002,20 @@ impl Conn {
     }
 
     /// Charge the available bytes once. Consume them even if the inflater returns an error.
+    async fn read_chunk(&mut self, limit: Duration) -> Result<Vec<u8>> {
+        let io = &mut self.io;
+        let chunk = with_timeout(limit, async move { Ok(io.fill_buf().await?.to_vec()) }).await?;
+
+        if chunk.is_empty() {
+            return Err(NntpError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
+        }
+
+        self.rate_limiter.acquire(chunk.len()).await;
+        self.io.consume(chunk.len());
+        self.wire += chunk.len() as u64;
+        Ok(chunk)
+    }
+
     async fn with_chunk<T>(&mut self, limit: Duration, feed: impl FnOnce(&[u8]) -> T) -> Result<T> {
         let chunk = with_timeout(limit, self.io.fill_buf()).await?;
         let len = chunk.len();
@@ -6979,3 +6993,4 @@ mod admission_tests {
         });
     }
 }
+static PAIR_OLD: std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
