@@ -22,7 +22,14 @@ pub(crate) struct Cache {
 /// Advance one barrier, inventory or NXV row page. True means staging is
 /// complete, including exact block source identities. Safe to retry after any
 /// ambiguous commit; the persisted high-watermarks never widen on replay.
-pub(crate) async fn step(db: &Db, store: &Arc<Store>, epoch: i64, budget: Budget, cache: &mut Cache) -> Result<bool> {
+pub(crate) async fn step(
+    db: &Db,
+    store: &Arc<Store>,
+    epoch: i64,
+    budget: Budget,
+    scan: Budget,
+    cache: &mut Cache,
+) -> Result<bool> {
     let state = on_native_db(db, move |c| {
         let r = c.query_one(
             "select phase,logical_now,flush_complete,flush_after_day,inventory_sealed,
@@ -215,7 +222,7 @@ pub(crate) async fn step(db: &Db, store: &Arc<Store>, epoch: i64, budget: Budget
                 Some(block) if block.identity==snapshot.identity && block.entry==entry => (block,false),
                 other=>{drop(other);(super::linker_stage::VerifiedBlock::new(&snapshot,entry)?,true)},
             };
-            let progress=super::linker_stage::stage_verified_bucket(c,&verified,&group,day,seg_span,budget);
+            let progress=super::linker_stage::stage_verified_bucket(c,&verified,&group,day,seg_span,scan);
             (Some(verified),fresh,progress)
         };
         let result=(||->Result<()> {
