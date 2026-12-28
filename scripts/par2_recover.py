@@ -27,20 +27,23 @@ def decode(body):
     if len(lines) < 3:
         return
     head = re.fullmatch(
-        rb"=ybegin (?:part=(\d{1,8}) total=(\d{1,8}) )?line=\d+ size=(\d{1,16}) name=.+", lines[0]
+        rb"=ybegin (?:part=(\d{1,8}) (?:total=(\d{1,8}) )?)?line=\d+ size=(\d{1,16}) name=.+", lines[0]
     )
     if not head:
         return
     size = int(head[3])
-    part, total = int(head[1] or 1), int(head[2] or 1)
-    if not 1 <= part <= total <= 150000:
+    part = int(head[1] or 1)
+    total = int(head[2]) if head[2] else (None if head[1] else 1)
+    if not 1 <= part <= (150000 if total is None else total) <= 150000:
         return
     start, end = 1, size
     if head[1]:
-        pos = re.fullmatch(rb"=ypart begin=(\d{1,16}) end=(\d{1,16})", lines[1])
+        pos = re.fullmatch(rb"=ypart begin=(\d{1,16}) end=(\d{1,16})(?: size=(\d{1,16}))?", lines[1])
         if not pos:
             return
-        start, end = map(int, pos.groups())
+        start, end = int(pos[1]), int(pos[2])
+        if pos[3] and int(pos[3]) != end - start + 1:
+            return
     tail = re.fullmatch(
         rb"=yend size=(\d{1,9})(?: part=(\d{1,8}))?(?: pcrc32=([\da-fA-F]{1,8}))?(?: crc32=([\da-fA-F]{1,8}))?",
         lines[-1],
@@ -178,7 +181,7 @@ def verify(desc, rows):
         and not pending
         and digest.digest() == whole
         and md5(first) == prefix
-        and all(r[2] == len(chosen) for r in chosen)
+        and all(r[2] is None or r[2] == len(chosen) for r in chosen)
         and len({r[4] for r in chosen}) == len(chosen)
     ):
         return chosen

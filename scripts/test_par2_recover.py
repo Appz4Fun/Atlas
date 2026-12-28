@@ -95,6 +95,22 @@ class Recovery(unittest.TestCase):
         self.assertEqual(decode(short)[-1], b"c")
         self.assertIsNone(decode(short.replace(b"pcrc32=", b"pcrc32=1")))
 
+    def test_part_size(self):
+        path = self.root / "alt.binaries.test2" / "2"
+        data = path.read_bytes()
+        path.write_bytes(data.replace(b"end=14", b"end=14 size=7"))
+        self.assertFalse(recover(self.root, "test", self.root)["verified"])
+        path.write_bytes(data.replace(b"end=14", b"end=14 size=8"))
+        self.assertEqual(recover(self.root, "test", self.root)["verified"], 1)
+
+    def test_implicit_total(self):
+        path = self.root / "alt.binaries.test4" / "4"
+        data = path.read_bytes()
+        path.write_bytes(data.replace(b" total=2", b" total=0"))
+        self.assertFalse(recover(self.root, "test", self.root)["verified"])
+        path.write_bytes(data.replace(b" total=2", b""))
+        self.assertEqual(recover(self.root, "test", self.root)["verified"], 1)
+
     def test_ambiguous(self):
         self.article(5, self.content[:6], 1)
         self.assertFalse(recover(self.root, "test", self.root)["verified"])
