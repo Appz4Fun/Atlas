@@ -409,7 +409,7 @@ impl Runner {
             {
                 continue;
             }
-            self.owner.with(|_| Ok(()))?;
+            reads.check_attempt()?;
             ctx.deadline = Instant::now() + engine::STEP_DEADLINE;
             match engine::run_step(step.as_ref(), &mut ctx) {
                 Ran::Outcome(mut outcome) => {
@@ -560,7 +560,7 @@ impl Runner {
             && a.net_mask == 0
             && a.error.is_none()
             && a.names.is_empty();
-        self.owner.with(|_| Ok(()))?;
+        reads.check_attempt()?;
         Ok((a, input))
     }
 }
@@ -586,10 +586,31 @@ pub(crate) fn run_category_fixture(runtime: &crate::pg::indexer_runtime::Runtime
     let queue = crate::pg::stage_queue::Queue::for_owner(&runtime.owner).unwrap();
     let claims = queue.claim(now, 1, 60).unwrap();
     assert_eq!(claims.len(), 1);
-    assert_eq!(
-        runner.database(&claims[0], 0, now).unwrap().settle(&queue, &claims[0], now + 1).unwrap(),
-        crate::pg::stage_queue::Settlement::Applied
-    );
+    // An ingest turn must not strand a real Step on a checked-out reader.
+    // Release the owner even on regression so a blocked Step can finish.
+    let before = runtime.owner.reader_reads();
+    let owner = runtime.owner.clone();
+    let (ready, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let ingest = std::thread::spawn(move || {
+        owner.with_ingest(|_| {
+            ready.send(())?;
+            while owner.admission_waiters_for_test()[1] == 0 {
+                match held.recv_timeout(std::time::Duration::from_millis(10)) {
+                    Ok(()) => return Ok(true),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(false)
+        })
+    });
+    entered.recv().unwrap();
+    let prepared = runner.database(&claims[0], 0, now).unwrap();
+    let _ = release.send(());
+    assert!(ingest.join().unwrap().unwrap(), "database Step queued behind the ingest owner");
+    assert_eq!(runtime.owner.reader_reads() - before, 1);
+    assert_eq!(prepared.settle(&queue, &claims[0], now + 1).unwrap(), crate::pg::stage_queue::Settlement::Applied);
     runtime
         .owner
         .with(|client| {

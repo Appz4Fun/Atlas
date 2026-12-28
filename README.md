@@ -447,7 +447,7 @@ Every article body a step reads whole leaves its CRC32 and decoded length in `se
 
 Steps run in two lanes. Database steps never wait on the network. Body and outside steps run within a budget, one per claim, and an outage costs them no attempts. Bodies are on by default, and `postprocess.body_fetches_per_minute = 0` turns them off. Your existing releases enter newest first at `backlog_per_second`, and the Post-processing page of the stats dashboard shows how far along that is.
 
-Database workers claim up to eight ready releases at a time. Each worker reads a release from a consistent snapshot when reader sessions are available and commits each result separately. If a new article arrives during processing, Atlas checks the release revision before saving the result. An interrupted batch becomes available again after a clean stop or when the next indexer takes ownership. See [measuring database post-processing](docs/postprocessing-benchmark.md) for a reproducible load test.
+Database workers claim up to eight ready releases at a time. Each worker reads a release from a consistent snapshot when reader sessions are available and commits each result separately. The reader checks indexer ownership before and after processing a release, so the worker can check for a stop between steps without waiting for indexing writes. If a new article arrives during processing, Atlas checks the release revision before saving the result. An interrupted batch becomes available again after a clean stop or when the next indexer takes ownership. See [measuring database post-processing](docs/postprocessing-benchmark.md) for a reproducible load test.
 
 ### Article probes
 

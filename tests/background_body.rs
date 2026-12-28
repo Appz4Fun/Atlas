@@ -452,3 +452,39 @@ fn failed_background_turn_is_released_before_retry() {
     assert_eq!(state.body_troubles_left.load(Ordering::SeqCst), 0);
     assert_eq!(pool.server_stats()[0].waiting, 0);
 }
+
+#[test]
+fn contended_body_takes_the_first_regular_provider_to_free_up() {
+    let rt = runtime();
+    let slow = stalling(1, Duration::from_secs(5), yenc_body("a.bin", b"slow"));
+    let fast = stalling(1, Duration::from_millis(500), yenc_body("a.bin", b"fast"));
+    let pool = Arc::new(
+        Pool::new(&[
+            mock(spawn_server(slow.clone()), "secret", 1, 1),
+            mock(spawn_server(fast.clone()), "secret", 1, 2),
+        ])
+        .with_body_patience(Duration::ZERO),
+    );
+    let index = |i| {
+        let pool = pool.clone();
+        rt.spawn(async move { pool.posted_dates(i, GROUP, 1).await })
+    };
+    let first = index(0);
+    common::wait_for("first provider busy", || slow.stalled.load(Ordering::SeqCst) == 1);
+    let second = index(1);
+    common::wait_for("second provider busy", || fast.stalled.load(Ordering::SeqCst) == 1);
+    rt.block_on(async {
+        let body = tokio::time::timeout(Duration::from_secs(3), pool.background_body("<msg1@mock>", MIB))
+            .await
+            .expect("stuck behind first provider while second provider was free")
+            .unwrap();
+        assert_eq!(body, BackgroundBody::Body(b"fast".to_vec()));
+        second.await.unwrap().unwrap();
+        assert!(!first.is_finished());
+        first.abort();
+    });
+    assert!(pool.server_stats().iter().all(|s| s.waiting == 0));
+    assert_eq!(slow.bodies_sent.load(Ordering::SeqCst), 0);
+    assert_eq!(fast.bodies_sent.load(Ordering::SeqCst), 1);
+    assert_eq!(fast.peak.load(Ordering::SeqCst), 1);
+}
