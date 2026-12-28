@@ -2291,7 +2291,12 @@ impl Pass<'_> {
             return;
         }
         let (c, at) = (chunk.clone(), low as i64 + 1);
-        if on_ingest_progress(self.db, move |conn| Ok(crate::chunks::note_resume(conn, &c, at)?)).await.is_ok() {
+        if on_ingest_progress(self.db, move |conn| {
+            Ok(crate::chunks::note_resume(conn, &c, at, chrono::Utc::now().timestamp())?)
+        })
+        .await
+        .is_ok()
+        {
             *noted = (Some(low), Some(Instant::now()));
         }
     }

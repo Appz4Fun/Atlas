@@ -35,7 +35,7 @@ fn not_resting_of(prefix: &str, now: i64) -> String {
 
 /// SQL: claimed chunk `c`'s claim isnt stale at unix time `now` (see `CLAIM_TIMEOUT`)
 fn claim_live(now: i64) -> String {
-    format!("(c.claimed_at >= {})", now - CLAIM_TIMEOUT)
+    format!("(coalesce(c.heartbeat_at, c.claimed_at) >= {})", now - CLAIM_TIMEOUT)
 }
 
 const PENDING: i64 = 0;
@@ -579,8 +579,8 @@ fn claim_wanted(db: &dyn Sql, groups: &[(String, i64)], host: &str, now: i64) ->
             let claimed = tx
                 .query(
                     &format!(
-                        "update backfill_chunks set state = $1, server = $2, claimed_at = $3
-                         where grp = $4 and day = $5 and (state = {PENDING} or (state = {CLAIMED} and claimed_at < $6))
+                        "update backfill_chunks set state = $1, server = $2, claimed_at = $3, heartbeat_at = null
+                         where grp = $4 and day = $5 and (state = {PENDING} or (state = {CLAIMED} and coalesce(heartbeat_at, claimed_at) < $6))
                          returning grp, day, coalesce(reread, 0), resume_host, resume_at"
                     ),
                     vals![CLAIMED, host, now, grp.as_str(), day, stale],
@@ -641,7 +641,7 @@ fn claim_ordered(
                           where c.grp = w.g and c.state = {PENDING} and c.day >= w.oldest and c.day <= w.newest
                             and {resting}
                           order by c.day {order} limit 1),
-                         (select {most}(c.day) filter (where c.claimed_at < ${stale}) from backfill_chunks c
+                         (select {most}(c.day) filter (where coalesce(c.heartbeat_at, c.claimed_at) < ${stale}) from backfill_chunks c
                           where c.grp = w.g and c.state = {CLAIMED} and c.day >= w.oldest and c.day <= w.newest)
                   from wanted w
               ),
@@ -654,12 +654,12 @@ fn claim_ordered(
                   end
                   from candidates
               )
-         update backfill_chunks set state = ${a}, server = ${b}, claimed_at = ${c}
+         update backfill_chunks set state = ${a}, server = ${b}, claimed_at = ${c}, heartbeat_at = null
          where (grp, day) = (
              select grp, day from best where day is not null
              order by day {best}, media desc, grp limit 1)
            -- as in `claim_wanted`: still claimable when the update gets to it, and not failed and resting since
-           and ((state = {PENDING} and {rested}) or (state = {CLAIMED} and claimed_at < ${stale}))
+           and ((state = {PENDING} and {rested}) or (state = {CLAIMED} and coalesce(heartbeat_at, claimed_at) < ${stale}))
          returning grp, day, coalesce(reread, 0), resume_host, resume_at",
         resting = not_resting(now),
         rested = not_resting_of("", now),
@@ -797,13 +797,13 @@ pub fn done_since(db: &dyn Sql, since: i64, done_before: Option<i64>, groups: &[
 
 /// Note that the read of `claim` has saved every article number from its start below `at`, on its server: read from
 /// there when that server claims the day again (`Claim::resume`). False when the claim was taken over.
-pub fn note_resume(db: &dyn Sql, claim: &Claim, at: i64) -> Result<bool> {
+pub fn note_resume(db: &dyn Sql, claim: &Claim, at: i64, now: i64) -> Result<bool> {
     let n = db.execute(
         &format!(
-            "update backfill_chunks set resume_host = $1, resume_at = $2
+            "update backfill_chunks set resume_host = $1, resume_at = $2, heartbeat_at = greatest(heartbeat_at, $6)
              where grp = $3 and day = $4 and state = {CLAIMED} and server = $1 and claimed_at = $5"
         ),
-        vals![&claim.server, at, &claim.group, claim.day, claim.claimed_at],
+        vals![&claim.server, at, &claim.group, claim.day, claim.claimed_at, now],
     )?;
     Ok(n > 0)
 }
@@ -1509,14 +1509,14 @@ mod tests {
             let groups = vec![("g".to_string(), i64::MIN)];
             let a = claim(c, &groups, "a", 1000).unwrap().unwrap();
             assert_eq!(a.resume, None);
-            assert!(note_resume(c, &a, 4_000).unwrap());
-            assert!(note_resume(c, &a, 9_000).unwrap());
+            assert!(note_resume(c, &a, 4_000, 1_100).unwrap());
+            assert!(note_resume(c, &a, 9_000, 1_200).unwrap());
             assert!(release(c, &a).unwrap());
             // claimed again: where it got to, on which server
             let again = claim(c, &groups, "b", 2000).unwrap().unwrap();
             assert_eq!(again.resume, Some(("a".to_string(), 9_000)));
             // a claim taken over notes nothing
-            assert!(!note_resume(c, &a, 12_000).unwrap());
+            assert!(!note_resume(c, &a, 12_000, 2_100).unwrap());
             // failed and claimed again keeps it; finished clears it
             assert!(fail(c, &again, 2100).unwrap());
             let third = claim(c, &groups, "a", 2100 + 30 * 86_400).unwrap().unwrap();
@@ -1525,6 +1525,24 @@ mod tests {
             let r = c.row("select resume_host, resume_at from backfill_chunks where grp = 'g' and day = 5", vals![]);
             let r = r.unwrap().unwrap();
             assert_eq!((r.get::<Option<String>>(0).unwrap(), r.get::<Option<i64>>(1).unwrap()), (None, None));
+        });
+    }
+
+    #[test]
+    fn saving_progress_keeps_the_current_claim_until_the_checkpoint_expires() {
+        both(|c| {
+            add(c, "g", 5, 5).unwrap();
+            let groups = [("g".to_string(), i64::MIN)];
+            let first = claim(c, &groups, "a", 1_000).unwrap().unwrap();
+            let checkpoint = 1_000 + CLAIM_TIMEOUT - 60;
+            assert!(note_resume(c, &first, 4_000, checkpoint).unwrap());
+            assert!(claim(c, &groups, "b", 1_000 + CLAIM_TIMEOUT + 1).unwrap().is_none());
+            assert!(want(c, "g", 5, checkpoint).unwrap());
+            assert!(claim(c, &groups, "b", 1_000 + CLAIM_TIMEOUT + 1).unwrap().is_none());
+            let next = claim(c, &groups, "b", checkpoint + CLAIM_TIMEOUT + 1).unwrap().unwrap();
+            assert_eq!(next.resume, Some(("a".to_string(), 4_000)));
+            assert!(!note_resume(c, &first, 5_000, checkpoint + CLAIM_TIMEOUT + 2).unwrap());
+            assert!(finish(c, &next, checkpoint + CLAIM_TIMEOUT + 2).unwrap());
         });
     }
 
