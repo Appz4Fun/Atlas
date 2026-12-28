@@ -290,6 +290,16 @@ async fn group_socket(
 #[test]
 #[ignore = "requires isolated PostgreSQL for day claims"]
 fn missing_group_releases_the_day_without_retry_delay_and_forgets_the_deepest_provider() {
+    check_group_failure(true);
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL for day claims"]
+fn transient_group_failure_rests_the_day_and_keeps_the_deepest_provider() {
+    check_group_failure(false);
+}
+
+fn check_group_failure(missing: bool) {
     let fixture = Fixture::with_timeout(Duration::from_secs(5));
     let db = &fixture.runtime.db;
     let ctx = &fixture.ctx;
@@ -305,13 +315,24 @@ fn missing_group_releases_the_day_without_retry_delay_and_forgets_the_deepest_pr
         .await
         .unwrap();
         let listener = tokio::net::TcpListener::from_std(fixture.unused_provider).unwrap();
-        let server = tokio::spawn(serve_group(listener, b"411 no such group\r\n"));
+        let reply: &[u8] = if missing { b"411 no such group\r\n" } else { b"403 temporary failure\r\n" };
+        let server = tokio::spawn(serve_group(listener, reply));
         let result = run_chunk(ctx, &PassSettings::default(), db, &claim, 0, &mut |_| {}).await;
-        assert!(result.is_err_and(|err| err.is::<NotCarried>()));
+        let Err(error) = result else { panic!("failed GROUP must not finish the day") };
+        assert_eq!(error.is::<NotCarried>(), missing);
         server.await.unwrap();
+        let host = ctx.pool.host(0);
         let retry = on_db(db, move |sql| {
-            assert_eq!(crate::chunks::deepest(sql, CACHED)?, None);
-            Ok(crate::chunks::claim(sql, &[(CACHED.to_owned(), i64::MIN)], "alternate.invalid", now + 1)?.unwrap())
+            let groups = [(CACHED.to_owned(), i64::MIN)];
+            let after = chrono::Utc::now().timestamp();
+            if missing {
+                assert_eq!(crate::chunks::deepest(sql, CACHED)?, None);
+                return Ok(crate::chunks::claim(sql, &groups, "alternate.invalid", now + 1)?.unwrap());
+            }
+            assert_eq!(crate::chunks::deepest(sql, CACHED)?, Some(host.clone()));
+            let early = now + crate::chunks::FAIL_REST - 1;
+            assert!(crate::chunks::claim(sql, &groups, &host, early)?.is_none());
+            Ok(crate::chunks::claim(sql, &groups, &host, after + crate::chunks::FAIL_REST)?.unwrap())
         })
         .await
         .unwrap();

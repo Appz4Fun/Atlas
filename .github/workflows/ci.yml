@@ -199,6 +199,15 @@ jobs:
           cargo test --locked --lib -- --ignored --test-threads=1 \
             pg::fresh_contents:: pg::fresh_files:: pg::fresh_nzb:: pg::fresh_nzb_tools:: \
             pg::fresh_query:: pg::fresh_reader:: pg::fresh_related:: pg::fresh_words:: pg::fresh_spots:: \
+            pg::catalog_metrics::tests::empty_catalog_requires_ pg::catalog_metrics::tests::native_catalog_walk_ \
+            pg::catalog_metrics::tests::isolated_catalog_observers \
+            media::details::native_tests::native_detail_ \
+            pg::par2_scope::tests::archive_preserves_ pg::par2_scope::tests::archive_failure_ \
+            pg::media_counts::tests::native_media_counts_publish \
+            pg::media_counts::tests::native_media_count_stop_between_pages \
+            pg::media_counts::tests::native_media_count_commit_failure \
+            pg::media_counts::tests::native_media_count_empty_catalog \
+            pg::media_counts::tests::native_media_count_refuses_a_different_header_root \
             indexer::scheduler_read_selection_tests:: probe::step::buffered_tags_tests:: \
             archive::steps::tests:: indexer::tests:: inferred::native::tests:: repair::native:: \
             spotnet::comments:: spotnet::native:: spotnet::native_tests:: spotnet::store::native_tests:: \
