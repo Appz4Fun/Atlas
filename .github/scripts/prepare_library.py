@@ -20,6 +20,29 @@ PACKAGE = (
 )
 
 
+def fetch(command, flags):
+    """Classify failures without sending private Cargo diagnostics to logs."""
+    try:
+        subprocess.run(command + flags, check=True, capture_output=True)
+    except subprocess.CalledProcessError as error:
+        kinds = {
+            b"failed to select a version": "dependency version conflict, check constraints",
+            b"no matching package": "missing package, check package names and sources",
+            b"failed to parse manifest": "invalid manifest, check the upstream revision",
+            b"permission denied": "access denied, check dependency read access",
+            b"authentication": "authentication failed, check dependency read access",
+            b"no space left": "insufficient runner storage",
+            b"timed out": "network timeout, check registry connectivity",
+            b"failed to fetch": "source unavailable, check revision and read access",
+            b"lock file": "lockfile mismatch, inspect workspace dependencies",
+        }
+        detail = (error.stderr or b"").lower()
+        reason = next((v for k, v in kinds.items() if k in detail),
+                      "inspect dependency resolution in a private environment")
+        phase = "locked offline verification" if flags else "online resolution"
+        raise SystemExit(f"{command[-1]} Cargo {phase} failed ({error.returncode}): {reason}") from None
+
+
 def prepare(library):
     layout = LAYOUT[library]
     url = f"https://github.com/{OWNER}/{library}{SUFFIX}"
@@ -47,7 +70,7 @@ def prepare(library):
             root = str(Path(lock).with_name("Cargo.toml"))
             command = ["cargo", "+1.100.0", "fetch", "--manifest-path", root]
             for flags in ([], ["--locked", "--offline"]):
-                subprocess.run(command + flags, check=True, capture_output=True)
+                fetch(command, flags)
             sources = {line for line in Path(lock).read_text().splitlines()
                        if line.startswith(f'source = "git+{url}?')}
             if sources != {f'source = "git+{url}?rev={revision}#{revision}"'}:
