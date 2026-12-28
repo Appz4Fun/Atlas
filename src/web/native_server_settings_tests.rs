@@ -24,6 +24,7 @@ fn native_server_connections_save_with_auth_and_csrf_without_catalog_or_provider
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", SELECTOR, "--nocapture"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env(CHILD, "1")
         .env("ATLAS_HOME", home.path())
         .env("ATLAS_NO_KEYRING", "1")

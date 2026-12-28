@@ -152,7 +152,13 @@ impl Fixture {
                 });
             }
         }
-        let articles = crate::nntp::headers_to_articles(headers);
+        // Overview conversion preserves the raw subject. Parse it before passing rows to the writer.
+        let count = headers.len();
+        let articles: Vec<_> = crate::parser::group_articles(crate::nntp::headers_to_articles(headers))
+            .into_values()
+            .flat_map(|release| release.articles)
+            .collect();
+        assert_eq!(articles.len(), count);
         assert!(!articles.is_empty());
         assert!(articles.iter().all(|a| a.filename.is_some() && a.part.is_some()));
         let release = crate::parser::Release {
@@ -286,6 +292,7 @@ fn isolated(name: &str, body: impl FnOnce()) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env(CHILD, name)
         .env("ATLAS_HOME", home.path())
         .env("HOME", home.path())

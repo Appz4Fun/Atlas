@@ -95,6 +95,7 @@ fn binary_refuses_selected_config_before_startup(kind: InvalidSelectedConfig) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_atlas"))
         .arg("--bg-indexer")
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("ATLAS_HOME", home.path())
         .env("ATLAS_NO_KEYRING", "1")
         .env("ATLAS_SAB_DIR", home.path().join("absent-sab"))

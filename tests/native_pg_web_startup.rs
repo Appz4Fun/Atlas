@@ -105,6 +105,7 @@ fn normal_binary_serves_auth_and_static_while_unbootstrapped_pg_reads_remain_503
     let mut command = Command::new(env!("CARGO_BIN_EXE_atlas"));
     command
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("ATLAS_HOME", home.path())
         .env("ATLAS_NO_KEYRING", "1")
         .env("ATLAS_SAB_DIR", home.path().join("no-sab"));

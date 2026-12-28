@@ -777,3 +777,42 @@ fn set_bundle_bits(data: &mut [u8], value: u32, pos: usize, count: u32) {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn decode(kind: Kind, stride: u32, bytes: &[u8]) -> Option<Vec<u8>> {
+        let len = bytes.len();
+        let pending = Pending { kind, start: 32, len, regs: [stride, 0, 0, 0, len as u32, 0, 0] };
+        filter(&pending, bytes.to_vec())
+    }
+
+    #[test]
+    fn planar_residuals_restore_interleaved_samples_and_green_relative_pixels() {
+        for kind in [Kind::Delta, Kind::Audio] {
+            assert_eq!(decode(kind, 2, &[255, 255, 254, 254]).unwrap(), [1, 2, 2, 4]);
+        }
+        let planar = [255, 0, 0, 0, 254, 0, 0, 0, 253, 0, 0, 0];
+        assert_eq!(decode(Kind::Rgb, 6, &planar).unwrap(), [3, 2, 5].repeat(4));
+        assert_eq!(decode(Kind::Rgb, 2, &planar).unwrap(), planar);
+        assert!(decode(Kind::Other, 0, &planar).is_none());
+    }
+
+    #[test]
+    fn branch_relocations_include_prior_blocks_and_leave_truncated_operands_alone() {
+        let code = [0xe8, 40, 0, 0, 0, 0xe9, 50, 0, 0, 0, 0xe8, 1];
+        assert_eq!(decode(Kind::E8, 0, &code).unwrap(), [0xe8, 7, 0, 0, 0, 0xe9, 50, 0, 0, 0, 0xe8, 1]);
+        assert_eq!(decode(Kind::E8E9, 0, &code).unwrap(), [0xe8, 7, 0, 0, 0, 0xe9, 12, 0, 0, 0, 0xe8, 1]);
+
+        // Template 0x16 enables the first slot. A branch target of five
+        // bundles becomes three relative to this block's two-bundle offset.
+        let mut bundle = [0u8; 22];
+        bundle[0] = 0x16;
+        bundle[2] = 5 << 2;
+        bundle[5] = 5 << 2;
+        let decoded = decode(Kind::Itanium, 0, &bundle).unwrap();
+        bundle[2] = 3 << 2;
+        assert_eq!(decoded, bundle);
+    }
+}

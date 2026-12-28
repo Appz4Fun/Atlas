@@ -3121,6 +3121,145 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn probe_panel_separates_transport_failures_from_archive_encryption() {
+        use crate::probe::{ProbeInfo, archive::ArchiveHead, yenc::YencLines};
+
+        let mut probe = ProbeInfo {
+            yenc: Some(YencLines {
+                name: Some("a<b>.rar".into()),
+                file_size: Some(8192),
+                total: Some(3),
+                line_len: Some(128),
+                ..Default::default()
+            }),
+            segment_size: Some(4096),
+            file_crc32: Some(0xabcd),
+            overhead_percent: Some(1.25),
+            continuity_ok: Some(false),
+            part_size_ok: Some(true),
+            part_crc_ok: Some(false),
+            health: [("first".into(), true), ("last".into(), false)].into(),
+            headers: [
+                ("NNTP-Posting-Host".into(), "private.invalid".into()),
+                ("User-Agent".into(), "Poster&Co".into()),
+                ("Xref".into(), "hidden.invalid group:123".into()),
+            ]
+            .into(),
+            crossposted_to: vec!["alt.test".into()],
+            archive: Some(ArchiveHead { format: "RAR5".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        for salt in [None, Some(17)] {
+            let html = probe_html(&probe, None, None, salt);
+            for fact in [
+                "a&lt;b&gt;.rar",
+                "0000abcd",
+                "1.25%",
+                "BYTES MISSING",
+                "PART SIZE OK",
+                "PART CRC WRONG",
+                "FIRST THERE",
+                "LAST GONE",
+                "Poster&amp;Co",
+                "alt.test",
+            ] {
+                assert!(html.contains(fact), "missing {fact}");
+            }
+            for absent in ["private.invalid", "hidden.invalid", "MIDDLE", "NOT ENCRYPTED", "a<b>"] {
+                assert!(!html.contains(absent), "unexpected {absent}");
+            }
+        }
+        for (headers_encrypted, encrypted, expected) in [
+            (false, false, "NOT ENCRYPTED"),
+            (false, true, "FILES ENCRYPTED"),
+            (true, true, "NAMES AND FILES ENCRYPTED"),
+        ] {
+            probe.archive = Some(ArchiveHead {
+                format: "RAR5".into(),
+                name: Some("<clip>".into()),
+                method: Some("m0".into()),
+                unpacked: Some(42),
+                crc32: Some(0xdeadbeef),
+                headers_encrypted,
+                encrypted,
+                ..Default::default()
+            });
+            let html = probe_html(&probe, None, None, None);
+            assert!(html.contains(expected));
+            assert!(html.contains("&lt;clip&gt;") && html.contains("deadbeef"));
+            assert_eq!(html.contains("NOT ENCRYPTED"), !encrypted);
+        }
+    }
+
+    #[test]
+    fn probe_panel_escapes_track_metadata_and_avoids_duplicate_accessibility_labels() {
+        use crate::probe::media::{AudioTrack, MediaInfo, SubtitleTrack, VideoTrack};
+
+        let media = MediaInfo {
+            container: "Matroska".into(),
+            title: Some("<script>title</script>".into()),
+            encoder: Some("x265".into()),
+            encoder_options: Some("crf=18 / <unsafe>".into()),
+            muxed_at: Some(0),
+            editions: 2,
+            duration_secs: Some(3661.75),
+            video: vec![VideoTrack {
+                codec: "HEVC".into(),
+                width: Some(3840),
+                height: Some(2160),
+                frame_rate: Some(23.976),
+                bit_depth: Some(10),
+                dv_profile: Some(7),
+                dv_level: Some(6),
+                dv_enhancement_layer: Some(true),
+                max_cll: Some(1000),
+                max_fall: Some(0),
+                ..Default::default()
+            }],
+            audio: vec![AudioTrack {
+                codec: "DTS".into(),
+                channels: Some(6),
+                sample_rate: Some(48000.0),
+                language: Some("eng".into()),
+                name: Some("DTS:X commentary <mix>".into()),
+                default: true,
+                commentary: true,
+                dtsx: true,
+                ..Default::default()
+            }],
+            subtitles: vec![SubtitleTrack {
+                codec: "PGS".into(),
+                name: Some("English SDH".into()),
+                forced: true,
+                hearing_impaired: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let probe = crate::probe::ProbeInfo { media: Some(media), ..Default::default() };
+        let html = probe_html(&probe, None, None, None);
+        for fact in [
+            "1:01:01",
+            "1970-01-01 00:00 UTC",
+            "3840×2160",
+            "23.976 fps",
+            "10-bit",
+            "Dolby Vision profile 7 level 6, enhancement layer",
+            "MaxCLL 1000 nits",
+            "48000 Hz",
+            "forced",
+            "&lt;mix&gt;",
+            "&lt;unsafe&gt;",
+            "&lt;script&gt;title",
+        ] {
+            assert!(html.contains(fact), "missing {fact}");
+        }
+        for label in ["DTS:X", "commentary", "SDH"] {
+            assert_eq!(html.matches(label).count(), 1, "{label}");
+        }
+        assert!(!html.contains("MaxFALL") && !html.contains("<script>"));
+    }
 
     fn presentation_get(path: &str, query: &str, cookies: Option<&str>, base: &str, key: &str) -> Option<ApiResponse> {
         super::get_with_storage(path, query, cookies, base, key, &crate::pg::StorageConfig::default())

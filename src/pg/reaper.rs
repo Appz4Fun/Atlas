@@ -365,6 +365,54 @@ pub(crate) fn sweep_once(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires disposable PostgreSQL with a native owner"]
+    fn sweep_rechecks_leases_drains_due_rows_and_wraps_the_cursor() {
+        let schema = crate::pg::testing::Schema::new().expect("isolated PostgreSQL required");
+        let _runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        let mut client = schema.pool.get().unwrap();
+        client.batch_execute(
+            "select set_config('atlas.helper_epoch',encode(epoch,'hex'),false) from native_runtime_current where singleton;
+             insert into releases(id,group_name,is_collection,identity_key,name,poster,posted_date,is_obfuscated,complete,posted_at)
+             select i,'alt.test',false,int8send(i),'Fixture.'||i,'poster','',i=3,i between 3 and 6,
+                    case when i=7 then 6401 else 6400 end
+             from generate_series(1::bigint,7) i;
+             insert into pp_queue(release_id,due_at,lease_until,lease_token) values (1,6400,null,null),(2,6400,10001,1),(5,6400,null,null);
+             insert into pp_state(release_id,net_wanted) values (3,false),(4,false),(5,false),(6,true);"
+        ).unwrap();
+        let cfg = RetentionConfig {
+            dead_incomplete_hours: Some(1.0),
+            unnamed_after_hours: Some(1.0),
+            processed_complete_hours: Some(1.0),
+            batch_size: 1,
+            ..Default::default()
+        };
+        let stop = AtomicBool::new(true);
+        let mut cursor = 0;
+        assert!(sweep_once(&mut client, &cfg, 300, 10000, &mut cursor, &stop).is_err());
+        stop.store(false, Ordering::Release);
+        // A previously selected row now has a worker lease. Revalidate at deletion time.
+        assert!(
+            exec_delete_tx(&mut client, &[2], Cutoffs::from_config(&cfg, 300, 10000), 10000, &stop).unwrap().is_empty()
+        );
+        let stats = sweep_once(&mut client, &cfg, 300, 10000, &mut cursor, &stop).unwrap();
+        assert_eq!((stats.dead_incomplete, stats.unnamed, stats.processed_complete), (1, 1, 1));
+        assert_eq!(cursor, 0);
+        let remaining = |client: &mut Client| {
+            client
+                .query("select id from releases order by id", &[])
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, i64>(0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(remaining(&mut client), [2, 5, 6, 7]);
+        assert_eq!(sweep_once(&mut client, &cfg, 300, 10000, &mut cursor, &stop).unwrap().deleted(), 0);
+        // Lease expiry and the age boundary each release one incomplete row.
+        assert_eq!(sweep_once(&mut client, &cfg, 300, 10001, &mut cursor, &stop).unwrap().dead_incomplete, 2);
+        assert_eq!(remaining(&mut client), [5, 6]);
+    }
+
     fn cand(id: i64, complete: bool, is_obfuscated: bool, has_display_name: bool, ts: i64) -> Candidate {
         Candidate {
             id,

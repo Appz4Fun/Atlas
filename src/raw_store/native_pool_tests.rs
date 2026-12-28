@@ -197,6 +197,7 @@ fn many_threads_write_and_read_the_raw_store_at_once() {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", SELECTOR, "--nocapture", "--test-threads=1"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home.path())
         .env("ATLAS_HOME", home.path())

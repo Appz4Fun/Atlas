@@ -127,6 +127,7 @@ fn worker_cover_grant_private_scratch_survives_normal_umask() {
                 "--test-threads=1",
             ])
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env(CHILD, "1")
             .env("ATLAS_PG_TEST_URL", url)
             .env("HOME", home.path())
