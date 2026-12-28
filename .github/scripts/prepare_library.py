@@ -99,7 +99,9 @@ def prepare(library):
                         raise ValueError("Unexpected change, inspect manually")
                 patch.append(line)
     data = "".join(patch).encode()
-    print(library.upper() + "-PIN-V1", hashlib.sha256(data).hexdigest(),
+    # Check annotations remain available when log downloads are unavailable.
+    prefix = "::notice::Candidate " if os.environ.get("GITHUB_ACTIONS") == "true" else ""
+    print(prefix + library.upper() + "-PIN-V1", hashlib.sha256(data).hexdigest(),
           base64.b64encode(data).decode() or "-")
 
 
