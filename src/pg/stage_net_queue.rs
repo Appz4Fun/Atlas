@@ -1,6 +1,7 @@
 //! The NET lane leases existing pp_state on the same original owner session.
 use super::{Claim, Lane, Queue, clear_claim, request};
 use crate::archive::steps::{LIST_STEP, PAR2_STEP};
+use crate::pg::stage_stats;
 use crate::postprocess::step::mask;
 use anyhow::{Context, Result, ensure};
 
@@ -27,6 +28,19 @@ impl std::fmt::Display for StopAuthorityError {
 impl std::error::Error for StopAuthorityError {}
 
 impl Queue {
+    pub(super) fn net_selection(&self, turn: i64, filter: &str) -> String {
+        let order = crate::postprocess::engine::claim_order(turn);
+        let ready = stage_stats::NET_CLAIM_READY;
+        #[cfg(test)]
+        let ready = if self.compare_original { stage_stats::NET_READY } else { ready };
+        format!(
+            "select release_id,native_net_serial,native_net_operation_id,native_net_revision,rerun_gen,net_next_at,
+                (select native_work_revision from releases r where r.id=s.release_id),native_net_rerun
+                from pp_state s where {filter} {ready}
+                order by {order} limit $2 for update skip locked"
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn claim_net(&self, now: i64, limit: usize, lease_seconds: i64, turn: i64) -> Result<Vec<Claim>> {
         self.claim_net_scheduled(now, limit, lease_seconds, turn, false)
@@ -46,15 +60,11 @@ impl Queue {
             "native NET claim admission exceeded"
         );
         let until = now.checked_add(lease_seconds).context("native NET lease deadline overflow")?;
-        let order = crate::postprocess::engine::claim_order(turn);
         self.owner.with(|client| {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
             // All supported claim writers use this one owner's mutex. The
             // other lane's live lease is checked in the same claim transaction.
-            let mut select = |filter: &str| tx.query(&format!("select release_id,native_net_serial,native_net_operation_id,native_net_revision,rerun_gen,net_next_at,
-                (select native_work_revision from releases r where r.id=s.release_id),native_net_rerun
-                from pp_state s where {filter} {}
-                order by {order} limit $2 for update skip locked",crate::pg::stage_stats::NET_READY),&[&now,&(limit as i64)]);
+            let mut select = |filter: &str| tx.query(&self.net_selection(turn, filter), &[&now, &(limit as i64)]);
             // Borrow two ranked turns per eight, preserving newest and oldest turns.
             let mut rows = Vec::new();
             if remux_only && turn % 4 == 1 {

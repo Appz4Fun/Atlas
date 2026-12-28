@@ -10,13 +10,35 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Shared verbatim by the actual claimers and this observer. Parameters are the
-// same actual wall clock; aliases are closed source identifiers, never input.
-pub(crate) const DB_READY: &str = "q.due_at<=$1 and (q.lease_until is null or q.lease_until<=$1)
-    and not exists(select 1 from pp_state s where s.release_id=q.release_id and s.native_net_until>$1)";
-pub(crate) const NET_READY: &str =
-    "s.net_wanted=true and s.net_next_at<=$1 and (s.native_net_until is null or s.native_net_until<=$1)
-    and not exists(select 1 from pp_queue q where q.release_id=s.release_id and q.lease_until>$1)";
+// Claimers and observers have identical eligibility and use the same wall clock.
+// In a LIMIT ... FOR UPDATE query PostgreSQL can pull NOT EXISTS up into an
+// anti-join and materialize every live lease by scanning the entire other lane.
+// OFFSET 0 keeps the claim lookup correlated to the candidate's primary key.
+// Leave bulk counts free to choose a set-based join for up to 100,001 rows.
+macro_rules! db_ready {
+    ($suffix:literal) => {
+        concat!(
+            "q.due_at<=$1 and (q.lease_until is null or q.lease_until<=$1)
+             and not exists(select 1 from pp_state s where s.release_id=q.release_id and s.native_net_until>$1",
+            $suffix,
+            ")"
+        )
+    };
+}
+macro_rules! net_ready {
+    ($suffix:literal) => {
+        concat!(
+            "s.net_wanted=true and s.net_next_at<=$1 and (s.native_net_until is null or s.native_net_until<=$1)
+             and not exists(select 1 from pp_queue q where q.release_id=s.release_id and q.lease_until>$1",
+            $suffix,
+            ")"
+        )
+    };
+}
+pub(crate) const DB_READY: &str = db_ready!("");
+pub(crate) const NET_READY: &str = net_ready!("");
+pub(super) const DB_CLAIM_READY: &str = db_ready!(" offset 0");
+pub(super) const NET_CLAIM_READY: &str = net_ready!(" offset 0");
 const MAX_COUNT: i64 = 100_000;
 const MAX_WALKS: usize = 128;
 #[derive(Clone, Copy)]
