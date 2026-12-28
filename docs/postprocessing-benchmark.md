@@ -88,3 +88,50 @@ indicate backlog reduction. These rates measure queue capacity with synthetic
 outcomes. They exclude catalogue ingestion, stage computation and provider
 traffic. Use the full pipeline benchmark and live observations to assess
 sustained processing capacity.
+
+## Concurrent DB and NET processing
+
+Use the same disposable PostgreSQL 18 setup as above with room for seven
+million releases plus indexes, queues and WAL. Copy the test modules, fixture
+changes and test-only linker module registration to the baseline. Alternate
+revisions on one host with the same build profile and database settings.
+
+```sh
+cargo test --release --locked --lib native_load_throughput -- --ignored --nocapture --test-threads=1
+ATLAS_BENCH_NET_WORKERS=6 cargo test --release --locked --lib native_load_throughput -- --ignored --nocapture --test-threads=1
+```
+
+Require one passing test and one JSON report per command. Set
+`ATLAS_BENCH_SMALL=1` for a ten-second smoke test with reduced queues.
+Use full runs for performance comparisons.
+
+- Four DB workers and either two NET workers at 120 requests per minute or
+  six at 300 share a native owner. Remux scheduling is active. Before timing,
+  DB workers' processing path creates 256 NET candidates. The test adds
+  6,000 real DB candidates and pads the middle of the queues with 6.7 million
+  DB and 270,000 NET entries including sparse leases. Padding has no recovery
+  priority. Any processing of padding invalidates the run.
+- For 30 seconds the release writer targets 100 releases every two seconds.
+  Backdated timestamps allow immediate processing. One in fifty includes an
+  opaque file and PAR2 metadata. Large sizes are header values. In parallel
+  the linker stages 950 retained tokens per 9,500 generated headers at a target
+  of one page per 350 ms.
+- Foreground XOVER tasks saturate two loopback providers sharing their
+  connection pools with BODY requests. The providers have six and four
+  connections and XOVER delays of 150 and 30 ms respectively. Both serve
+  small yEnc PAR2 packets with a 150 ms BODY delay. Every seventeenth ID is
+  missing on both. The overview, linker and release streams are independent.
+  This measures shared resource contention and excludes live provider
+  variability, bulk media transfers and external enrichment.
+
+Compare rates using elapsed time including worker shutdown. Check DB removals
+against distinct committed receipts, categories and recovery processing.
+NET settlements can include retries. Count PAR2 outcomes only for releases
+with a committed NET operation, since DB visits can also set completion bits.
+Compare both queue depth changes, sealed PAR2 inventories and bodies served
+alongside settlement throughput.
+A falling backlog requires final pending counts below initial counts while
+sustaining admission, staging and overview rates. Inspect XOVER errors,
+connection refusals, cumulative save time and p95 ingest owner wait when
+comparing revisions. The short window and synthetic mix cannot establish
+sustained production capacity.

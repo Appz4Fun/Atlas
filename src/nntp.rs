@@ -2829,16 +2829,8 @@ impl Pool {
         status_limit: Option<usize>,
     ) -> Result<Lease> {
         let server = self.servers.get(i).cloned().ok_or_else(Self::no_servers)?;
-
         loop {
-            self.heal_limit(&server);
-            let waited = Instant::now();
-            let permit = {
-                let _waiting = Waiting::on(&server.waiting);
-                server.permits.clone().acquire_owned().await.expect("semaphore closed")
-            };
-            crate::profile::Load::add_since(&crate::profile::LOAD.lease_wait_ns, waited);
-
+            let permit = self.queued_permit(&server).await;
             if let Some(lease) =
                 self.connect_with_permit_with_status_bound(&server, permit, group, force, status_limit).await?
             {
@@ -2847,18 +2839,45 @@ impl Pool {
         }
     }
 
-    /// A connection for a permit already held: an idle one, or a new one. None:
-    /// the provider allows fewer connections than thought, wait for another permit.
-    async fn connect_with_permit(
-        &self,
-        server: &Arc<Server>,
-        permit: OwnedSemaphorePermit,
-        group: Option<&str>,
-        force: bool,
-    ) -> Result<Option<Lease>> {
-        self.connect_with_permit_with_status_bound(server, permit, group, force, None).await
+    async fn queued_permit(&self, server: &Server) -> OwnedSemaphorePermit {
+        self.heal_limit(server);
+        let waited = Instant::now();
+        let _waiting = Waiting::on(&server.waiting);
+        let permit = server.permits.clone().acquire_owned().await.expect("semaphore closed");
+        crate::profile::Load::add_since(&crate::profile::LOAD.lease_wait_ns, waited);
+        permit
     }
 
+    /// Queue at most one background reader per provider, behind existing
+    /// foreground requests. Only race permits: drop every losing queue entry
+    /// before opening a socket or issuing any command on the winner.
+    async fn background_slot(
+        &self,
+        candidates: &[usize],
+    ) -> (usize, tokio::sync::SemaphorePermit<'_>, OwnedSemaphorePermit) {
+        let slot = |i: usize| async move {
+            let server = &self.servers[i];
+            let turn = server.background_turn.acquire().await.expect("semaphore closed");
+            let permit = self.queued_permit(server).await;
+            (i, turn, permit)
+        };
+        if let [only] = candidates {
+            return slot(*only).await;
+        }
+        let mut slots: Vec<_> = candidates.iter().map(|&i| Box::pin(slot(i))).collect();
+        std::future::poll_fn(|cx| {
+            for candidate in &mut slots {
+                if let Poll::Ready(ready) = candidate.as_mut().poll(cx) {
+                    return Poll::Ready(ready);
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// A connection for a permit already held: an idle one, or a new one. None:
+    /// the provider allows fewer connections than thought, wait for another permit.
     async fn connect_with_permit_with_status_bound(
         &self,
         server: &Arc<Server>,
@@ -2919,17 +2938,11 @@ impl Pool {
             // the provider allows fewer connections than configured (or another
             // app on the same account uses some): use one less from now on and
             // wait for a connection that is already open
-            Refusal::TooMany if others_open && limit > 1 => {
-                permit.forget();
-                let now = server.limit.fetch_sub(1, Ordering::Relaxed) - 1;
-                {
-                    // refused right after a step back up: the next step waits twice as long
-                    let mut heal = server.heal.lock().unwrap();
-                    if std::mem::take(&mut heal.climbed) {
-                        heal.every = (heal.every * 2).min(LIMIT_HEAL_MAX.max(self.limit_heal));
-                    }
-                    heal.next = Some(Instant::now() + heal.every);
-                }
+            Refusal::TooMany => {
+                let Some(now) = self.lower_limit(server, permit) else {
+                    *server.down_until.lock().unwrap() = Some(Instant::now() + DOWN_FOR);
+                    return Err(e);
+                };
                 if !server.warned_limit.swap(true, Ordering::Relaxed) {
                     println!("{}: provider refused more connections ({e}), lowering to {now} for now", server.cfg.host);
                 }
@@ -2958,6 +2971,24 @@ impl Pool {
                 Err(e)
             }
         }
+    }
+
+    /// Concurrent rejected logins can all have observed another permit in
+    /// use. Recheck under the same lock as healing before retiring a permit,
+    /// or the last refusal can leave every waiter blocked on a zero limit.
+    fn lower_limit(&self, server: &Server, permit: OwnedSemaphorePermit) -> Option<usize> {
+        let mut heal = server.heal.lock().unwrap();
+        let limit = server.limit.load(Ordering::Relaxed);
+        if limit <= 1 || server.permits.available_permits() + 1 >= limit {
+            return None;
+        }
+        permit.forget();
+        server.limit.store(limit - 1, Ordering::Relaxed);
+        if std::mem::take(&mut heal.climbed) {
+            heal.every = (heal.every * 2).min(LIMIT_HEAL_MAX.max(self.limit_heal));
+        }
+        heal.next = Some(Instant::now() + heal.every);
+        Some(limit - 1)
     }
 
     /// One more connection for a server whose limit a refusal lowered, when it is due (see `LIMIT_HEAL`).
@@ -3116,33 +3147,36 @@ impl Pool {
             if start.elapsed() >= self.body_patience && left.len() > 1 {
                 left.sort_by_cached_key(|&i| (fallback(i), self.servers[i].background_turn.available_permits() == 0));
             }
-            for i in left.drain(..) {
+            while let Some(&first) = left.first() {
                 // a fallback server waits while any other server waits for room: it's asked only once they've answered
-                if fallback(i) && no_room.iter().any(|&j| !fallback(j)) {
-                    no_room.push(i);
-                    continue;
+                if fallback(first) && no_room.iter().any(|&j| !fallback(j)) {
+                    no_room.append(&mut left);
+                    break;
                 }
-                // resting after a failure, a fallback server isnt waited for: it wouldnt be asked before the rest ends
-                if fallback(i) && self.is_down(i) {
-                    failed[i] = Some(NntpError::Io(io::Error::new(
+                // Do not wait out a fallback server's cooldown.
+                if fallback(first) && self.is_down(first) {
+                    failed[first] = Some(NntpError::Io(io::Error::new(
                         io::ErrorKind::ConnectionRefused,
-                        format!("{} failed recently, skipping it", self.servers[i].cfg.host),
+                        format!("{} failed recently, skipping it", self.servers[first].cfg.host),
                     )));
+                    left.remove(0);
                     continue;
                 }
-                // a server resting after a failure was counted then, not each time it's passed over
                 let acquisition = crate::metrics::span("nntp.background_lease");
-                // Keep this fair turn until the lease is dropped, including on
-                // cancellation. A burst of background readers cannot fill the
-                // foreground FIFO. Spare capacity bypasses this gate on initial probes.
-                let turn = if start.elapsed() >= self.body_patience {
-                    Some(self.servers[i].background_turn.acquire().await.expect("semaphore closed"))
+                // Keep the winning turn until after the lease drops. Never
+                // race a fallback against regular providers or skip its cooldown.
+                let (i, _turn, permit) = if start.elapsed() >= self.body_patience {
+                    let count = if fallback(first) { 1 } else { left.partition_point(|&i| !fallback(i)) };
+                    let (i, turn, permit) = self.background_slot(&left[..count]).await;
+                    (i, Some(turn), Some(permit))
                 } else {
-                    None
+                    (first, None, None)
                 };
+                left.retain(|&j| j != i);
                 let resting = self.is_down(i);
-                let lease = if turn.is_some() {
-                    self.lease_for_with_status_bound(i, None, false, status_limit).await.map(Some)
+                let lease = if let Some(permit) = permit {
+                    self.connect_with_permit_with_status_bound(&self.servers[i], permit, None, false, status_limit)
+                        .await
                 } else {
                     self.background_lease_bounded(i, status_limit).await
                 };
@@ -6532,6 +6566,22 @@ mod ranked_tests {
 
     fn prefer(hosts: &[&str]) -> IndexingConfig {
         IndexingConfig { prefer: hosts.iter().map(|h| h.to_string()).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn simultaneous_login_refusals_leave_a_permit_for_recovery() {
+        let pool = Pool::new(&[server("a.example", 2)]).with_limit_heal(Duration::ZERO);
+        let provider = &pool.servers[0];
+        let first = provider.permits.clone().try_acquire_owned().unwrap();
+        let second = provider.permits.clone().try_acquire_owned().unwrap();
+        // Both connections have received limit errors before either acts.
+        assert_eq!(pool.lower_limit(provider, first), Some(1));
+        assert_eq!(pool.lower_limit(provider, second), None);
+        assert_eq!(pool.connections(0), 1);
+        assert_eq!(provider.permits.available_permits(), 1);
+        pool.heal_limit(provider);
+        assert_eq!(pool.connections(0), 2);
+        assert_eq!(provider.permits.available_permits(), 2);
     }
 
     #[test]

@@ -101,3 +101,43 @@ fn locking_claims_skip_busy_rows_and_only_exclude_live_leases() {
 
 #[path = "stage_claim_bench.rs"]
 mod bench;
+
+#[test]
+fn newest_claim_bounds_lease_probes_and_preserves_order_across_ties() {
+    let Some(schema) = Schema::new() else { return };
+    let runtime = runtime(&schema);
+    let queue = Queue::for_owner(&runtime.owner).unwrap();
+    let mut client = schema.pool.get().unwrap();
+    client.batch_execute(
+        "select set_config('atlas.helper_epoch',encode(epoch,'hex'),false) from native_runtime_current where singleton;
+         insert into releases (id,group_name,is_collection,identity_key,name,poster,posted_date,is_obfuscated)
+         select i,'bench.example',false,int8send(i),'Benchmark.'||i,'poster','',true
+         from generate_series(1::bigint,8193) i;
+         insert into pp_queue(release_id,due_at)
+         select id,case when id=8193 then 11 when id>4096 then 10 else 9 end from releases;
+         insert into pp_state(release_id,native_net_token,native_net_until)
+         values (4097,nextval('pp_queue_lease_token_seq'),11);
+         analyze pp_queue;
+         analyze pp_state;",
+    ).unwrap();
+    let mut blocker = client.transaction().unwrap();
+    blocker.batch_execute("select release_id from pp_queue where release_id=4098 for update").unwrap();
+    let mut observer = schema.pool.get().unwrap();
+    let mut tx = observer.transaction().unwrap();
+    tx.batch_execute("create temporary sequence lease_checks;").unwrap();
+    // Count eligibility checks instead of asserting wall-clock times or planner node names.
+    let sql = queue.db_selection(&[Turn::Latest]).replace(
+        "not exists(select 1 from pp_state",
+        "nextval('lease_checks')>0 and not exists(select 1 from pp_state",
+    );
+    let ids: Vec<i64> = tx.query_one(&sql, &[&10i64, &4i64]).unwrap().get(0);
+    assert_eq!(ids, [4099, 4100, 4101, 4102]);
+    let probes: i64 = tx.query_one("select last_value from lease_checks", &[]).unwrap().get(0);
+    assert!((4..=32).contains(&probes), "unexpected eligibility checks for four rows: {probes}");
+    tx.rollback().unwrap();
+    blocker.rollback().unwrap();
+    client.batch_execute("update pp_queue set due_at=11 where release_id between 4100 and 8192").unwrap();
+    let claims = queue.claim_turn(10, 4, 60, 0).unwrap();
+    assert_eq!(claims.iter().map(|c| c.release_id()).collect::<Vec<_>>(), [4098, 4099, 1, 2]);
+    runtime.owner.close();
+}

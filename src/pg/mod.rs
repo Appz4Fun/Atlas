@@ -69,6 +69,9 @@ mod linker_source;
 mod linker_stage;
 pub(crate) mod media_counts;
 pub mod migrate;
+#[cfg(test)]
+#[path = "../../tests/common/native_load_linker.rs"]
+pub(crate) mod native_load_linker;
 pub(crate) mod outage;
 pub(crate) mod reaper;
 pub mod release_queue;

@@ -33,9 +33,27 @@ fn candidates(needed: bool, turn: Turn, ready: &str) -> String {
     }
     let filter = if turn == Turn::Recovery { "q.recovery_candidate and" } else { "" };
     let direction = if turn == Turn::Oldest { "asc" } else { "desc" };
-    format!(
+    let ordered = format!(
         "array(select q.release_id from pp_queue q where {filter} {ready}
          order by q.due_at {direction},q.release_id limit $2 for update skip locked)"
+    );
+    if turn != Turn::Latest {
+        return ordered;
+    }
+
+    // The due index is ascending on both columns. Scanning backwards for
+    // newest first reverses the ID order too, so an incremental sort probes
+    // every lease in the newest timestamp before returning even one row.
+    // Fix the timestamp first and walk forward by ID. If skips or a short
+    // group leave room, fall back to the usual cross-timestamp ordering.
+    // SKIP LOCKED never skips our own locks. OFFSET 0 evaluates the array
+    // once, and CASE leaves the expensive fallback untouched for full groups.
+    format!(
+        "(select case when cardinality(ids)=$2 then ids else {ordered} end
+          from (select array(select q.release_id from pp_queue q
+                 where q.due_at=(select max(due_at) from pp_queue where due_at<=$1)
+                   and {ready}
+                 order by q.release_id limit $2 for update skip locked) as ids offset 0) newest)"
     )
 }
 
@@ -51,6 +69,9 @@ impl Queue {
     }
 
     fn select_ids(&self, tx: &mut postgres::Transaction<'_>, now: i64, turns: &[Turn]) -> Result<Vec<i64>> {
+        // Estimated fallback costs can trigger JIT even when the branch never
+        // runs. Compilation while holding the owner dwarfs a bounded claim.
+        tx.batch_execute("set local jit = off")?;
         let row = tx.query_one(&self.db_selection(turns), &[&now, &(turns.len() as i64)])?;
         let mut latest = row.try_get::<_, Vec<i64>>(0)?.into_iter();
         let mut oldest = row.try_get::<_, Vec<i64>>(1)?.into_iter();
