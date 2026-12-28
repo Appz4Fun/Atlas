@@ -22,6 +22,14 @@ impl Default for Budget {
     }
 }
 
+impl Budget {
+    // Filtered headers still consume scan rows. Amortize the durable cursor
+    // and owner handoffs without widening the retained byte or reducer budgets.
+    pub(crate) fn source_scan() -> Self {
+        Self { rows: 16_384, ..Self::default() }
+    }
+}
+
 pub(crate) struct Progress {
     pub source: i64,
     pub scanned: i64,
@@ -335,6 +343,44 @@ mod tests {
         let text = plans.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>().join("\n");
         assert!(text.contains("Index"), "{text}");
         assert!(!text.contains("Seq Scan"), "{text}");
+    }
+
+    #[test]
+    fn source_scan_batches_mixed_headers_and_resumes_at_byte_boundary() {
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let day = parse_day_name("2026-11-08").unwrap();
+        let (seg, _) = Segment::open(dir.path(), day).unwrap();
+        let rows: Vec<_> = (1..=1024).map(|n| {
+            let id=format!("{:032x}",n);
+            let subject=if n%2==0 {"[1/1] - \"file.part01.rar\" yEnc (1/3)".to_string()}else{id.clone()};
+            format!("{n}\t{subject}\tposter@example.invalid\tSun, 08 Nov 2026 10:00:00 +0000\t<{id}@example.invalid>\t\t700000\t5000").into_bytes()
+        }).collect();
+        let refs: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+        let bytes = NxvBlockBuilder::build_hot_block_meta(&refs, BlockMeta { server_id: 1, slab_gen: 1 }).unwrap();
+        let reserved = seg.reserve(&bytes).unwrap().unwrap();
+        reserved.arena.write_all_at(&bytes, reserved.entry.offset).unwrap();
+        reserved.index.write_all_at(&reserved.entry.to_bytes(), reserved.entry.seq as u64 * ENTRY_LEN as u64).unwrap();
+        seg.publish(&reserved).unwrap();
+        let snap = seg.bounded_snapshot().unwrap();
+        let mut client = schema.pool.get().unwrap();
+        let page = |client: &mut Client, budget| {
+            stage_block(client, &snap, "group.example", day, &reserved.entry, budget).unwrap()
+        };
+        let scan = Budget::source_scan();
+        assert_eq!(scan.bytes, Budget::default().bytes);
+        let first = page(&mut client, Budget { bytes: 1, ..scan });
+        assert_eq!(first.scanned, 1);
+        assert!(!first.complete);
+        let last = page(&mut client, scan);
+        assert_eq!(last.source, first.source);
+        assert_eq!(last.scanned, 1024);
+        assert!(last.complete);
+        let count: i64 = client
+            .query_one("select count(*) from linker_staged_rows where source=$1", &[&first.source])
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 512);
     }
 
     #[test]

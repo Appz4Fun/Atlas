@@ -26,13 +26,25 @@ impl Drop for Guard {
     }
 }
 
-/// One bounded reducer step. Input rows, merge heads and metadata effects
-/// advance durable indexed cursors; no transaction owns a whole epoch/upload.
-pub(crate) async fn step(
+#[cfg(test)]
+async fn step(
     db: &Db,
     store: &Arc<Store>,
     epoch: i64,
     budget: Budget,
+    cache: &mut super::linker_source::Cache,
+) -> Result<bool> {
+    advance(db, store, epoch, budget, budget, cache).await
+}
+
+/// One bounded reducer step. Input rows, merge heads and metadata effects
+/// advance durable indexed cursors; no transaction owns a whole epoch/upload.
+async fn advance(
+    db: &Db,
+    store: &Arc<Store>,
+    epoch: i64,
+    budget: Budget,
+    scan: Budget,
     cache: &mut super::linker_source::Cache,
 ) -> Result<bool> {
     let phase = on_native_db(db, move |c| {
@@ -41,7 +53,7 @@ pub(crate) async fn step(
     .await?;
     match phase.as_str() {
         "stage" => {
-            if super::linker_source::step(db, store, epoch, budget, cache).await.context("native linker stage")? {
+            if super::linker_source::step(db, store, epoch, budget, scan, cache).await.context("native linker stage")? {
                 on_native_db(db, move |c| super::linker_epoch::scope_step(c, epoch, budget.rows)).await?;
             }
         }
@@ -229,7 +241,8 @@ pub(crate) async fn run(db: Db, store: Arc<Store>, stopping: impl Fn() -> bool) 
                     epoch
                 }
             };
-            let done = step(&db, &store, epoch, Budget::default(), &mut source_cache).await?;
+            let budget = Budget::default();
+            let done = advance(&db, &store, epoch, budget, Budget::source_scan(), &mut source_cache).await?;
             let staged = on_native_db(&db, move |c| {
                 Ok(c.query_one("select phase<>'stage' from linker_epochs where id=$1", &[&epoch])?.get::<_, bool>(0))
             })

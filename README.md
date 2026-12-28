@@ -118,6 +118,8 @@ Set `remux_tiers_only = true` at the top of `config.toml`, before the first tabl
 
 In tier mode, `alt.binaries.misc`, `alt.binaries.boneless` and `alt.binaries.bloaf` get first access to existing media-priority slots so split uploads can arrive together. Ordinary group rotation keeps its reserved capacity.
 
+The header linker scans up to 16,384 headers per transaction in all modes. It also stops after the row that brings retained data to an estimated 1 MiB. Each transaction saves its position so a restart can resume within a block. Headers that expire before staging still need a backfill.
+
 In this mode, one in four database postprocessing turns first looks for newly due, complete obfuscated releases of at least 4 GiB without a display name. This gives PAR2, archive and NFO recovery a chance to run before local articles expire. If none are ready, Atlas uses the usual newest work. The oldest backlog still gets every fourth turn. Size only affects scheduling. The same tier checks apply before publication.
 
 One in four network turns first looks for complete, unnamed obfuscated uploads in the 4 to under 15 GiB rank awaiting a first PAR2 or archive listing attempt. This lets smaller uploads progress while larger ones are queued. If none qualify, normal ranking applies. The newest and oldest turns stay unchanged.
