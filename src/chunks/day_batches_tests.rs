@@ -62,6 +62,9 @@ fn historical_days_use_four_bounded_statements_and_keep_existing_chunks() {
          ('history',20000,1,'claimed-owner',101,null,3,91,1),
          ('history',19999,2,'done-owner',81,99,2,71,1),
          ('other',5,1,'other-owner',61,null,4,51,1);
+         update backfill_chunks set resume_host = 'claimed-owner', resume_at = 42,
+             resume_offsets = jsonb_build_object('claimed-owner', 42, 'previous-owner', 39)
+         where grp = 'history' and day = 20000;
          create temp table day_insert_order (ordinal bigserial,day bigint not null);
          create function pg_temp.record_day_insert() returns trigger language plpgsql as $$
          begin insert into pg_temp.day_insert_order(day) values(new.day);return new;end $$;
@@ -74,14 +77,15 @@ fn historical_days_use_four_bounded_statements_and_keep_existing_chunks() {
          for each statement execute function pg_temp.record_day_statement();",
     )
     .unwrap();
-    let existing = db.query("select * from backfill_chunks order by grp,day", vals![]).unwrap();
+    let existing =
+        db.query("select row_to_json(chunks)::text from backfill_chunks as chunks order by grp,day", vals![]).unwrap();
     let (calls, max_params, max_sql_bytes) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let counted = CountSql { inner: &db, calls: &calls, max_params: &max_params, max_sql_bytes: &max_sql_bytes };
     // Exactly 6,290 inclusive days; two already exist with metadata that must survive.
     assert_eq!(add(&counted, "history", 20_289, 14_000).unwrap(), 6_288);
     let statements = calls.get();
     let preserved = db
-        .query("select * from backfill_chunks where (grp='history' and day in(19999,20000)) or grp='other' order by grp,day", vals![])
+        .query("select row_to_json(chunks)::text from backfill_chunks as chunks where (grp='history' and day in(19999,20000)) or grp='other' order by grp,day", vals![])
         .unwrap();
     assert_eq!(preserved, existing, "conflicts must not rewrite state, claims, completion, failures or reread");
     let metric = (&db as &dyn Sql)
