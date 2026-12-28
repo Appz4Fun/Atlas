@@ -21,7 +21,7 @@ jobs:
        github.event.pull_request.user.login == 'xbmc4lyfe' &&
        github.actor == 'xbmc4lyfe' &&
        github.triggering_actor == 'xbmc4lyfe')
-    runs-on: [self-hosted, home-linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
