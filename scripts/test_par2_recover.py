@@ -40,7 +40,7 @@ class Recovery(unittest.TestCase):
         self.article(3, b"xxxxxx", 1)
         self.article(4, self.content[:6], 1)
 
-    def article(self, number, data, part=None):
+    def article(self, number, data, part=None, *, span=None):
         group = self.root / f"alt.binaries.test{number}"
         group.mkdir(exist_ok=True)
         path = group / str(number)
@@ -49,11 +49,11 @@ class Recovery(unittest.TestCase):
                 f.write(
                     f"{number}\trot{number}\tp{number}\tSat, 1 Jan 2022 12:00:00 GMT\t<{number}@example.invalid>\t\t123\t2\n"
                 )
-        control = f"part={part} total=2 " if part else ""
-        size = len(self.content) if part else len(data)
+        control = f"part={part} total={span[2] if span else 2} " if part else ""
+        size = span[0] if span else len(self.content) if part else len(data)
         head = f"=ybegin {control}line=128 size={size} name=random{number}\r\n"
         if part:
-            offset = 0 if part == 1 else 6
+            offset = span[1] if span else 0 if part == 1 else 6
             head += f"=ypart begin={offset + 1} end={offset + len(data)}\r\n"
         wire = bytearray()
         for n in data:
@@ -65,6 +65,44 @@ class Recovery(unittest.TestCase):
         tail = f"\r\n=yend size={len(data)} {'p' if part else ''}crc32={zlib.crc32(data):08x}\r\n"
         path.write_bytes(head.encode() + wire + tail.encode())
         return path
+
+    def split_index(self, cuts):
+        data = index(self.content)
+        for i, (start, end) in enumerate(zip([0] + cuts, cuts + [len(data)])):
+            self.article(
+                1 if not i else i + 6, data[start:end], i + 1, span=(len(data), start, len(cuts) + 1)
+            )
+
+    def test_split_signature_header_and_checksums(self):
+        self.split_index([3, 11, 65, 100, 200, 300])
+        stats = recover(self.root, "test", self.root)
+        self.assertEqual(stats["verified"], 1)
+        self.assertEqual(stats["packets"], 3)
+
+    def test_missing_continuation(self):
+        self.split_index([3, 11])
+        (self.root / "alt.binaries.test7" / "7").unlink()
+        self.assertFalse(recover(self.root, "test", self.root)["verified"])
+
+    def test_conflicting_total_or_corrupt_digest(self):
+        self.split_index([40])
+        data = index(self.content)
+        for total, byte in [(3, data[40]), (2, data[40] ^ 1)]:
+            self.article(7, bytes([byte]) + data[41:], 2, span=(len(data), 40, total))
+            self.assertFalse(recover(self.root, "test", self.root)["verified"])
+
+    def test_split_read_limit(self):
+        self.split_index([40])
+        path = self.root / "alt.binaries.test7" / "overview"
+        path.write_bytes(path.read_bytes() * 513)
+        with self.assertRaisesRegex(ValueError, "split the evidence window"):
+            recover(self.root, "test", self.root)
+
+    def test_interleaved_continuations(self):
+        self.split_index([40])
+        data = index(self.content)
+        self.article(6, bytes(len(data) - 40), 2, span=(len(data), 40, 2))
+        self.assertEqual(recover(self.root, "test", self.root)["verified"], 1)
 
     def test_cross_group(self):
         stats = recover(self.root, "test", self.root)
