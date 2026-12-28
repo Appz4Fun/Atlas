@@ -238,10 +238,7 @@ mod tests {
                         }
                         let number = if named { 3 - part } else { part };
                         let file = if named { NAME } else { "aBCdEFgh123" };
-                        format!(
-                            "222 ok\r\n{}..stuffed\r\n=yend size=1\r\n.\r\n",
-                            header(number, 2, 800000, file)
-                        )
+                        format!("222 ok\r\n{}..stuffed\r\n=yend size=1\r\n.\r\n", header(number, 2, 800000, file))
                     } else {
                         "500 unknown\r\n".into()
                     };
