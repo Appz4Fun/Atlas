@@ -26,6 +26,25 @@ impl std::fmt::Display for StaleRead {
 impl std::error::Error for StaleRead {}
 /// A missing view is different from a successful lookup with no rows.
 pub(crate) fn find_in(tx: &mut Transaction<'_>, evidence: &Evidence<'_>) -> Result<LookupStatus> {
+    bounded(tx, |tx| lookup(tx, evidence))
+}
+
+// Never relax a caller's stricter deadline or leave our limit on subsequent writes.
+// Errors abort the surrounding transaction, which restores transaction-local settings.
+fn bounded<T>(tx: &mut Transaction<'_>, read: impl FnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T> {
+    let previous: String = tx.query_one("show statement_timeout", &[])?.try_get(0)?;
+    tx.query_one(
+        "select set_config('statement_timeout',
+        least(nullif(setting::int,0),3000)::text,true)
+        from pg_settings where name='statement_timeout'",
+        &[],
+    )?;
+    let result = read(tx)?;
+    tx.query_one("select set_config('statement_timeout',$1,true)", &[&previous])?;
+    Ok(result)
+}
+
+fn lookup(tx: &mut Transaction<'_>, evidence: &Evidence<'_>) -> Result<LookupStatus> {
     let isolation: String = tx.query_one("select current_setting('transaction_isolation')", &[])?.try_get(0)?;
     ensure!(
         isolation == "repeatable read" || isolation == "serializable",
@@ -51,12 +70,14 @@ fn fingerprint(rows: &[TitleRow]) -> Result<[u8; 32]> {
 }
 
 pub(crate) fn verify_read_in(tx: &mut Transaction<'_>, expected: &Snapshot) -> Result<()> {
-    for (&key, rows) in expected {
-        if fingerprint(&rows_for_key(tx, key)?)? != *rows {
-            return Err(StaleRead.into());
+    bounded(tx, |tx| {
+        for (&key, rows) in expected {
+            if fingerprint(&rows_for_key(tx, key)?)? != *rows {
+                return Err(StaleRead.into());
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 fn rows_for_key(client: &mut impl GenericClient, key: i64) -> Result<Vec<TitleRow>> {
     let rows = client.query("select t.id,octet_length(t.title)::bigint+coalesce(octet_length(t.category)::bigint,0)<=$2 as admitted,
@@ -112,6 +133,30 @@ mod tests {
         assert_eq!(matched.title.id, 42);
         let mut tx = c.transaction()?;
         verify_read_in(&mut tx, &hit.revision)?;
+        tx.commit()?;
+        let mut blocker = schema.pool.get()?;
+        let mut lock = blocker.transaction()?;
+        lock.batch_execute("lock table explorer_predb_titles in access exclusive mode")?;
+        c.batch_execute("set statement_timeout='15s'")?;
+        for verify in [false, true] {
+            let started = std::time::Instant::now();
+            let error = if verify {
+                let mut check = c.transaction()?;
+                verify_read_in(&mut check, &hit.revision).unwrap_err()
+            } else {
+                read(&mut c).unwrap_err()
+            };
+            assert_eq!(
+                error.downcast_ref::<postgres::Error>().and_then(|e| e.code()),
+                Some(&postgres::error::SqlState::QUERY_CANCELED)
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        }
+        lock.rollback()?;
+        let mut tx = c.transaction()?;
+        tx.batch_execute("set local statement_timeout='750ms'")?;
+        verify_read_in(&mut tx, &hit.revision)?;
+        assert_eq!(tx.query_one("show statement_timeout", &[])?.get::<_, String>(0), "750ms");
         tx.execute("update explorer_predb_titles set nuked=1", &[])?;
         assert!(verify_read_in(&mut tx, &hit.revision).unwrap_err().is::<StaleRead>());
         Ok(())
