@@ -24,6 +24,11 @@ fn parse(text: &str, schema: &str) -> Option<Release> {
     let group = header.next()?;
     let posted: i64 = header.next()?.parse().ok()?;
     let parts: i64 = header.next()?.parse().ok()?;
+    let (source, poster) = match header.next() {
+        None => ("assisted", "NZB-assisted"),
+        Some("par2-v1") => ("par2-v1", "PAR2-recovered"),
+        _ => return None,
+    };
     if target != schema
         || header.next().is_some()
         || !(1..=150_000).contains(&parts)
@@ -45,8 +50,8 @@ fn parse(text: &str, schema: &str) -> Option<Release> {
         name: file.into(),
         display_name: Some(file.into()),
         group: group.into(),
-        collection: Some(format!("assisted\0{digest}")),
-        poster: "NZB-assisted".into(),
+        collection: Some(format!("{source}\0{digest}")),
+        poster: poster.into(),
         date: date.clone(),
         ..Release::default()
     };
@@ -185,6 +190,19 @@ mod tests {
         assert_eq!(crate::dates::explicit_utc_timestamp(&r.date), Some(1_700_000_000));
         assert_eq!(crate::dates::article_timestamp(&r.date), 1_700_000_000);
         assert_eq!(r.articles[0].date, r.date);
+    }
+
+    #[test]
+    fn independent_maps_have_distinct_provenance() {
+        let text = record("1\t123\ta@example.invalid\n2\t234\tb@example.invalid\n");
+        let body = text.split_once('\n').unwrap().1;
+        let tagged = body.replacen('\n', "\tpar2-v1\n", 1);
+        let map = format!("{:x}\n{tagged}", Sha256::digest(&tagged));
+        let recovered = parse(&map, "test").unwrap();
+        assert_eq!(recovered.poster, "PAR2-recovered");
+        assert_ne!(recovered.collection, parse(&text, "test").unwrap().collection);
+        let bad = tagged.replace("par2-v1", "unknown");
+        assert!(parse(&format!("{:x}\n{bad}", Sha256::digest(&bad)), "test").is_none());
     }
 
     #[test]
