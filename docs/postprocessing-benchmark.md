@@ -56,3 +56,35 @@ which has no expiry or competing consumer.
   `pg_stat_statements` counter deltas on an otherwise idle database for calls,
   execution time and block reads per settlement. Keep connection details and query
   text out of reports.
+
+## Large queue claim benchmark
+
+Set `ATLAS_PG_TEST_URL` to an isolated, disposable PostgreSQL 18 database
+with space for several million releases and their indexes. Run the following
+command on an otherwise idle host.
+
+```sh
+cargo test --release --locked --lib native_large_claim_throughput -- --ignored --nocapture --test-threads=1
+```
+
+The fixture starts with 5.2 million DB entries and 356,000 state rows, of
+which 217,000 need NET work. It includes 20,000 overlapping release IDs and
+active leases in each lane. The test prints execution plans with buffer counts
+for the actual locking queries, then alternates the original and optimized
+queries in three pairs (AB, BA, AB). Each trial restores touched rows before
+the next run. Cache contents and dead tuples can vary between trials.
+
+Four DB workers claim batches of eight and two NET workers claim one at a
+time through the same owner. An independent connection admits eight existing
+releases every 100 ms for ten seconds. Workers finish outstanding claims at
+the end of that window. DB outcomes preserve existing NET demand and request
+NET work for one in twenty other IDs. Claims, NET starts and settlements run
+against PostgreSQL. The test checks for duplicate settlements within each
+lane, verifies receipt counts and reconciles both queue depths.
+
+Compare the median and spread of settlements per second, claim p50 and p95
+per call, cumulative admission time and queue depth changes. Negative deltas
+indicate backlog reduction. These rates measure queue capacity with synthetic
+outcomes. They exclude catalogue ingestion, stage computation and provider
+traffic. Use the full pipeline benchmark and live observations to assess
+sustained processing capacity.

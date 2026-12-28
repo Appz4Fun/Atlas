@@ -1,12 +1,12 @@
 //! Bounded DB claims. Keep claim admission on the canonical owner because the
 //! NET lane checks DB leases (and vice versa) without locking the other table.
 use super::{Claim, Lane, Queue, request, walk};
-use crate::pg::{history_gate, outage::AttemptEnded, stage_stats::DB_READY};
+use crate::pg::{history_gate, outage::AttemptEnded, stage_stats};
 use anyhow::{Context, Result, ensure};
 use std::{collections::HashSet, sync::atomic::Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Turn {
+pub(super) enum Turn {
     Latest,
     Oldest,
     Recovery,
@@ -27,42 +27,49 @@ impl Turn {
 // Each array needs at most the batch limit, even when all three lists
 // overlap. A previously picked ID can consume at most one slot in each list.
 // Row locks last only until the bulk lease update commits.
-fn candidates(needed: bool, turn: Turn) -> String {
+fn candidates(needed: bool, turn: Turn, ready: &str) -> String {
     if !needed {
         return "array[]::bigint[]".into();
     }
     let filter = if turn == Turn::Recovery { "q.recovery_candidate and" } else { "" };
     let direction = if turn == Turn::Oldest { "asc" } else { "desc" };
     format!(
-        "array(select q.release_id from pp_queue q where {filter} {DB_READY}
+        "array(select q.release_id from pp_queue q where {filter} {ready}
          order by q.due_at {direction},q.release_id limit $2 for update skip locked)"
     )
 }
 
-fn select_ids(tx: &mut postgres::Transaction<'_>, now: i64, turns: &[Turn]) -> Result<Vec<i64>> {
-    let latest = candidates(turns.iter().any(|t| *t != Turn::Oldest), Turn::Latest);
-    let oldest = candidates(turns.contains(&Turn::Oldest), Turn::Oldest);
-    let recovery = candidates(turns.contains(&Turn::Recovery), Turn::Recovery);
-    let row = tx.query_one(&format!("select {latest},{oldest},{recovery}"), &[&now, &(turns.len() as i64)])?;
-    let mut latest = row.try_get::<_, Vec<i64>>(0)?.into_iter();
-    let mut oldest = row.try_get::<_, Vec<i64>>(1)?.into_iter();
-    let mut recovery = row.try_get::<_, Vec<i64>>(2)?.into_iter();
-    let mut seen = HashSet::with_capacity(turns.len());
-    let mut ids = Vec::with_capacity(turns.len());
-    for turn in turns {
-        let mut fresh = |id: &i64| seen.insert(*id);
-        let id = match turn {
-            Turn::Latest => latest.find(fresh),
-            Turn::Oldest => oldest.find(fresh),
-            Turn::Recovery => recovery.find(&mut fresh).or_else(|| latest.find(fresh)),
-        };
-        let Some(id) = id else { break };
-        ids.push(id);
-    }
-    Ok(ids)
-}
-
 impl Queue {
+    pub(super) fn db_selection(&self, turns: &[Turn]) -> String {
+        let ready = stage_stats::DB_CLAIM_READY;
+        #[cfg(test)]
+        let ready = if self.compare_original { stage_stats::DB_READY } else { ready };
+        let latest = candidates(turns.iter().any(|t| *t != Turn::Oldest), Turn::Latest, ready);
+        let oldest = candidates(turns.contains(&Turn::Oldest), Turn::Oldest, ready);
+        let recovery = candidates(turns.contains(&Turn::Recovery), Turn::Recovery, ready);
+        format!("select {latest},{oldest},{recovery}")
+    }
+
+    fn select_ids(&self, tx: &mut postgres::Transaction<'_>, now: i64, turns: &[Turn]) -> Result<Vec<i64>> {
+        let row = tx.query_one(&self.db_selection(turns), &[&now, &(turns.len() as i64)])?;
+        let mut latest = row.try_get::<_, Vec<i64>>(0)?.into_iter();
+        let mut oldest = row.try_get::<_, Vec<i64>>(1)?.into_iter();
+        let mut recovery = row.try_get::<_, Vec<i64>>(2)?.into_iter();
+        let mut seen = HashSet::with_capacity(turns.len());
+        let mut ids = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let mut fresh = |id: &i64| seen.insert(*id);
+            let id = match turn {
+                Turn::Latest => latest.find(fresh),
+                Turn::Oldest => oldest.find(fresh),
+                Turn::Recovery => recovery.find(&mut fresh).or_else(|| latest.find(fresh)),
+            };
+            let Some(id) = id else { break };
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     #[cfg(test)]
     pub(crate) fn claim(&self, now: i64, limit: usize, lease_seconds: i64) -> Result<Vec<Claim>> {
         self.claim_turn(now, limit, lease_seconds, 3)
@@ -114,7 +121,7 @@ impl Queue {
         self.owner.with(|client| {
             let mut tx = client.transaction()?;
             history_gate::native(&mut tx)?;
-            let ids = select_ids(&mut tx, now, &turns)?;
+            let ids = self.select_ids(&mut tx, now, &turns)?;
             if ids.is_empty() {
                 tx.commit()?;
                 return Ok(Vec::new());

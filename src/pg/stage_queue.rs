@@ -26,7 +26,13 @@ mod target_tests;
 #[path = "stage_walk_tests.rs"]
 mod walk_tests;
 
+#[cfg(test)]
+#[path = "stage_claim_tests.rs"]
+mod claim_tests;
+
 pub(crate) struct Queue {
+    #[cfg(test)]
+    compare_original: bool,
     owner: Arc<Owner>,
     epoch: [u8; 32],
     catalog: [u8; 32],
@@ -208,7 +214,13 @@ fn feed(hash: &mut Sha256, value: &[u8], bytes: &mut usize) -> Result<()> {
 impl Queue {
     pub(crate) fn for_owner(owner: &Arc<Owner>) -> Result<Self> {
         let epoch = owner.epoch().context("native queue requires canonical owner")?;
-        Ok(Self { epoch: *epoch.id(), catalog: *epoch.catalog().nonce(), owner: owner.clone() })
+        Ok(Self {
+            #[cfg(test)]
+            compare_original: false,
+            epoch: *epoch.id(),
+            catalog: *epoch.catalog().nonce(),
+            owner: owner.clone(),
+        })
     }
     fn lane(&self) -> Result<()> {
         ensure!(tokio::runtime::Handle::try_current().is_err(), "native queue requires a standard worker lane");
