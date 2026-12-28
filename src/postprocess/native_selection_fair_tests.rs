@@ -384,6 +384,7 @@ fn real_refresh_and_current_capture_progress_between_selection_turns_without_par
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", SELECTOR, "--nocapture", "--test-threads=1"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home.path())
         .env("ATLAS_HOME", home.path())

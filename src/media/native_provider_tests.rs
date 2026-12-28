@@ -326,6 +326,7 @@ fn run_owned_case(selector: &str, case: &str, ignored: bool, body: impl FnOnce(&
     }
     let child = command
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", home.path())
         .env("ATLAS_HOME", home.path())

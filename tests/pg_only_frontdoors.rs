@@ -10,6 +10,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_atlas"))
         .args(args)
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("ATLAS_HOME", home)
         .env("ATLAS_NO_KEYRING", "1")
         .env("ATLAS_NNTP_HOST", "127.0.0.1")

@@ -222,6 +222,7 @@ fn isolated(name: &str, work: fn()) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env(CHILD, name)
         .env("ATLAS_HOME", home.path())
         .env("HOME", home.path())

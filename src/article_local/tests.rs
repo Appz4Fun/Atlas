@@ -1018,3 +1018,17 @@ fn segment_index_geometric_compaction_bounds_chunks_and_preserves_queries() {
     assert!(reader_counts[0].1 <= 14, "reader chunk count {} exceeded 14", reader_counts[0].1);
     assert_eq!(reader.segment_count().unwrap(), 275);
 }
+
+#[test]
+fn imported_messages_are_unique_per_release_even_after_reopening() {
+    let (dir, writer) = store();
+    let rows = [row(1, 7, b"<a>", Some(1)), row(1, 7, b"<a>", Some(1)), row(2, 8, b"<a>", Some(1))];
+    assert_eq!(writer.import(&[]).unwrap(), 0);
+    assert_eq!(writer.import(&rows).unwrap(), 2);
+    drop(writer);
+    let writer = Store::open_writer(dir.path(), "test").unwrap();
+    assert_eq!(writer.import(&rows).unwrap(), 0);
+    let reader = Store::open_reader(dir.path()).unwrap();
+    assert!(reader.import(&rows).is_err());
+    assert_eq!(reader.has(&[(1, b"<a>"), (2, b"<a>"), (3, b"<a>")]).unwrap(), [true, true, false]);
+}

@@ -178,6 +178,7 @@ impl Harness {
         let child = Command::new(env!("CARGO_BIN_EXE_atlas"))
             .arg("--bg-indexer")
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("ATLAS_HOME", self.home())
             .env("ATLAS_NO_KEYRING", "1")
             .env("ATLAS_SAB_DIR", self.home().join("no-sab"))

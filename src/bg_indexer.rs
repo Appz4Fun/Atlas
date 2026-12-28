@@ -2320,6 +2320,7 @@ mod tests {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "bg_indexer::tests::checked_background_startup_child", "--nocapture", "--test-threads=1"])
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("ATLAS_HOME", home.path())
             .env("ATLAS_BG_STARTUP_CHILD", "1")
             .env("ATLAS_NNTP_HOST", "127.0.0.1")
