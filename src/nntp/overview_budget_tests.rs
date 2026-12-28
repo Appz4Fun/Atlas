@@ -785,7 +785,7 @@ fn date_probe_deadline_covers_all_leaves_and_discards_the_busy_connection() {
         let peer = DateProbePeer::scripted(DateProbeScript::SlowLeaves).await;
         let pool = peer.pool(false).with_timeout(Duration::from_millis(1500));
         let result = tokio::time::timeout(Duration::from_secs(10), pool.ends(0, "g", 1, 6400)).await;
-        let idle = pool.servers[0].idle.lock().unwrap().len();
+        let idle = pool.servers[0].idle.idle_count();
         drop(pool);
         let asked = peer.stop().await;
         let error = result
