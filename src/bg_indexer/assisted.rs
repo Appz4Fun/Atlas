@@ -126,9 +126,8 @@ pub(super) async fn run(sched: Arc<Scheduler>, db: Db, schema: String) {
         let Ok(input) = tokio::task::spawn_blocking(move || read(&path, &target)).await else {
             continue;
         };
-        let allowed = |r: &Release| {
-            sched.groups.read().unwrap().contains(&r.group) && !crate::filters::group_blocked(&r.group)
-        };
+        let allowed =
+            |r: &Release| sched.groups.read().unwrap().contains(&r.group) && !crate::filters::group_blocked(&r.group);
         let result = match input.filter(allowed) {
             Some(r) => {
                 if sched.stopping() || db.save(vec![r]).await.is_err() {
