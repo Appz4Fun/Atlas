@@ -39,6 +39,9 @@ def fetch(command, flags):
         detail = (error.stderr or b"").lower()
         reason = next((v for k, v in kinds.items() if k in detail),
                       "inspect dependency resolution in a private environment")
+        conflict = re.search(rb"failed to select a version for (?:the requirement )?`([a-z0-9_-]+)", detail)
+        if conflict:
+            reason += " (" + conflict[1].decode() + ")"
         phase = "locked offline verification" if flags else "online resolution"
         raise SystemExit(f"{command[-1]} Cargo {phase} failed ({error.returncode}): {reason}") from None
 
@@ -69,6 +72,11 @@ def prepare(library):
         for lock in locks:
             root = str(Path(lock).with_name("Cargo.toml"))
             command = ["cargo", "+1.100.0", "fetch", "--manifest-path", root]
+            # Atlas locked 1.5.2 before par-rs raised its minimum to 1.5.5.
+            # Unlock only that package for the migration, never on later runs.
+            if library == "par-rs" and 'name = "crc32fast"\nversion = "1.5.2"' in Path(lock).read_text():
+                fetch(["cargo", "+1.100.0", "update", "-p", "crc32fast",
+                       "--precise", "1.5.5", "--manifest-path", root], [])
             for flags in ([], ["--locked", "--offline"]):
                 fetch(command, flags)
             sources = {line for line in Path(lock).read_text().splitlines()

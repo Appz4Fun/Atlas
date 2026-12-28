@@ -33,7 +33,6 @@ jobs:
     runs-on: [self-hosted, home-linux]
     timeout-minutes: 15
     env:
-      GIT_CONFIG_GLOBAL: ${{ github.workspace }}/.git/prepare.gitconfig
       LIBRARY: ${{ matrix.library }}
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       GIT_TERMINAL_PROMPT: "0"
@@ -49,6 +48,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git rev-parse --is-shallow-repository)" = false
+          echo "GIT_CONFIG_GLOBAL=$GITHUB_WORKSPACE/.git/prepare.gitconfig" >> "$GITHUB_ENV"
       - name: Install Rust
         run: rustup toolchain install 1.100.0 --profile minimal
 
