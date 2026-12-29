@@ -190,7 +190,8 @@ async fn capture(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 r.number, r.subject, r.from, r.date, r.message_id, r.references, r.bytes, r.lines
             );
-            if let Some(name) = r.subject.split('"').nth(1)
+            if stamp.is_some_and(|stamp| (end - STEP..end).contains(&stamp))
+                && let Some(name) = r.subject.split('"').nth(1)
                 && crate::remux::matches(name)
                 && !name.contains(['/', '\\'])
             {

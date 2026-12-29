@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from window_stage import stage
+from window_stage import ordered_rows, stage
 
 
 class Window(unittest.TestCase):
@@ -28,6 +28,16 @@ class Window(unittest.TestCase):
             return db.execute("select count(*) from parts").fetchone()[0], len(list((self.root / "ready").iterdir()))
         finally:
             db.close()
+
+    def test_group_order_does_not_control_builder_order(self):
+        late = self.row(1).replace(b"10:00:00", b"10:04:00")
+        early = self.row(2).replace(b"binaries.test", b"binaries.other")
+        cross_post = early.replace(b"binaries.other", b"binaries.third")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        count, ordered = ordered_rows(db, [late, early, cross_post])
+        self.assertEqual(count, 2)
+        self.assertEqual([row for row, in ordered], [early, cross_post, late])
 
     def test_cross_slice(self):
         self.assertEqual(self.run_slice(300, self.row(2)), (1, 0))
