@@ -78,7 +78,7 @@ jobs:
 
       - name: Test macOS runner selector
         if: needs.changes.outputs.code == 'true'
-        run: python3 -m unittest .github/scripts/test_select_macos_runner.py -v
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -166,7 +166,7 @@ jobs:
 
       - name: Test macOS runner selector
         if: needs.changes.outputs.code == 'true'
-        run: python3 -m unittest .github/scripts/test_select_macos_runner.py -v
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Install build dependencies (Linux)
         run: |

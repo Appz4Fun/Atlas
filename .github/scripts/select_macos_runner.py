@@ -194,10 +194,16 @@ def scan_active_overflow_jobs(
         if not run_pairs:
             return 0
 
-        pending_jobs = {pool.submit(run_overflow_jobs, pair) for pair in run_pairs}
-        all_futures.update(pending_jobs)
-        active_jobs = 0
+        run_iter = iter(run_pairs)
+        pending_jobs: set[concurrent.futures.Future[int]] = set()
+        for pair in run_iter:
+            fut = pool.submit(run_overflow_jobs, pair)
+            pending_jobs.add(fut)
+            all_futures.add(fut)
+            if len(pending_jobs) >= max_workers:
+                break
 
+        active_jobs = 0
         while pending_jobs:
             rem = deadline - time.monotonic()
             if rem <= 0:
@@ -216,6 +222,14 @@ def scan_active_overflow_jobs(
                     rem_fut.cancel()
                 pending_jobs.clear()
                 break
+            while len(pending_jobs) < max_workers:
+                try:
+                    pair = next(run_iter)
+                except StopIteration:
+                    break
+                fut = pool.submit(run_overflow_jobs, pair)
+                pending_jobs.add(fut)
+                all_futures.add(fut)
 
         return active_jobs
     finally:
