@@ -42,5 +42,14 @@ class Window(unittest.TestCase):
     def test_future_date(self):
         self.assertEqual(self.run_slice(300, self.row(1).replace(b"2026", b"2029"), self.row(2)), (0, 0))
 
+    def test_pre_epoch(self):
+        self.assertEqual(self.run_slice(300, self.row(1).replace(b"2026", b"1960"), self.row(2)), (0, 0))
+
+    def test_cross_post(self):
+        rows = [self.row(n) for n in (1, 2)]
+        self.assertEqual(
+            self.run_slice(300, *rows, *(r.replace(b"binaries.test", b"binaries.other") for r in rows)), (0, 1)
+        )
+
     def test_duplicate(self):
         self.assertEqual(self.run_slice(300, self.row(1), self.row(1), self.row(2)), (0, 1))

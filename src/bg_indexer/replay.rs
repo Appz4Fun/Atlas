@@ -230,10 +230,16 @@ mod tests {
         let mut tx = conn.transaction().unwrap();
         tx.batch_execute(
             "insert into releases(group_name,is_collection,identity_key,name,poster,posted_date,is_obfuscated)
-             values ('g',false,'x','fixture','poster','2026-01-01',false)",
+             values ('g',false,'x','fixture','poster','2026-01-01',false);
+             delete from word_queue;
+             update meta set value=99 where key='archive_name_bytes'",
         )
         .unwrap();
         tx.batch_execute(include_str!("replay_reset.sql")).unwrap();
+        let quota = "select value from meta where key='archive_name_bytes'";
+        assert_eq!(tx.query_one(quota, &[]).unwrap().get::<_, i64>(0), 0);
+        let queued = "select count(*) from word_queue";
+        assert_eq!(tx.query_one(queued, &[]).unwrap().get::<_, i64>(0), 1);
         let sql = "select (select count(*) from releases), (select count(*) from meta where key='key_salt')";
         let row = tx.query_one(sql, &[]).unwrap();
         assert_eq!(row.get::<_, i64>(0), 0);
