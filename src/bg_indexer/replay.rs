@@ -142,7 +142,7 @@ fn named_subject(subject: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{prefix}\\"{name}\\" yEnc ({counter}"))
+    Some(format!("{prefix}\"{name}\" yEnc ({counter}"))
 }
 
 async fn capture(
