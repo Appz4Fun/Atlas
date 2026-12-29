@@ -27,6 +27,7 @@ fn parse(text: &str, schema: &str) -> Option<Release> {
     let (source, poster) = match header.next() {
         None => ("assisted", "NZB-assisted"),
         Some("par2-v1") => ("par2-v1", "PAR2-recovered"),
+        Some("xover-v1") => ("xover-v1", "XOVER-recovered"),
         _ => return None,
     };
     if target != schema
@@ -201,6 +202,12 @@ mod tests {
         let recovered = parse(&map, "test").unwrap();
         assert_eq!(recovered.poster, "PAR2-recovered");
         assert_ne!(recovered.collection, parse(&text, "test").unwrap().collection);
+        let overview = tagged.replace("par2-v1", "xover-v1");
+        let map = format!("{:x}\n{overview}", Sha256::digest(&overview));
+        let named = parse(&map, "test").unwrap();
+        assert_eq!(named.poster, "XOVER-recovered");
+        assert_ne!(named.collection, recovered.collection);
+        assert_ne!(named.collection, parse(&text, "test").unwrap().collection);
         let bad = tagged.replace("par2-v1", "unknown");
         assert!(parse(&format!("{:x}\n{bad}", Sha256::digest(&bad)), "test").is_none());
     }
