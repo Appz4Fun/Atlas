@@ -1,5 +1,6 @@
 //! Disposable test catalogue. No normal sweep, chunk, or assisted workers run here.
 use super::{Config, NativeRuntime, Pool, assisted, nap};
+use crate::indexer::opaque;
 use crate::nxv_store::{Clamp, KeepSet, Store, StoreConfig};
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
@@ -117,6 +118,33 @@ fn extra_page(last: u64, high: u64, width: u64) -> Option<(u64, u64)> {
     (width == 4096 && last < high).then(|| (last + 1, last.saturating_add(width).min(high)))
 }
 
+fn named_subject(subject: &str) -> Option<String> {
+    let (head, counter) = subject.rsplit_once(" (")?;
+    let head = head.trim_end();
+    let head = match head.rsplit_once(' ') {
+        Some((rest, size)) if !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => rest.trim_end(),
+        _ => head,
+    };
+    let (payload, encoding) = head.rsplit_once(' ')?;
+    if !encoding.eq_ignore_ascii_case("yenc") {
+        return None;
+    }
+    let payload = payload.trim_end();
+    let (prefix, name) = match payload.strip_suffix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => ("", payload),
+    };
+    if name.len() > 200
+        || !name.is_ascii()
+        || name.contains(['/', '\\', '"'])
+        || !name.to_ascii_lowercase().ends_with(".mkv")
+        || !crate::remux::matches(name)
+    {
+        return None;
+    }
+    Some(format!("{prefix}\\"{name}\\" yEnc ({counter}"))
+}
+
 async fn capture(
     source: (&Pool, usize),
     group: &str,
@@ -145,6 +173,7 @@ async fn capture(
     let mut width = 512;
     let mut quiet_until = 0;
     let mut buffered = None;
+    let mut probes = 0;
     while next <= high {
         ensure!(!stop.load(Ordering::Acquire), "stopped");
         let last = next.saturating_add(width - 1).min(high);
@@ -190,12 +219,26 @@ async fn capture(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 r.number, r.subject, r.from, r.date, r.message_id, r.references, r.bytes, r.lines
             );
-            if stamp.is_some_and(|stamp| (end - STEP..end).contains(&stamp))
-                && let Some(name) = r.subject.split('"').nth(1)
-                && crate::remux::matches(name)
-                && !name.contains(['/', '\\'])
-            {
-                writeln!(stage, "{group}\t{line}")?;
+            if stamp.is_some_and(|stamp| (end - STEP..end).contains(&stamp)) {
+                if let Some(subject) = named_subject(&r.subject) {
+                    writeln!(
+                        stage,
+                        "{group}\t{}\t{subject}\t{}\t{}\t{}\t\t{}\t{}",
+                        r.number, r.from, r.date, r.message_id, r.bytes, r.lines
+                    )?;
+                } else if probes < 4 && r.bytes >= 256_000 && opaque::replay_probe(&r.subject) {
+                    probes += 1;
+                    let read = pool.fetch_control_lines(&r.message_id);
+                    if let Ok(Ok(Some(body))) = tokio::time::timeout(Duration::from_secs(8), read).await
+                        && let Some((subject, key)) = opaque::replay_evidence(&r.subject, &body)
+                    {
+                        writeln!(
+                            stage,
+                            "{group}\t{}\t{subject}\tyenc-{key}\t{}\t{}\t\t{}\t{}",
+                            r.number, r.date, r.message_id, r.bytes, r.lines
+                        )?;
+                    }
+                }
             }
             lines.push(line.into_bytes());
         }
@@ -350,6 +393,16 @@ pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_candidates_keep_prefix_and_require_a_tier() {
+        let film = "Example.2024.2160p.BluRay.REMUX-FraMeSToR.mkv";
+        let canonical = format!("\"{film}\" yEnc (1/2)");
+        assert_eq!(named_subject(&format!("{film} yEnc 700000 (1/2)")), Some(canonical.clone()));
+        let prefixed = format!("[1/1] {canonical}");
+        assert_eq!(named_subject(&prefixed), Some(prefixed));
+        assert!(named_subject(&canonical.replace("FraMeSToR", "Other")).is_none());
+    }
 
     #[test]
     fn replay_lookahead_respects_provider_bounds() {
