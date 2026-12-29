@@ -1,0 +1,64 @@
+# Return candidate Cargo files to the maintainer. Signing, PRs and merging
+# happen outside this read-only workflow and go through normal review.
+name: Prepare library pin
+on:
+  workflow_dispatch:
+    inputs:
+      library:
+        description: Upstream library
+        type: choice
+        required: true
+        options: ['par-rs', 'zipfast']
+  pull_request:
+    paths:
+      - .github/scripts/prepare_library.py
+      - .github/workflows/prepare-library.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'Appz4Fun/Atlas' &&
+      github.actor == 'xbmc4lyfe' && github.triggering_actor == 'xbmc4lyfe' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login == 'xbmc4lyfe'))
+    strategy:
+      fail-fast: false
+      matrix:
+        library: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.library)) || fromJSON('["par-rs", "zipfast"]') }}
+    runs-on: [self-hosted, home-linux]
+    timeout-minutes: 15
+    env:
+      LIBRARY: ${{ matrix.library }}
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify patch baseline and full history
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          echo "GIT_CONFIG_GLOBAL=$GITHUB_WORKSPACE/.git/prepare.gitconfig" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+
+      - uses: ./.github/actions/private-deps
+        with:
+          nntp-rs: ${{ secrets.DEPLOY_KEY_NNTP_RS }}
+          par-rs: ${{ secrets.DEPLOY_KEY_PAR_RS }}
+          zipfast: ${{ secrets.DEPLOY_KEY_ZIPFAST }}
+      - name: Resolve and check the Cargo patch
+        run: python3 .github/scripts/prepare_library.py
+      - name: Remove temporary dependency access
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:?}/deps-ssh" .git/prepare.gitconfig
