@@ -83,8 +83,8 @@ fn named_layout(body: &[u8]) -> Option<Layout<'_>> {
 }
 
 pub(crate) fn replay_probe(subject: &str) -> bool {
-    (matches!(subject.len(), 32 | 38) && subject.bytes().all(|b| b.is_ascii_alphanumeric()))
-        || candidate(subject).is_some_and(|(_, total)| total >= 1000)
+    let bare = matches!(subject.len(), 32 | 38) && subject.bytes().all(|b| b.is_ascii_alphanumeric());
+    bare || candidate(subject).is_some_and(|(_, total)| total >= 1000)
 }
 
 // A matching layout is only a lead. Never manufacture a filename from a

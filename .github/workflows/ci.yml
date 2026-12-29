@@ -76,10 +76,7 @@ jobs:
       # source.
       - name: Check formatting (workspace and shared release naming)
         run: |
-          cargo fmt --check || {
-            cargo fmt --check | head -80 | sed 's/^/::error::/' || true
-            exit 1
-          }
+          cargo fmt --check
           (cd src/release-name && cargo fmt --check)
 
       - name: Clippy workspace

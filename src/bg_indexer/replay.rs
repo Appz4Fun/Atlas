@@ -121,10 +121,10 @@ fn extra_page(last: u64, high: u64, width: u64) -> Option<(u64, u64)> {
 fn named_subject(subject: &str) -> Option<String> {
     let (head, counter) = subject.rsplit_once(" (")?;
     let head = head.trim_end();
-    let head = match head.rsplit_once(' ') {
-        Some((rest, size)) if !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()) => rest.trim_end(),
-        _ => head,
-    };
+    let head = head
+        .rsplit_once(' ')
+        .filter(|(_, size)| !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(head, |(rest, _)| rest.trim_end());
     let (payload, encoding) = head.rsplit_once(' ')?;
     if !encoding.eq_ignore_ascii_case("yenc") {
         return None;
@@ -229,7 +229,8 @@ async fn capture(
                 } else if probes < 4 && r.bytes >= 256_000 && opaque::replay_probe(&r.subject) {
                     probes += 1;
                     let read = pool.fetch_control_lines(&r.message_id);
-                    if let Ok(Ok(Some(body))) = tokio::time::timeout(Duration::from_secs(8), read).await
+                    let sample = tokio::time::timeout(Duration::from_secs(8), read).await;
+                    if let Ok(Ok(Some(body))) = sample
                         && let Some((subject, key)) = opaque::replay_evidence(&r.subject, &body)
                     {
                         let evidence = format!("yenc-{key} {subject}");
@@ -399,7 +400,8 @@ mod tests {
     fn named_candidates_keep_prefix_and_require_a_tier() {
         let film = "Example.2024.2160p.BluRay.REMUX-FraMeSToR.mkv";
         let canonical = format!("\"{film}\" yEnc (1/2)");
-        assert_eq!(named_subject(&format!("{film} yEnc 700000 (1/2)")), Some(canonical.clone()));
+        let plain = format!("{film} yEnc 700000 (1/2)");
+        assert_eq!(named_subject(&plain), Some(canonical.clone()));
         let prefixed = format!("[1/1] {canonical}");
         assert_eq!(named_subject(&prefixed), Some(prefixed));
         assert!(named_subject(&canonical.replace("FraMeSToR", "Other")).is_none());
