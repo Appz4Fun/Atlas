@@ -1516,7 +1516,7 @@ async fn run_servers(
     native: &NativeRuntime,
 ) -> anyhow::Result<()> {
     if replay::enabled() {
-        return replay::run(config, &pool, native).await;
+        return replay::run(config, pool, native).await;
     }
     let runtime = native;
     stats.lock().unwrap().final_services = None;

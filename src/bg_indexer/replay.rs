@@ -5,7 +5,8 @@ use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const STEP: i64 = 300;
@@ -48,11 +49,11 @@ pub(super) fn initialize(config: &Config, native: &NativeRuntime) -> Result<()> 
     })
 }
 
-async fn retry<T, F>(native: &NativeRuntime, mut request: impl FnMut() -> F) -> Result<T>
+async fn retry<T, F>(stop: &AtomicBool, mut request: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = crate::nntp::Result<T>>,
 {
-    let stopped = || native.owner.stop.load(Ordering::Acquire);
+    let stopped = || stop.load(Ordering::Acquire);
     loop {
         ensure!(!stopped(), "replay stopped");
         match request().await {
@@ -70,28 +71,28 @@ async fn capture(
     group: &str,
     cursor: Option<u64>,
     end: i64,
-    store: &std::sync::Arc<Store>,
-    stage: &mut BufWriter<File>,
-    native: &NativeRuntime,
+    store: &Arc<Store>,
+    stage: &Mutex<BufWriter<File>>,
+    stop: &AtomicBool,
 ) -> Result<u64> {
     let (pool, server) = source;
-    let (count, low, high, _) = retry(native, || pool.group_on(server, group)).await?;
+    let (count, low, high, _) = retry(stop, || pool.group_on(server, group)).await?;
     if count == 0 || high < low {
         return Ok(cursor.unwrap_or(0));
     }
     let mut next = match cursor {
         Some(n) if n > 0 => n,
-        _ => retry(native, || pool.article_at(server, group, low, high, end - STEP)).await?,
+        _ => retry(stop, || pool.article_at(server, group, low, high, end - STEP)).await?,
     };
     ensure!(next >= low && next <= high + 1, "provider numbering changed");
     if next > high {
         return Ok(next);
     }
-    let limit = retry(native, || pool.article_at(server, group, next, high, end)).await?;
+    let limit = retry(stop, || pool.article_at(server, group, next, high, end)).await?;
     while next < limit {
-        ensure!(!native.owner.stop.load(Ordering::Acquire), "stopped");
+        ensure!(!stop.load(Ordering::Acquire), "stopped");
         let last = (next + 4095).min(limit - 1);
-        let rows = retry(native, || async {
+        let rows = retry(stop, || async {
             match pool.xover_on(server, group, next, last).await {
                 Err(e) if e.is_empty_range() => Ok(Vec::new()),
                 result => result,
@@ -108,7 +109,7 @@ async fn capture(
                 && crate::remux::matches(name)
                 && !name.contains(['/', '\\'])
             {
-                writeln!(stage, "{group}\t{line}")?;
+                writeln!(stage.lock().unwrap(), "{group}\t{line}")?;
             }
             lines.push(line.into_bytes());
         }
@@ -135,7 +136,7 @@ fn process(path: &Path, schema: &str, end: i64) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn run(config: &Config, pool: &Pool, native: &NativeRuntime) -> Result<()> {
+pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime) -> Result<()> {
     let path = root();
     let server = *pool.indexing_servers().first().context("missing indexing server")?;
     let groups = config.tracked_groups();
@@ -156,17 +157,31 @@ pub(super) async fn run(config: &Config, pool: &Pool, native: &NativeRuntime) ->
         let mut cfg = StoreConfig::new(path.join(start.to_string()));
         cfg.bucket_secs = STEP;
         let (store, _) = Store::open(cfg, KeepSet::default())?;
-        let mut stage = BufWriter::new(File::create_new(path.join("input"))?);
-        let mut pending = Vec::new();
-        for (group, cursor) in groups.iter().zip(&cursors) {
-            if stopped() {
-                return Ok(());
-            }
-            let source = (pool, server);
-            let next = capture(source, group, *cursor, end, &store, &mut stage, native).await?;
-            pending.push(Some(next));
+        let input = File::create_new(path.join("input"))?;
+        let stage = Arc::new(Mutex::new(BufWriter::new(input)));
+        let mut pending = vec![None; groups.len()];
+        let mut tasks = tokio::task::JoinSet::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(pool.connections(server).clamp(1, 8)));
+        for (index, group) in groups.iter().enumerate() {
+            let group = group.clone();
+            let cursor = cursors[index];
+            let stop = native.owner.stop.clone();
+            let pool = pool.clone();
+            let store = store.clone();
+            let stage = stage.clone();
+            let slots = slots.clone();
+            tasks.spawn(async move {
+                let _permit = slots.acquire().await?;
+                let source = (&*pool, server);
+                let next = capture(source, &group, cursor, end, &store, &stage, &stop).await?;
+                Ok::<_, anyhow::Error>((index, next))
+            });
         }
-        stage.flush()?;
+        while let Some(result) = tasks.join_next().await {
+            let (index, next) = result??;
+            pending[index] = Some(next);
+        }
+        stage.lock().unwrap().flush()?;
         drop(stage);
         let staging = path.clone();
         let schema = native.schema().to_owned();
@@ -179,7 +194,7 @@ pub(super) async fn run(config: &Config, pool: &Pool, native: &NativeRuntime) ->
             let file = entry?.path();
             let release = assisted::read(&file, native.schema()).context("invalid staged release")?;
             ensure!(release.poster == "XOVER-recovered" && groups.contains(&release.group), "unexpected source");
-            native.db.save(vec![release]).await?;
+            native.db.save_native_at(vec![release], end).await?;
             fs::remove_file(file)?;
         }
         crate::atomic::write_atomic(&path.join("cursor"), end.to_string())?;

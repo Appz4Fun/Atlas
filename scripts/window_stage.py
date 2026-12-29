@@ -21,7 +21,10 @@ def stage(root, schema, end, rows):
             db.execute("DELETE FROM parts WHERE slice <= ?", (end - 1800,))
             db.execute("DELETE FROM rejected WHERE slice <= ?", (end - 1800,))
             for line in rows:
-                group, _, subject, author, date, mid, _, length, _ = line.rstrip(b"\r\n").split(b"\t")
+                fields = line.rstrip(b"\r\n").split(b"\t")
+                if len(fields) != 9:
+                    continue
+                group, _, subject, author, date, mid, _, length, _ = fields
                 match = SUBJECT.fullmatch(subject)
                 if not match:
                     continue
@@ -35,6 +38,7 @@ def stage(root, schema, end, rows):
                     dt = parsedate_to_datetime(date.decode("ascii"))
                     if (
                         dt.utcoffset() is None
+                        or not 0 < dt.timestamp() < end
                         or not author.strip()
                         or not token
                         or mid.count(b"@") != 1
@@ -43,13 +47,22 @@ def stage(root, schema, end, rows):
                         or not 0 < int(length) <= 16777216
                     ):
                         raise ValueError
+                    previous = db.execute(
+                        "SELECT name,part,total,stamp,identity,bytes FROM parts WHERE mid=?", (token[1],)
+                    ).fetchone()
+                    if previous:
+                        if previous == (name, number, count, int(dt.timestamp()), identity, int(length)):
+                            continue
+                        db.execute("DELETE FROM parts WHERE name=?", (previous[0],))
+                        db.execute("INSERT OR IGNORE INTO rejected VALUES(?,?)", (previous[0], end))
+                        raise ValueError
                     db.execute(
                         "INSERT INTO parts VALUES(?,?,?,?,?,?,?,?,?)",
                         (name, number, count, int(dt.timestamp()), identity, group, int(length), token[1], end),
                     )
-                except (ValueError, OverflowError, OSError, sqlite3.IntegrityError):
+                except (TypeError, IndexError, ValueError, OverflowError, OSError, sqlite3.IntegrityError):
                     db.execute("DELETE FROM parts WHERE name=?", (name,))
-                    db.execute("INSERT INTO rejected VALUES(?,?)", (name, end))
+                    db.execute("INSERT OR IGNORE INTO rejected VALUES(?,?)", (name, end))
             candidates = db.execute("""SELECT name, max(total), count(*), count(distinct identity),
                 min(total), max(stamp)-min(stamp) FROM parts GROUP BY name""").fetchall()
             for name, total, size, identities, smallest, span in candidates:
@@ -68,7 +81,7 @@ def stage(root, schema, end, rows):
                         with (root / "ready" / digest).open("xb") as out:
                             out.write(digest.encode() + b"\n" + body)
                 db.execute("DELETE FROM parts WHERE name=?", (name,))
-                db.execute("INSERT INTO rejected VALUES(?,?)", (name, end))
+                db.execute("INSERT OR IGNORE INTO rejected VALUES(?,?)", (name, end))
     finally:
         db.close()
 
