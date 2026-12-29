@@ -169,9 +169,9 @@ class SelectMacosRunnerTests(unittest.TestCase):
                 return {"total_count": 1, "runners": runners_busy}
             if "status=in_progress" in path:
                 return {"total_count": 0, "workflow_runs": []}
-            if "status=queued" in path and "page=1" in path:
+            if "status=queued" in path and path.endswith("&page=1"):
                 return {"total_count": 105, "workflow_runs": [{"id": i} for i in range(1, 101)]}
-            if "status=queued" in path and "page=2" in path:
+            if "status=queued" in path and path.endswith("&page=2"):
                 return {"total_count": 105, "workflow_runs": [{"id": i} for i in range(101, 106)]}
             if "/actions/runs/105/jobs?" in path:
                 return {"total_count": 1, "jobs": [{"status": "queued", "labels": ["warp-macos-26-arm64-6x"], "runner_name": ""}]}
