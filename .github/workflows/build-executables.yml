@@ -13,7 +13,186 @@ permissions:
   contents: write
 
 jobs:
+  select-macos-runner:
+    name: Select macOS runner
+    runs-on: [self-hosted, home-linux-light]
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runs_on: ${{ steps.macos-runner.outputs.runs_on }}
+      overflow: ${{ steps.macos-runner.outputs.overflow }}
+    steps:
+      - name: Select macOS runner
+        id: macos-runner
+        env:
+          OVERFLOW_ENABLED: ${{ vars.MACOS_OVERFLOW_ENABLED }}
+          OVERFLOW_RUNNER: ${{ vars.MACOS_OVERFLOW_RUNNER }}
+          OVERFLOW_MAX_ACTIVE: ${{ vars.MACOS_OVERFLOW_MAX_ACTIVE }}
+          OVERFLOW_REPOS: ${{ vars.MACOS_OVERFLOW_REPOS }}
+          APP_ID: ${{ secrets.MACOS_OVERFLOW_APP_ID }}
+          INSTALL_ID: ${{ secrets.MACOS_OVERFLOW_APP_INSTALLATION_ID }}
+          APP_KEY: ${{ secrets.MACOS_OVERFLOW_APP_PRIVATE_KEY }}
+          ORG: ${{ github.repository_owner }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import base64, concurrent.futures, json, os, subprocess, tempfile, time, urllib.request
+
+          # Best-effort soft cap (runner snapshot + active overflow jobs); workflows stay read-only while hard spend/concurrency limits live out-of-band.
+          DEFAULT_RUNS_ON = ["self-hosted", "macOS", "ARM64", "macos-latest"]
+
+          def emit(runs_on, overflow):
+              out = os.environ["GITHUB_OUTPUT"]
+              with open(out, "a", encoding="utf-8") as fh:
+                  fh.write(f"runs_on={json.dumps(runs_on)}\n")
+                  fh.write(f"overflow={'true' if overflow else 'false'}\n")
+
+          def b64u(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+          def gh_get(path: str, tok: str) -> dict:
+              req = urllib.request.Request(
+                  f"https://api.github.com{path}",
+                  headers={
+                      "Authorization": f"Bearer {tok}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return json.loads(resp.read().decode())
+
+          try:
+              enabled = (os.environ.get("OVERFLOW_ENABLED") or "").strip().lower() == "true"
+              overflow_runner = (os.environ.get("OVERFLOW_RUNNER") or "").strip()
+              max_active = int((os.environ.get("OVERFLOW_MAX_ACTIVE") or "3").strip() or "3")
+              app_id = (os.environ.get("APP_ID") or "").strip()
+              install_id = (os.environ.get("INSTALL_ID") or "").strip()
+              app_key = (os.environ.get("APP_KEY") or "").strip()
+              org = (os.environ.get("ORG") or "").strip()
+              repos_raw = (os.environ.get("OVERFLOW_REPOS") or "").strip()
+              current_repo = (os.environ.get("CURRENT_REPO") or "").strip()
+
+              if not (enabled and overflow_runner and max_active > 0 and app_id and install_id and app_key and org):
+                  print("macos runner selection: overflow disabled or unconfigured -> default")
+                  emit(DEFAULT_RUNS_ON, False)
+                  raise SystemExit(0)
+
+              now = int(time.time())
+              header = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+              payload = b64u(json.dumps({"iat": now - 60, "exp": now + 300, "iss": app_id}, separators=(",", ":")).encode())
+              signing_input = f"{header}.{payload}".encode("ascii")
+
+              with tempfile.TemporaryDirectory() as tmpdir:
+                  key_path = os.path.join(tmpdir, "app.pem")
+                  fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                  with os.fdopen(fd, "w", encoding="utf-8") as kf:
+                      kf.write(app_key)
+                      if not app_key.endswith("\n"):
+                          kf.write("\n")
+                  sig = subprocess.check_output(
+                      ["openssl", "dgst", "-sha256", "-sign", key_path],
+                      input=signing_input,
+                      timeout=10,
+                  )
+              jwt_tok = f"{header}.{payload}.{b64u(sig)}"
+
+              tok_req = urllib.request.Request(
+                  f"https://api.github.com/app/installations/{install_id}/access_tokens",
+                  data=json.dumps({"permissions": {"organization_self_hosted_runners": "read", "actions": "read"}}).encode(),
+                  headers={
+                      "Authorization": f"Bearer {jwt_tok}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+                  method="POST",
+              )
+              with urllib.request.urlopen(tok_req, timeout=10) as resp:
+                  gh_tok = json.loads(resp.read().decode())["token"]
+
+              overflow_target = overflow_runner.lower()
+
+              def is_overflow(labels_set, rname: str) -> bool:
+                  low_labels = {l.lower() for l in labels_set}
+                  return (
+                      overflow_target in low_labels
+                      or any(l.startswith("warp-macos-") for l in low_labels)
+                      or rname.strip().lower().startswith("warp-")
+                  )
+
+              runners = []
+              for page in range(1, 6):
+                  body = gh_get(f"/orgs/{org}/actions/runners?per_page=100&page={page}", gh_tok)
+                  batch = body.get("runners") or []
+                  runners.extend(batch)
+                  if len(runners) >= int(body.get("total_count") or 0) or not batch:
+                      break
+
+              online_local = 0
+              idle_local = 0
+              active_runners = 0
+              for r in runners:
+                  labels = {str(l.get("name", "")) for l in (r.get("labels") or [])}
+                  rname = str(r.get("name") or "")
+                  status = str(r.get("status") or "")
+                  busy = bool(r.get("busy"))
+                  if is_overflow(labels, rname):
+                      if status == "online" or busy:
+                          active_runners += 1
+                  elif "macos-latest" in labels and "self-hosted" in labels:
+                      if status == "online":
+                          online_local += 1
+                          if not busy:
+                              idle_local += 1
+
+              raw_repos = [r.strip() for r in repos_raw.split(",") if r.strip()]
+              if not raw_repos and current_repo:
+                  raw_repos = [current_repo]
+              repos = list(dict.fromkeys(raw_repos))
+
+              def repo_runs(repo: str):
+                  out = []
+                  for st in ("in_progress", "queued"):
+                      body = gh_get(f"/repos/{repo}/actions/runs?status={st}&per_page=50", gh_tok)
+                      for run in (body.get("workflow_runs") or []):
+                          out.append((repo, int(run["id"])))
+                  return out
+
+              def run_overflow_jobs(item):
+                  repo, run_id = item
+                  body = gh_get(f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100", gh_tok)
+                  cnt = 0
+                  for job in (body.get("jobs") or []):
+                      if str(job.get("status") or "") in ("queued", "in_progress", "waiting", "pending"):
+                          jlabels = {str(l) for l in (job.get("labels") or [])}
+                          jrname = str(job.get("runner_name") or "")
+                          if is_overflow(jlabels, jrname):
+                              cnt += 1
+                  return cnt
+
+              with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                  run_pairs = list(dict.fromkeys(pair for sub in pool.map(repo_runs, repos) for pair in sub))
+                  active_jobs = sum(pool.map(run_overflow_jobs, run_pairs)) if run_pairs else 0
+
+              active_overflow = max(active_runners, active_jobs)
+              use_overflow = idle_local == 0 and active_overflow < max_active
+              chosen = [overflow_runner] if use_overflow else DEFAULT_RUNS_ON
+              print(
+                  f"macos runner selection: online_local={online_local} idle_local={idle_local} "
+                  f"active_runners={active_runners} active_jobs={active_jobs} "
+                  f"active_overflow={active_overflow}/{max_active} -> overflow={use_overflow}"
+              )
+              emit(chosen, use_overflow)
+          except SystemExit:
+              raise
+          except Exception as exc:
+              print(f"macos runner selection: fallback to default ({type(exc).__name__})")
+              emit(DEFAULT_RUNS_ON, False)
+          PY
+
   build:
+    needs: [select-macos-runner]
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +203,7 @@ jobs:
           - os: macos-latest
             suffix: ""
             artifact: atlas-macos
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.select-macos-runner.outputs.runs_on || '["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
     steps:
       # tests/privacy_guardrails.rs reads the commit history
       - uses: actions/checkout@v4
