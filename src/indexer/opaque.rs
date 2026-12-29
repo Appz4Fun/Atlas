@@ -99,10 +99,8 @@ pub(crate) fn replay_evidence(subject: &str, body: &[u8]) -> Option<(String, Str
     if let Some(named) = named_layout(body) {
         return Some((format!("\"{}\" yEnc {counter}", named.name), identity));
     }
-    if file.total < 1000
-        || !(10..=64).contains(&file.name.len())
-        || !file.name.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
+    let token = file.name.bytes().all(|b| b.is_ascii_alphanumeric());
+    if file.total < 1000 || !(10..=64).contains(&file.name.len()) || !token {
         return None;
     }
     Some((format!("opaque {counter}"), identity))

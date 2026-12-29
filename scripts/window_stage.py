@@ -55,13 +55,13 @@ def stage(root, schema, end, rows):
                 if len(fields) != 9:
                     continue
                 group, _, subject, author, date, mid, _, length, _ = fields
-                probe = re.fullmatch(rb"opaque [(]([0-9]+)/([0-9]+)[)]", subject)
+                probe = re.fullmatch(rb"yenc-([0-9]+-[0-9]+-[0-9]+) opaque [(]([0-9]+)/([0-9]+)[)]", subject)
                 if probe:
                     token = ID.fullmatch(mid)
                     if token and mid.count(b"@") == 1 and len(mid) <= 258:
                         db.execute(
                             "INSERT OR IGNORE INTO probes VALUES(?,?,?,?,?)",
-                            (token[1], author, int(probe[1]), group, end),
+                            (token[1], probe[1], int(probe[2]), group, end),
                         )
                     continue
                 match = SUBJECT.fullmatch(subject)

@@ -232,10 +232,11 @@ async fn capture(
                     if let Ok(Ok(Some(body))) = tokio::time::timeout(Duration::from_secs(8), read).await
                         && let Some((subject, key)) = opaque::replay_evidence(&r.subject, &body)
                     {
+                        let evidence = format!("yenc-{key} {subject}");
                         writeln!(
                             stage,
-                            "{group}\t{}\t{subject}\tyenc-{key}\t{}\t{}\t\t{}\t{}",
-                            r.number, r.date, r.message_id, r.bytes, r.lines
+                            "{group}\t{}\t{evidence}\t{}\t{}\t{}\t\t{}\t{}",
+                            r.number, r.from, r.date, r.message_id, r.bytes, r.lines
                         )?;
                     }
                 }
