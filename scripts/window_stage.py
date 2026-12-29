@@ -3,6 +3,7 @@
 import hashlib
 import sqlite3
 import sys
+import time
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from overview_recover import ID, SUBJECT
 
 
 def stage(root, schema, end, rows):
+    now = int(time.time())
     db = sqlite3.connect(root / "candidates.sqlite")
     try:
         with db:
@@ -38,7 +40,7 @@ def stage(root, schema, end, rows):
                     dt = parsedate_to_datetime(date.decode("ascii"))
                     if (
                         dt.utcoffset() is None
-                        or not 0 < dt.timestamp() < end
+                        or not 0 < int(dt.timestamp()) <= now
                         or not author.strip()
                         or not token
                         or mid.count(b"@") != 1

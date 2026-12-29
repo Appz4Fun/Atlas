@@ -1940,7 +1940,8 @@ fn run_native(config: Config, storage: crate::pg::StorageConfig, stop: Arc<Atomi
                     break 1;
                 }
             };
-            if crate::nxv_store::live::spawn_bounded(&effective_headers).is_err() {
+            // Ordinary NNTP fetches implicitly record to this global store when installed.
+            if !replay::enabled() && crate::nxv_store::live::spawn_bounded(&effective_headers).is_err() {
                 ui::error("could not start the durable NXV header store");
                 native.owner.close();
                 break 1;

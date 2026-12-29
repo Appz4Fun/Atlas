@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from window_stage import stage
 
@@ -20,7 +21,8 @@ class Window(unittest.TestCase):
         ).encode()
 
     def run_slice(self, end, *rows):
-        stage(self.root, "atlas_test", 1780308000 + end, rows)
+        with patch("window_stage.time.time", return_value=1800000000):
+            stage(self.root, "atlas_test", 1780308000 + end, rows)
         db = sqlite3.connect(self.root / "candidates.sqlite")
         try:
             return db.execute("select count(*) from parts").fetchone()[0], len(list((self.root / "ready").iterdir()))
@@ -38,6 +40,11 @@ class Window(unittest.TestCase):
 
     def test_conflict(self):
         self.assertEqual(self.run_slice(300, self.row(1), self.row(2, "other")), (0, 0))
+
+    def test_skew(self):
+        before = self.row(1).replace(b"10:00:00", b"10:04:59")
+        after = self.row(2).replace(b"10:00:00", b"10:05:01")
+        self.assertEqual(self.run_slice(300, before, after), (0, 1))
 
     def test_future_date(self):
         self.assertEqual(self.run_slice(300, self.row(1).replace(b"2026", b"2029"), self.row(2)), (0, 0))

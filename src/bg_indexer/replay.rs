@@ -137,6 +137,7 @@ fn process(path: &Path, schema: &str, end: i64) -> Result<()> {
 }
 
 pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime) -> Result<()> {
+    ensure!(crate::nxv_store::live::handle().is_none(), "unexpected global header capture");
     let path = root();
     let server = *pool.indexing_servers().first().context("missing indexing server")?;
     let groups = config.tracked_groups();
