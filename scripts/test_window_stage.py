@@ -39,6 +39,27 @@ class Window(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual([row for row, in ordered], [early, cross_post, late])
 
+    def test_rotating_layout_is_never_published(self):
+        row = self.row(1).replace(b'"film.mkv" yEnc (1/2)', b'yenc-9000-9-1000 opaque (1/1000)')
+        self.assertEqual(self.run_slice(300, row, row), (0, 0))
+        db = sqlite3.connect(self.root / "candidates.sqlite")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("select count(*) from probes").fetchone()[0], 1)
+        self.assertEqual(self.run_slice(2100), (0, 0))
+        for table in ("probes", "builder_headers"):
+            self.assertEqual(db.execute(f"select count(*) from {table}").fetchone()[0], 0)
+
+    def test_named_probe_requires_both_layout_and_poster(self):
+        def evidence(n, poster, layout):
+            return self.row(n, poster).replace(b'"film', b'yenc-' + layout + b' "film')
+
+        first = evidence(1, 'A', b'400-200-2')
+        second = evidence(2, 'B', b'400-200-2')
+        self.assertEqual(self.run_slice(300, first, second), (0, 0))
+        other = evidence(2, 'A', b'399-200-2')
+        self.assertEqual(self.run_slice(2100, first, other), (0, 0))
+        self.assertEqual(self.run_slice(3900, first, evidence(2, 'A', b'400-200-2')), (0, 1))
+
     def test_cross_slice(self):
         self.assertEqual(self.run_slice(300, self.row(2)), (1, 0))
         self.assertEqual(self.run_slice(1800, self.row(1)), (0, 1))

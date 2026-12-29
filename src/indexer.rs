@@ -13,7 +13,7 @@ use crate::nntp::{BlockingPool, Extract, Overview, Pool, Retention, first_names,
 use crate::par2;
 use crate::parser::{Release, is_complete};
 
-mod opaque;
+pub(crate) mod opaque;
 mod scheduler_reads;
 
 /// What one finished XOVER slice added, reported as it lands.
