@@ -51,6 +51,13 @@ class Overview(unittest.TestCase):
         self.assertEqual(self.run_rows(self.row(1)), 0)
         self.assertEqual(self.run_rows(self.row(1) + self.row(2) + self.row(1)), 0)
 
+    def test_invalid_dates_only_reject_the_affected_file(self):
+        bad = self.row(3).replace("Film", "Other").replace("(3/2)", "(1/2)")
+        data = self.row(1) + self.row(2)
+        data += bad.replace("GMT", "-0000")
+        data += bad.replace("Other", "Third").replace("3", "4").replace("12:00:00 GMT", "invalid")
+        self.assertEqual(self.run_rows(data), 1)
+
     def test_ambiguous_identity(self):
         for old, new in [("<2@", "<1@"), ("2\t[", "1\t[")]:
             with self.assertRaises(ValueError):

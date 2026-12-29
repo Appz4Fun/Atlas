@@ -70,10 +70,15 @@ def recover(overview, schema, output):
                 raise ValueError("ambiguous overview identity")
             articles.add(article)
             seen.add(mid)
-            posted = parsedate_to_datetime(date.decode("ascii"))
-            if posted.utcoffset() is None:
-                raise ValueError("missing date offset")
-            parts[number] = (int(posted.timestamp()), int(length), token[1].decode("ascii"))
+            try:
+                posted = parsedate_to_datetime(date.decode("ascii"))
+                if posted.utcoffset() is None:
+                    raise ValueError("missing date offset")
+                timestamp = int(posted.timestamp())
+            except (ValueError, OverflowError, OSError):
+                rejected.add(key)
+                continue
+            parts[number] = (timestamp, int(length), token[1].decode("ascii"))
 
     emitted = 0
     for key, (name, (_, _, total), parts) in files.items():
