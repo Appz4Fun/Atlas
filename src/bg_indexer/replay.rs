@@ -53,6 +53,8 @@ pub(super) fn initialize(config: &Config, native: &NativeRuntime) -> Result<()> 
 struct Position {
     server: usize,
     next: u64,
+    // Earliest date among the five consecutive boundary rows, on this server only.
+    quiet_until: i64,
 }
 
 fn resume(cursor: Option<Position>, server: usize, low: u64, high: u64) -> Option<u64> {
@@ -102,6 +104,19 @@ fn narrower(width: u64) -> Option<u64> {
     (width > 64).then(|| (width / 4).max(64))
 }
 
+fn confirmed_until(stamps: &[Option<i64>]) -> i64 {
+    match stamps {
+        [Some(a), Some(b), Some(c), Some(d), Some(e), ..] => *a.min(b).min(c).min(d).min(e),
+        _ => 0,
+    }
+}
+
+// Only fan out after ramping up on dense traffic. Never cross the GROUP high
+// water mark. The caller consumes replies strictly in article order.
+fn extra_page(last: u64, high: u64, width: u64) -> Option<(u64, u64)> {
+    (width == 4096 && last < high).then(|| (last + 1, last.saturating_add(width).min(high)))
+}
+
 async fn capture(
     source: (&Pool, usize),
     group: &str,
@@ -114,18 +129,41 @@ async fn capture(
     let (pool, server) = source;
     let (count, low, high, _) = pool.group_on(server, group).await?;
     if count == 0 || high < low {
-        return Ok(Position { server, next: 0 });
+        return Ok(Position { server, next: 0, quiet_until: 0 });
     }
     let resumed = resume(cursor, server, low, high).filter(|&n| n > 0);
+    if let Some(pos) = cursor
+        && resumed.is_some_and(|n| high.saturating_sub(n) >= 4)
+        && pos.quiet_until >= end
+    {
+        return Ok(pos);
+    }
     let mut next = match resumed {
         Some(n) => n,
         _ => seek(pool, server, group, low, high, end - STEP).await.context("seek")?,
     };
     let mut width = 512;
+    let mut quiet_until = 0;
+    let mut buffered = None;
     while next <= high {
         ensure!(!stop.load(Ordering::Acquire), "stopped");
         let last = next.saturating_add(width - 1).min(high);
-        let rows = match pool.xover_on(server, group, next, last).await {
+        let reply = if let Some(saved) = buffered.take() {
+            saved
+        } else if let Some((a, b)) = extra_page(last, high, width)
+            && pool.connections(server) > 1
+        {
+            let first = pool.xover_on(server, group, next, last);
+            let second = pool.xover_on(server, group, a, b);
+            let (first, second) = tokio::join!(first, second);
+            if first.as_ref().is_ok_and(|rows| !rows.is_empty()) {
+                buffered = Some(second);
+            }
+            first
+        } else {
+            pool.xover_on(server, group, next, last).await
+        };
+        let rows = match reply {
             Err(e) if e.is_empty_range() => Vec::new(),
             Err(e) if e.code().is_none() && narrower(width).is_some() => {
                 width = narrower(width).unwrap();
@@ -136,6 +174,12 @@ async fn capture(
         width = (width * 2).min(if rows.is_empty() { 32768 } else { 4096 });
         let stamps: Vec<_> = rows.iter().map(|r| crate::nntp::plausible_post_time(&r.date)).collect();
         let split = boundary(&stamps, end);
+        quiet_until = 0;
+        if let Some(five) = rows[split..].get(..5)
+            && five.windows(2).all(|w| w[0].number.checked_add(1) == Some(w[1].number))
+        {
+            quiet_until = confirmed_until(&stamps[split..]);
+        }
         let boundary = rows.get(split).map(|r| r.number);
         let mut lines = Vec::with_capacity(split);
         for (r, stamp) in rows.into_iter().zip(stamps).take(split) {
@@ -164,7 +208,7 @@ async fn capture(
         }
         next = last.checked_add(1).context("provider numbering exhausted")?;
     }
-    Ok(Position { server, next })
+    Ok(Position { server, next, quiet_until })
 }
 
 async fn group_slice(
@@ -307,6 +351,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replay_lookahead_respects_provider_bounds() {
+        assert_eq!(extra_page(4096, 9000, 4096), Some((4097, 8192)));
+        assert_eq!(extra_page(4096, 4100, 4096), Some((4097, 4100)));
+        assert_eq!(extra_page(512, 9000, 512), None);
+        assert_eq!(extra_page(u64::MAX, u64::MAX, 4096), None);
+        assert_eq!(extra_page(u64::MAX - 1, u64::MAX, 4096), Some((u64::MAX, u64::MAX)));
+    }
+
+    #[test]
+    fn quiet_groups_require_the_full_boundary() {
+        let mut stamps = [Some(1200); 5];
+        assert_eq!(confirmed_until(&stamps[..4]), 0);
+        stamps[3] = Some(700);
+        assert_eq!(confirmed_until(&stamps), 700);
+        stamps[1] = None;
+        assert_eq!(confirmed_until(&stamps), 0);
+    }
+
+    #[test]
     fn replay_page_retries_are_bounded() {
         let widths = std::iter::successors(Some(4096), |&w| narrower(w)).collect::<Vec<_>>();
         assert_eq!(widths, [4096, 1024, 256, 64]);
@@ -322,7 +385,7 @@ mod tests {
 
     #[test]
     fn replay_numbers_are_provider_local() {
-        let cursor = Some(Position { server: 1, next: 52 });
+        let cursor = Some(Position { server: 1, next: 52, quiet_until: 0 });
         assert_eq!(resume(cursor, 1, 1, 51), Some(52));
         assert_eq!(resume(cursor, 0, 1, 51), None);
         assert_eq!(resume(cursor, 1, 53, 60), None);
