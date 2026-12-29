@@ -524,6 +524,10 @@ NZB Explorer owns feed ingestion and indexing. Atlas reads its PostgreSQL title
 and key tables only while matching a release. It does no feed polling, history
 import or late-match scan. Existing source and polling settings are ignored.
 
+Atlas tries the cleaned release name first. If removing file suffixes such as
+`.mkv` leaves no match, Atlas also checks whether Explorer lists the full
+filename. That check requires an exact match ignoring case.
+
 In the Atlas catalogue schema, have a database administrator expose these
 views. Replace `atlas`, `explorer` and `atlas_reader` with the catalogue schema,
 Explorer schema and Atlas runtime role. Grant only SELECT on the views.

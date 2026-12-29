@@ -105,7 +105,8 @@ pub(crate) fn find_with<E>(
     // the release's own names
     for name in e.display_name.into_iter().chain([e.name]) {
         let clean = clean_candidate(name).unwrap_or_else(|| name.to_string());
-        let rows = rows_for_key(name_key(&clean))?;
+        let clean_key = name_key(&clean);
+        let rows = rows_for_key(clean_key)?;
         if rows.len() > MAX_ROWS_PER_KEY {
             return Ok(None);
         }
@@ -127,6 +128,25 @@ pub(crate) fn find_with<E>(
             Ok(Some(t)) => return Ok(Some(Match { title: t, kind: Kind::Normalized })),
             Ok(None) => {}
             Err(()) => return Ok(None),
+        }
+
+        // Explorer sometimes indexes the full filename. Preserve the cleaned
+        // title's priority and only accept literal equality on the extra key.
+        if clean != name && strip_file_suffixes(name) == clean {
+            let raw_key = name_key(name);
+            if raw_key != clean_key {
+                let rows = rows_for_key(raw_key)?;
+                if rows.len() > MAX_ROWS_PER_KEY {
+                    return Ok(None);
+                }
+                let lower = name.to_lowercase();
+                let literal = rows.into_iter().filter(|t| t.title.to_lowercase() == lower).collect();
+                match unique(literal) {
+                    Ok(Some(t)) => return Ok(Some(Match { title: t, kind: Kind::Exact })),
+                    Ok(None) => {}
+                    Err(()) => return Ok(None),
+                }
+            }
         }
     }
     // inner and posted files: all of them have to point at one title
@@ -209,6 +229,19 @@ mod tests {
         check(&format!("{T}.mkv"), Some(Kind::Exact));
         check(&format!("{T} [12345678]"), Some(Kind::Exact));
         check(&format!("{T}.mkv [12345678]"), Some(Kind::Exact));
+    }
+
+    #[test]
+    fn exact_title_with_payload_suffix() {
+        let title = format!("{T}.mkv");
+        let e = evidence(&title);
+        assert_eq!(found(&fixture(&[&title]), &e), Some((Kind::Exact, title.clone())));
+        assert_eq!(found(&fixture(&[T, &title]), &e), Some((Kind::Exact, T.to_owned())));
+        assert_eq!(found(&fixture(&[&title]), &evidence(T)), None);
+        let folded = title.replace('.', "_");
+        assert_eq!(found(&fixture(&[&folded]), &e), None);
+        let crowded = fixture(&[title.as_str(); MAX_ROWS_PER_KEY + 1]);
+        assert_eq!(found(&crowded, &e), None);
     }
 
     #[test]
