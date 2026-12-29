@@ -74,6 +74,34 @@ fn boundary(stamps: &[Option<i64>], end: i64) -> usize {
     stamps.len()
 }
 
+// A cold seek only needs a conservative lower bound. Use one short listing per
+// bisection and let capture read the final page. Keep the gap-aware search for
+// sparse ranges, where a short probe cannot determine which side to keep.
+async fn seek(pool: &Pool, server: usize, group: &str, low: u64, high: u64, start: i64) -> Result<u64> {
+    let (mut left, mut right) = (low, high);
+    while right - left > 512 {
+        let mid = u64::midpoint(left, right);
+        let rows = match pool.xover_on(server, group, mid, mid + 99).await {
+            Err(e) if e.is_empty_range() => Vec::new(),
+            result => result?,
+        };
+        let dates = rows.iter().filter_map(|r| crate::nntp::plausible_post_time(&r.date));
+        let Some(newest) = dates.max() else {
+            return Ok(pool.article_at(server, group, low, high, start).await?);
+        };
+        if newest < start {
+            left = mid;
+        } else {
+            right = mid + 99;
+        }
+    }
+    Ok(left)
+}
+
+fn narrower(width: u64) -> Option<u64> {
+    (width > 64).then(|| (width / 4).max(64))
+}
+
 async fn capture(
     source: (&Pool, usize),
     group: &str,
@@ -88,24 +116,32 @@ async fn capture(
     if count == 0 || high < low {
         return Ok(Position { server, next: 0 });
     }
-    let mut next = match resume(cursor, server, low, high) {
-        Some(n) if n > 0 => n,
-        _ => pool.article_at(server, group, low, high, end - STEP).await?,
+    let resumed = resume(cursor, server, low, high).filter(|&n| n > 0);
+    let mut next = match resumed {
+        Some(n) => n,
+        _ => seek(pool, server, group, low, high, end - STEP).await.context("seek")?,
     };
-    let mut width = 4096;
+    let mut width = 512;
     while next <= high {
         ensure!(!stop.load(Ordering::Acquire), "stopped");
         let last = next.saturating_add(width - 1).min(high);
         let rows = match pool.xover_on(server, group, next, last).await {
             Err(e) if e.is_empty_range() => Vec::new(),
-            result => result?,
+            Err(e) if e.code().is_none() && narrower(width).is_some() => {
+                width = narrower(width).unwrap();
+                continue;
+            }
+            result => result.context("page")?,
         };
-        width = if rows.is_empty() { (width * 2).min(32768) } else { 4096 };
+        width = (width * 2).min(if rows.is_empty() { 32768 } else { 4096 });
         let stamps: Vec<_> = rows.iter().map(|r| crate::nntp::plausible_post_time(&r.date)).collect();
         let split = boundary(&stamps, end);
         let boundary = rows.get(split).map(|r| r.number);
         let mut lines = Vec::with_capacity(split);
-        for r in rows.into_iter().take(split) {
+        for (r, stamp) in rows.into_iter().zip(stamps).take(split) {
+            if resumed.is_none() && stamp.is_some_and(|t| t < end - STEP) {
+                continue;
+            }
             let line = format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 r.number, r.subject, r.from, r.date, r.message_id, r.references, r.bytes, r.lines
@@ -165,7 +201,15 @@ async fn group_slice(
                 Err(error) => {
                     let Some(err) = error.downcast_ref::<crate::nntp::NntpError>() else { return Err(error) };
                     let code = err.code().unwrap_or_default();
-                    crate::ui::warn(&format!("replay group {index} provider {server} failed ({code}), retrying"));
+                    let kind = crate::nntp::failure_kind(err);
+                    let phase = match error.to_string().as_str() {
+                        "seek" => "seek",
+                        "page" => "page",
+                        _ => "group",
+                    };
+                    crate::ui::warn(&format!(
+                        "replay group {index} provider {server} failed {phase} ({kind} {code}), retrying"
+                    ));
                     // Never mix one provider's partial rows with another's numbering.
                     fs::remove_dir_all(dir)?;
                 }
@@ -261,6 +305,13 @@ pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_page_retries_are_bounded() {
+        let widths = std::iter::successors(Some(4096), |&w| narrower(w)).collect::<Vec<_>>();
+        assert_eq!(widths, [4096, 1024, 256, 64]);
+        assert_eq!(narrower(128), Some(64));
+    }
 
     #[test]
     fn replay_boundary_holds_next_page_without_stalling_on_an_outlier() {
