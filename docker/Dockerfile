@@ -83,11 +83,12 @@ RUN touch build.rs src/main.rs src/lib.rs && \
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libdbus-1-3 \
+    ca-certificates libdbus-1-3 python3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -u 10010 -m atlas \
     && mkdir -p /app/data \
     && chown -R atlas:atlas /app
+COPY scripts/window_stage.py scripts/overview_recover.py /usr/local/lib/atlas/
 COPY --from=build /atlas /usr/local/bin/atlas
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh

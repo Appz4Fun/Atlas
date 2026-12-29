@@ -1515,6 +1515,9 @@ async fn run_servers(
     stats: Arc<Mutex<Stats>>,
     native: &NativeRuntime,
 ) -> anyhow::Result<()> {
+    if replay::enabled() {
+        return replay::run(config, &pool, native).await;
+    }
     let runtime = native;
     stats.lock().unwrap().final_services = None;
     let service_drain = Arc::new(crate::postprocess::native::Drain::new(&runtime.owner)?);
@@ -1922,6 +1925,13 @@ fn run_native(config: Config, storage: crate::pg::StorageConfig, stop: Arc<Atomi
         }
         catalog = Some(current_catalog);
         if !initialized {
+            if replay::enabled()
+                && let Err(error) = replay::initialize(&current, &native)
+            {
+                ui::error(&format!("test replay refused: {error}"));
+                native.owner.close();
+                break 1;
+            }
             let effective_headers = match native.header_config() {
                 Ok(headers) => headers,
                 Err(_) => {
@@ -2018,6 +2028,7 @@ fn run_native(config: Config, storage: crate::pg::StorageConfig, stop: Arc<Atomi
                 ui::error("native PostgreSQL indexing failed");
                 break 1;
             }
+            AttemptOutcome::Unavailable if replay::enabled() => break 1,
             AttemptOutcome::Unavailable => native_pause(&current, &stop, &mut backoff, &mut paused),
         }
     };
@@ -2129,6 +2140,7 @@ fn index(config: Config, stop: Arc<AtomicBool>, native: NativeRuntime) -> i32 {
 }
 
 mod assisted;
+mod replay;
 
 #[cfg(test)]
 mod tests {

@@ -11,3 +11,6 @@
 !src/
 !vendor/
 !docker/docker-entrypoint.sh
+
+!scripts/window_stage.py
+!scripts/overview_recover.py

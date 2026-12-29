@@ -1,0 +1,43 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from window_stage import stage
+
+
+class Window(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "ready").mkdir()
+
+    def row(self, number, poster="author"):
+        return (
+            f'alt.binaries.test\t{number}\t"film.mkv" yEnc ({number}/2)\t{poster}\t'
+            f"Mon, 01 Jun 2026 10:00:00 +0000\t<{number}@test>\t\t200\t1\n"
+        ).encode()
+
+    def run_slice(self, end, *rows):
+        stage(self.root, "atlas_test", end, rows)
+        db = sqlite3.connect(self.root / "candidates.sqlite")
+        try:
+            return db.execute("select count(*) from parts").fetchone()[0], len(list((self.root / "ready").iterdir()))
+        finally:
+            db.close()
+
+    def test_cross_slice(self):
+        self.assertEqual(self.run_slice(300, self.row(2)), (1, 0))
+        self.assertEqual(self.run_slice(1800, self.row(1)), (0, 1))
+        self.assertEqual(self.run_slice(2100, self.row(1), self.row(2)), (0, 1))
+
+    def test_expire_relative_to_cursor(self):
+        self.run_slice(300, self.row(1))
+        self.assertEqual(self.run_slice(2100, self.row(2)), (1, 0))
+
+    def test_conflict(self):
+        self.assertEqual(self.run_slice(300, self.row(1), self.row(2, "other")), (0, 0))
+
+    def test_duplicate(self):
+        self.assertEqual(self.run_slice(300, self.row(1), self.row(1), self.row(2)), (0, 0))

@@ -4,6 +4,7 @@ groups = ["alt.binaries.boneless"]
 # headers at 8 hours and articles at 48 hours. Both default to 8 hours,
 # including when unlimited. Restart Atlas after changing retention.
 # Limit remux mode to 1080p and 2160p (4K) tier 1 and tier 2 releases.
+# See README for destructive ATLAS_DISPOSABLE_REPLAY testing with this flag enabled.
 remux_tiers_only = false
 # Exact groups for rotating quoted tokens. One capped BODY per matching segment.
 # Restart after changing. Leave empty for overview-only assembly.

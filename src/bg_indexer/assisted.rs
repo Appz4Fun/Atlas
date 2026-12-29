@@ -96,7 +96,7 @@ fn parse(text: &str, schema: &str) -> Option<Release> {
     lines.next().is_none().then_some(release)
 }
 
-fn read(path: &Path, schema: &str) -> Option<Release> {
+pub(super) fn read(path: &Path, schema: &str) -> Option<Release> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
         return None;
