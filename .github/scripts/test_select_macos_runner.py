@@ -161,6 +161,36 @@ class SelectMacosRunnerTests(unittest.TestCase):
         self.assertFalse(overflow)
         self.assertLessEqual(job_calls, 8)
 
+    def test_paginates_active_runs_beyond_page_one(self) -> None:
+        runners_busy = [_runner("local-arm64-1", ["self-hosted", "macOS", "ARM64", "macos-latest"], busy=True)]
+
+        def fake_get(path: str, _tok: str, _timeout: float) -> dict[str, object]:
+            if path.startswith("/orgs/"):
+                return {"total_count": 1, "runners": runners_busy}
+            if "status=in_progress" in path:
+                return {"total_count": 0, "workflow_runs": []}
+            if "status=queued" in path and "page=1" in path:
+                return {"total_count": 105, "workflow_runs": [{"id": i} for i in range(1, 101)]}
+            if "status=queued" in path and "page=2" in path:
+                return {"total_count": 105, "workflow_runs": [{"id": i} for i in range(101, 106)]}
+            if "/actions/runs/105/jobs?" in path:
+                return {"total_count": 1, "jobs": [{"status": "queued", "labels": ["warp-macos-26-arm64-6x"], "runner_name": ""}]}
+            if "/jobs?" in path:
+                return {"total_count": 1, "jobs": [{"status": "queued", "labels": ["self-hosted", "home-linux"], "runner_name": ""}]}
+            raise AssertionError(f"Unexpected path: {path}")
+
+        runs_on, overflow = selector.select_runner(
+            enabled=True,
+            overflow_runner="warp-macos-26-arm64-6x",
+            max_active=1,
+            org="example-org",
+            repos=["example-org/app-a"],
+            get_token_fn=lambda _t: "tok",
+            get_json_fn=fake_get,
+        )
+        self.assertEqual(runs_on, selector.DEFAULT_RUNS_ON)
+        self.assertFalse(overflow)
+
     def test_slow_high_volume_scan_hits_deadline_and_falls_back_promptly(self) -> None:
         runners_busy = [_runner("local-arm64-1", ["self-hosted", "macOS", "ARM64", "macos-latest"], busy=True)]
 

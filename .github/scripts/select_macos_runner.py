@@ -146,30 +146,52 @@ def scan_active_overflow_jobs(
 
     def repo_runs(repo: str) -> list[tuple[str, int]]:
         out: list[tuple[str, int]] = []
+        seen_runs: set[int] = set()
         for status in ("in_progress", "queued"):
-            body = get_json_fn(
-                f"/repos/{repo}/actions/runs?status={status}&per_page=50",
-                token,
-                _remaining_timeout(deadline),
-            )
-            for run in (body.get("workflow_runs") or []):
-                out.append((repo, int(run["id"])))
+            status_seen = 0
+            for page in range(1, 21):
+                body = get_json_fn(
+                    f"/repos/{repo}/actions/runs?status={status}&per_page=100&page={page}",
+                    token,
+                    _remaining_timeout(deadline),
+                )
+                batch = body.get("workflow_runs") or []
+                for run in batch:
+                    rid = int(run["id"])
+                    if rid not in seen_runs:
+                        seen_runs.add(rid)
+                        out.append((repo, rid))
+                status_seen += len(batch)
+                raw_total = body.get("total_count")
+                if len(batch) < 100 or (raw_total is not None and status_seen >= int(raw_total)):
+                    break
+            else:
+                raise RuntimeError(f"active run pagination ceiling exceeded for status={status}")
         return out
 
     def run_overflow_jobs(item: tuple[str, int]) -> int:
         repo, run_id = item
-        body = get_json_fn(
-            f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
-            token,
-            _remaining_timeout(deadline),
-        )
         count = 0
-        for job in (body.get("jobs") or []):
-            if str(job.get("status") or "").strip().lower() in ("queued", "in_progress", "waiting", "pending"):
-                jlabels = {str(label).strip().lower() for label in (job.get("labels") or []) if str(label).strip()}
-                jrname = str(job.get("runner_name") or "")
-                if is_overflow_target(jlabels, jrname, overflow_target_lower):
-                    count += 1
+        seen_jobs = 0
+        for page in range(1, 21):
+            body = get_json_fn(
+                f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}",
+                token,
+                _remaining_timeout(deadline),
+            )
+            batch = body.get("jobs") or []
+            for job in batch:
+                if str(job.get("status") or "").strip().lower() in ("queued", "in_progress", "waiting", "pending"):
+                    jlabels = {str(label).strip().lower() for label in (job.get("labels") or []) if str(label).strip()}
+                    jrname = str(job.get("runner_name") or "")
+                    if is_overflow_target(jlabels, jrname, overflow_target_lower):
+                        count += 1
+            seen_jobs += len(batch)
+            raw_total = body.get("total_count")
+            if len(batch) < 100 or (raw_total is not None and seen_jobs >= int(raw_total)):
+                break
+        else:
+            raise RuntimeError(f"job pagination ceiling exceeded for run {run_id}")
         return count
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
