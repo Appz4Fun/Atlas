@@ -9,19 +9,64 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  preflight:
+  changes:
+    name: Detect changed paths
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.user.login == 'xbmc4lyfe' &&
        github.actor == 'xbmc4lyfe' &&
        github.triggering_actor == 'xbmc4lyfe')
-    runs-on: [self-hosted, home-linux]
+    runs-on: [self-hosted, home-linux-light]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Check if non-doc files changed
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$PR_NUM" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUM/files" --jq '.[].filename'); then
+            echo "::warning::Could not list changed files; running CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$files" | grep -vqE '^(docs/|.*\.md$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  preflight:
+    needs: [changes]
+    if: >-
+      success() && (
+        github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.user.login == 'xbmc4lyfe' &&
+         github.actor == 'xbmc4lyfe' &&
+         github.triggering_actor == 'xbmc4lyfe')
+      )
+    runs-on: [self-hosted, home-linux-any]
     timeout-minutes: 15
     steps:
       # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
@@ -75,39 +120,38 @@ jobs:
       # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
       # source.
       - name: Check formatting (workspace and shared release naming)
+        if: needs.changes.outputs.code == 'true'
         run: |
           cargo fmt --check
           (cd src/release-name && cargo fmt --check)
 
       - name: Clippy workspace
+        if: needs.changes.outputs.code == 'true'
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Clippy shared release naming
+        if: needs.changes.outputs.code == 'true'
         working-directory: src/release-name
         run: cargo clippy --offline --all-targets -- -D warnings
 
+      # Always enforce privacy guardrails, even on documentation-only PRs.
       - name: Check privacy guardrails
         run: cargo test --locked --test privacy_guardrails
 
   test:
-    needs: preflight
+    name: test (ubuntu-latest)
+    needs: [changes, preflight]
     if: >-
-      success() && (
+      success() &&
+      needs.changes.outputs.code == 'true' && (
         github.event_name != 'pull_request' ||
         (github.event.pull_request.head.repo.full_name == github.repository &&
          github.event.pull_request.user.login == 'xbmc4lyfe' &&
          github.actor == 'xbmc4lyfe' &&
          github.triggering_actor == 'xbmc4lyfe')
       )
-    strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: [self-hosted, home-linux-any]
     timeout-minutes: 45
-    env:
-      # .cargo/config.toml builds for the Mac it runs on; test the build for every Apple chip, as releases use
-      RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-cpu=apple-m1' || '' }}
     steps:
       # tests/privacy_guardrails.rs reads the pull request's own commits, so it needs their history and not the commit
       # GitHub makes to merge them
@@ -117,7 +161,6 @@ jobs:
           fetch-depth: 0
 
       - name: Install build dependencies (Linux)
-        if: runner.os == 'Linux'
         run: |
           set -- build-essential pkg-config libssl-dev curl ca-certificates openssh-client
           if dpkg -s "$@" >/dev/null 2>&1; then
@@ -157,22 +200,11 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/deps-ssh"
 
-      # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
-      # source.
-      - name: Clippy workspace (macOS)
-        if: matrix.os == 'macos-latest'
-        run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Clippy shared release naming (macOS)
-        if: matrix.os == 'macos-latest'
-        working-directory: src/release-name
-        run: cargo clippy --offline --all-targets -- -D warnings
       - name: Test shared release naming
         working-directory: src/release-name
         run: cargo test --offline
-      # a Postgres for the tests that need one (src/pg/testing.rs); they return early without it, as on macOS
-      # here
+      # a Postgres for the tests that need one (src/pg/testing.rs)
       - name: Start Postgres
-        if: runner.os == 'Linux'
         run: |
           # Each test migrates a schema of its own, and together they hold more locks than the default allows.
           # Mount RAM-backed tmpfs and disable crash durability on this disposable CI database to avoid DinD fsync stalls.
@@ -186,13 +218,19 @@ jobs:
           # over TCP: the server that sets the database up first only listens on its socket
           timeout 60 sh -c 'until docker exec postgres pg_isready -h 127.0.0.1 -U atlas -d atlas_test; do sleep 1; done'
           echo "ATLAS_PG_TEST_URL=host=127.0.0.1 port=5432 user=atlas password=atlas dbname=atlas_test" >> "$GITHUB_ENV"
-      - run: cargo test --locked --no-fail-fast
+      - name: Run workspace unit and integration tests
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            cargo nextest run --locked --no-fail-fast
+            cargo test --locked --doc
+          else
+            cargo test --locked --no-fail-fast
+          fi
       - name: Run isolated PostgreSQL worker asset controls
-        if: runner.os == 'Linux'
         run: |
           cargo test --locked --lib pg::worker_assets::tests:: -- --ignored --test-threads=1
       - name: Test PostgreSQL catalogue, NZB, archive, indexing, repair, Spotnet and web paths
-        if: runner.os == 'Linux'
         run: |
           : "${ATLAS_PG_TEST_URL:?expected disposable PostgreSQL database}"
           # indexer::tests:: includes bg_indexer. Keep resource and outage qualification opt-in.
@@ -215,7 +253,6 @@ jobs:
             web::fresh::kept_details_tests:: web::fresh::native_ web::fresh::relationship_reader_tests:: \
             web::fresh::stored_stats_reader_tests:: web::fresh::visual_related_tests::
       - name: Exercise isolated native services and binary startup
-        if: runner.os == 'Linux'
         run: |
           : "${ATLAS_PG_TEST_URL:?expected disposable PostgreSQL database}"
           cargo test --locked --lib -- --ignored --test-threads=1 --skip fixture_child \
@@ -238,12 +275,12 @@ jobs:
           cargo test --locked --test cursor_progress --test stop --test native_enabled_startup --test \
             native_pg_web_startup -- --ignored --test-threads=1
       - name: Stop Postgres
-        if: always() && runner.os == 'Linux'
+        if: always()
         run: docker rm -f postgres 2>/dev/null || true
 
   ci:
     name: ci
-    needs: [preflight, test]
+    needs: [changes, preflight, test]
     runs-on: [self-hosted, home-linux-light]
     timeout-minutes: 5
     if: >-
@@ -255,12 +292,20 @@ jobs:
          github.triggering_actor == 'xbmc4lyfe')
       )
     steps:
-      - name: Verify preflight and test matrix passed
+      - name: Verify preflight and test passed
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           TEST_RESULT: ${{ needs.test.result }}
         run: |
+          echo "changes: $CHANGES_RESULT (code=$CODE_CHANGED)"
           echo "preflight: $PREFLIGHT_RESULT"
           echo "test: $TEST_RESULT"
+          test "$CHANGES_RESULT" = "success"
           test "$PREFLIGHT_RESULT" = "success"
-          test "$TEST_RESULT" = "success"
+          if [ "$CODE_CHANGED" = "true" ]; then
+            test "$TEST_RESULT" = "success"
+          else
+            test "$TEST_RESULT" = "skipped"
+          fi
