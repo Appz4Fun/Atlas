@@ -486,15 +486,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
-name = "bzip2"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
-dependencies = [
- "libbz2-rs-sys",
-]
-
-[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -733,9 +724,9 @@ checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc32fast"
-version = "1.5.2"
+version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
+checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
 dependencies = [
  "cfg-if",
 ]
@@ -1820,12 +1811,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c2cdeb66e45e9f36bfad5bbdb4d2384e70936afbee843c6f6543f0c551ebb25"
 
 [[package]]
-name = "libbz2-rs-sys"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f454fd6831a29c0e827ed075bca2a15be201bd57f4168f0fd1041124eab17e"
-
-[[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2403,11 +2388,13 @@ dependencies = [
 [[package]]
 name = "par-rs"
 version = "0.2.0"
-source = "git+https://github.com/xbmc4lyfe/par-rs?rev=4e91c872882a2e39bb95a96b7dcfc14a6c8959fc#4e91c872882a2e39bb95a96b7dcfc14a6c8959fc"
+source = "git+https://github.com/xbmc4lyfe/par-rs?rev=c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3#c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3"
 dependencies = [
  "crc32fast",
+ "libc",
  "md-5 0.10.6",
  "memchr",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -5130,33 +5117,39 @@ dependencies = [
 [[package]]
 name = "zip-container"
 version = "0.1.0"
-source = "git+https://github.com/xbmc4lyfe/zipfast?rev=c3cc683cdf7a93b9d22ce226c1fa75075dad2013#c3cc683cdf7a93b9d22ce226c1fa75075dad2013"
+source = "git+https://github.com/xbmc4lyfe/zipfast?rev=35977810471f4d04e781d1775d59eb1ff6fc4ec9#35977810471f4d04e781d1775d59eb1ff6fc4ec9"
+
+[[package]]
+name = "zip-deflate"
+version = "0.1.0"
+source = "git+https://github.com/xbmc4lyfe/zipfast?rev=35977810471f4d04e781d1775d59eb1ff6fc4ec9#35977810471f4d04e781d1775d59eb1ff6fc4ec9"
 
 [[package]]
 name = "zipfast"
 version = "0.1.0"
-source = "git+https://github.com/xbmc4lyfe/zipfast?rev=c3cc683cdf7a93b9d22ce226c1fa75075dad2013#c3cc683cdf7a93b9d22ce226c1fa75075dad2013"
+source = "git+https://github.com/xbmc4lyfe/zipfast?rev=35977810471f4d04e781d1775d59eb1ff6fc4ec9#35977810471f4d04e781d1775d59eb1ff6fc4ec9"
 dependencies = [
- "bzip2",
  "crc32fast",
- "flate2",
  "getrandom 0.4.3",
  "libc",
  "liblzma",
+ "lz4_flex",
+ "rustix",
  "subtle",
  "tempfile",
  "zip-container",
- "zstd 0.14.3",
+ "zip-deflate",
+ "zipview",
 ]
 
 [[package]]
 name = "zipview"
 version = "0.1.0"
-source = "git+https://github.com/xbmc4lyfe/zipfast?rev=c3cc683cdf7a93b9d22ce226c1fa75075dad2013#c3cc683cdf7a93b9d22ce226c1fa75075dad2013"
+source = "git+https://github.com/xbmc4lyfe/zipfast?rev=35977810471f4d04e781d1775d59eb1ff6fc4ec9#35977810471f4d04e781d1775d59eb1ff6fc4ec9"
 dependencies = [
- "flate2",
  "subtle",
  "zip-container",
+ "zip-deflate",
 ]
 
 [[package]]
