@@ -10,6 +10,26 @@ from pathlib import Path
 from overview_recover import ID, SUBJECT
 
 
+def ordered_rows(db, rows):
+    """Stage a single slice on disk, then stream it in posting-time order."""
+    db.execute("CREATE TEMP TABLE incoming(stamp INTEGER, mid BLOB, line BLOB)")
+    for line in rows:
+        fields = line.rstrip(b"\r\n").split(b"\t")
+        if len(fields) != 9:
+            continue
+        try:
+            dt = parsedate_to_datetime(fields[4].decode("ascii"))
+            stamp = int(dt.timestamp()) if dt.utcoffset() is not None else None
+        except (TypeError, ValueError, OverflowError, OSError):
+            stamp = None
+        token = ID.fullmatch(fields[5])
+        mid = token[1] if token and fields[5].count(b"@") == 1 and len(fields[5]) <= 258 else None
+        db.execute("INSERT INTO incoming VALUES(?,?,?)", (stamp, mid, line))
+    db.execute("CREATE TABLE IF NOT EXISTS builder_headers(mid BLOB PRIMARY KEY) WITHOUT ROWID")
+    inserted = db.execute("INSERT OR IGNORE INTO builder_headers SELECT mid FROM incoming WHERE mid IS NOT NULL")
+    return inserted.rowcount, db.execute("SELECT line FROM incoming ORDER BY stamp IS NULL, stamp, mid, line")
+
+
 def stage(root, schema, end, rows):
     now = int(time.time())
     db = sqlite3.connect(root / "candidates.sqlite")
@@ -22,7 +42,8 @@ def stage(root, schema, end, rows):
             db.execute("CREATE TABLE IF NOT EXISTS rejected(name BLOB PRIMARY KEY, slice INTEGER)")
             db.execute("DELETE FROM parts WHERE slice <= ?", (end - 1800,))
             db.execute("DELETE FROM rejected WHERE slice <= ?", (end - 1800,))
-            for line in rows:
+            new_headers, ordered = ordered_rows(db, rows)
+            for (line,) in ordered:
                 fields = line.rstrip(b"\r\n").split(b"\t")
                 if len(fields) != 9:
                     continue
@@ -84,6 +105,7 @@ def stage(root, schema, end, rows):
                             out.write(digest.encode() + b"\n" + body)
                 db.execute("DELETE FROM parts WHERE name=?", (name,))
                 db.execute("INSERT OR IGNORE INTO rejected VALUES(?,?)", (name, end))
+        print(f"remux replay slice {end}: {new_headers} new distinct Message-IDs reached release assembly", flush=True)
     finally:
         db.close()
 
