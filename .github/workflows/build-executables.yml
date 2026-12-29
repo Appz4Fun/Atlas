@@ -13,7 +13,38 @@ permissions:
   contents: write
 
 jobs:
+  select-macos-runner:
+    name: Select macOS runner
+    runs-on: [self-hosted, home-linux-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      runs_on: ${{ steps.macos-runner.outputs.runs_on }}
+      overflow: ${{ steps.macos-runner.outputs.overflow }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/select_macos_runner.py
+          sparse-checkout-cone-mode: false
+      - name: Select macOS runner
+        id: macos-runner
+        env:
+          OVERFLOW_ENABLED: ${{ vars.MACOS_OVERFLOW_ENABLED }}
+          OVERFLOW_RUNNER: ${{ vars.MACOS_OVERFLOW_RUNNER }}
+          OVERFLOW_MAX_ACTIVE: ${{ vars.MACOS_OVERFLOW_MAX_ACTIVE }}
+          OVERFLOW_REPOS: ${{ vars.MACOS_OVERFLOW_REPOS }}
+          APP_ID: ${{ secrets.MACOS_OVERFLOW_APP_ID }}
+          INSTALL_ID: ${{ secrets.MACOS_OVERFLOW_APP_INSTALLATION_ID }}
+          APP_KEY: ${{ secrets.MACOS_OVERFLOW_APP_PRIVATE_KEY }}
+          ORG: ${{ github.repository_owner }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: python3 .github/scripts/select_macos_runner.py
+
   build:
+    needs: [select-macos-runner]
+    if: ${{ !cancelled() && (needs.select-macos-runner.result == 'success' || needs.select-macos-runner.result == 'failure') }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +55,7 @@ jobs:
           - os: macos-latest
             suffix: ""
             artifact: atlas-macos
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.select-macos-runner.outputs.runs_on || '["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
     steps:
       # tests/privacy_guardrails.rs reads the commit history
       - uses: actions/checkout@v4
