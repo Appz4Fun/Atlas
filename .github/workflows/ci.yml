@@ -14,7 +14,22 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  format-report:
+    needs: preflight
+    if: >-
+      failure() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'xbmc4lyfe' &&
+      github.actor == 'xbmc4lyfe' &&
+      github.triggering_actor == 'xbmc4lyfe'
+    runs-on: [self-hosted, home-linux]
+    name: Format ${{ needs.preflight.outputs.detail }}
+    steps:
+      - run: echo "Formatting report"
+
   preflight:
+    outputs:
+      detail: ${{ steps.format.outputs.detail }}
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
@@ -75,8 +90,13 @@ jobs:
       # No build cache: workflows on pull requests from forks can read it, and it would hold the private dependencies'
       # source.
       - name: Check formatting (workspace and shared release naming)
+        id: format
         run: |
-          cargo fmt --check
+          cargo fmt --check || {
+            cargo fmt --check > "$RUNNER_TEMP/fmt.diff" 2>&1 || true
+            echo "detail=$(grep -E 'Diff in|^[+-]' "$RUNNER_TEMP/fmt.diff" | sed 's|Diff in .*/|Diff in |' | tr '\n' ' ' | cut -c1-450)" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
           (cd src/release-name && cargo fmt --check)
 
       - name: Clippy workspace
