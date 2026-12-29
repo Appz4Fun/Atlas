@@ -495,7 +495,7 @@ pub const FAILURE_KINDS: [&str; 14] = [
 ];
 
 /// What kind of failure `e` is, for `atlas_nntp_failures_total`.
-fn failure_kind(e: &NntpError) -> &'static str {
+pub(crate) fn failure_kind(e: &NntpError) -> &'static str {
     match e {
         NntpError::Io(e) if e.kind() == io::ErrorKind::TimedOut => "timeout",
         NntpError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof => "connection_closed",
