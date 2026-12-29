@@ -180,11 +180,20 @@ routine matters independently and continue through waits, corrections and verifi
     failure logs, investigate flakiness instead of blind retries, fix causes, revalidate and push
     corrections through review. Resume after monitoring timeouts. Never weaken tests, skip required
     checks or bypass protections or approvals.
-11. **Recheck immediately before merge.** Fetch origin, verify the branch includes latest main
-    and check for conflicts. If main moved, update the branch, resolve conflicts carefully, rerun
-    affected checks and repeat publication, independent review and CI. Repeat if another PR
-    lands first. Confirm the current head is the reviewed and validated SHA, all feedback is handled,
-    checks are green, required approvals and protections are satisfied and the PR is mergeable.
+11. **Recheck immediately before merge.** Fetch main immediately before merging. Require a
+    conflict-free, mergeable PR, all comments answered, threads resolved, required approvals and
+    protections satisfied, green CI and clean Codex review on the exact published head.
+    If main advanced, you may keep that head only for unrelated changes. Compare both sides from
+    the merge base with rename detection disabled. Require disjoint paths and check for cross-file
+    interactions, including API, dependency, build and deployment changes. Use `git merge-tree
+    --write-tree` to compute the combined tree. Verify its full binary diff from fresh main matches
+    the reviewed diff from the merge base byte for byte. Record both SHAs and the expected tree.
+    Recheck both refs and all gates before GitHub squash with `--match-head-commit` set to the
+    reviewed SHA. If either ref moves, restart verification. If paths overlap, changes interact,
+    protection requires a current branch or any evidence is uncertain, update the branch, resolve
+    conflicts, rerun validation, push and repeat review and CI. For this exception, after
+    merging, verify the squash parent and tree against the recorded main and combined tree. Stop
+    and investigate any mismatch before claiming delivery.
 12. **Squash through GitHub.** Use server-side Squash and merge into main via GitHub UI, API or CLI
     with a meaningful title and description. Never squash locally, push a local merge to main or
     use administrative overrides. Confirm GitHub reports the PR merged.
@@ -204,7 +213,7 @@ Check every applicable item before declaring delivery complete.
 - [ ] Implementation and acceptance criteria complete. Tests and docs updated as needed.
 - [ ] Validation passed and entire diff self-reviewed. Commits pushed and PR linked.
 - [ ] Latest head independently reviewed. Findings addressed, comments answered and threads resolved.
-- [ ] Latest main included, CI/CD green, protections and required approvals satisfied.
+- [ ] Latest main included or verified under step 11. CI/CD, protections and approvals pass.
 - [ ] GitHub squash merged, SHA and changes verified on remote main and post-merge checks passed.
 - [ ] Completion posted and issue confirmed closed.
 - [ ] Final report delivered with issue and PR URLs, changes, tests and results, independent review
