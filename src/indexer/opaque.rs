@@ -82,6 +82,30 @@ fn named_layout(body: &[u8]) -> Option<Layout<'_>> {
     .then_some(file)
 }
 
+pub(crate) fn replay_probe(subject: &str) -> bool {
+    let bare = matches!(subject.len(), 32 | 38) && subject.bytes().all(|b| b.is_ascii_alphanumeric());
+    bare || candidate(subject).is_some_and(|(_, total)| total >= 1000)
+}
+
+// A matching layout is only a lead. Never manufacture a filename from a
+// size, posting time, or a changing token.
+pub(crate) fn replay_evidence(subject: &str, body: &[u8]) -> Option<(String, String)> {
+    let file = layout(body)?;
+    if file.total > 150_000 || candidate(subject).is_some_and(|pair| pair != (file.part, file.total)) {
+        return None;
+    }
+    let identity = format!("{}-{}-{}", file.size, file.stride, file.total);
+    let counter = format!("({}/{})", file.part, file.total);
+    if let Some(named) = named_layout(body) {
+        return Some((format!("\"{}\" yEnc {counter}", named.name), identity));
+    }
+    let token = file.name.bytes().all(|b| b.is_ascii_alphanumeric());
+    if file.total < 1000 || !(10..=64).contains(&file.name.len()) || !token {
+        return None;
+    }
+    Some((format!("opaque {counter}"), identity))
+}
+
 fn append(
     files: &mut std::collections::BTreeMap<String, Release>,
     key: String,
@@ -196,6 +220,21 @@ mod tests {
     }
 
     const NAME: &str = "Example.2024.2160p.BluRay.REMUX-FraMeSToR.mkv";
+
+    #[test]
+    fn replay_keeps_rotating_names_provisional() {
+        let subject = "aB3".repeat(12) + "Xd";
+        assert!(replay_probe(&subject));
+        assert!(!replay_probe("ordinary text"));
+        let body = header(2, 1000, 768000000, &subject);
+        let (label, key) = replay_evidence(&subject, body.as_bytes()).unwrap();
+        assert_eq!(label, "opaque (2/1000)");
+        assert_eq!(key, "768000000-768000-1000");
+        let wrong = format!("\"{subject}\" yEnc (3/1000)");
+        assert!(replay_evidence(&wrong, body.as_bytes()).is_none());
+        let named = header(1, 2, 800000, NAME);
+        assert!(replay_evidence(&subject, named.as_bytes()).unwrap().0.contains(NAME));
+    }
 
     #[test]
     fn bare_hex_subjects_use_named_parts_without_overview_counters() {

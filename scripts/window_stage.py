@@ -1,6 +1,7 @@
 """Private disposable staging. One transaction per synchronized provider slice."""
 
 import hashlib
+import re
 import sqlite3
 import sys
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 from overview_recover import ID, SUBJECT
 
 
-def ordered_rows(db, rows):
+def ordered_rows(db, rows, end=0):
     """Stage a single slice on disk, then stream it in posting-time order."""
     db.execute("CREATE TEMP TABLE incoming(stamp INTEGER, mid BLOB, line BLOB)")
     for line in rows:
@@ -25,8 +26,11 @@ def ordered_rows(db, rows):
         token = ID.fullmatch(fields[5])
         mid = token[1] if token and fields[5].count(b"@") == 1 and len(fields[5]) <= 258 else None
         db.execute("INSERT INTO incoming VALUES(?,?,?)", (stamp, mid, line))
-    db.execute("CREATE TABLE IF NOT EXISTS builder_headers(mid BLOB PRIMARY KEY) WITHOUT ROWID")
-    inserted = db.execute("INSERT OR IGNORE INTO builder_headers SELECT mid FROM incoming WHERE mid IS NOT NULL")
+    db.execute("CREATE TABLE IF NOT EXISTS builder_headers(mid BLOB PRIMARY KEY, slice INTEGER) WITHOUT ROWID")
+    db.execute("DELETE FROM builder_headers WHERE slice <= ?", (end - 1800,))
+    inserted = db.execute(
+        "INSERT OR IGNORE INTO builder_headers SELECT mid, ? FROM incoming WHERE mid IS NOT NULL", (end,)
+    )
     return inserted.rowcount, db.execute("SELECT line FROM incoming ORDER BY stamp IS NULL, stamp, mid, line")
 
 
@@ -42,12 +46,24 @@ def stage(root, schema, end, rows):
             db.execute("CREATE TABLE IF NOT EXISTS rejected(name BLOB PRIMARY KEY, slice INTEGER)")
             db.execute("DELETE FROM parts WHERE slice <= ?", (end - 1800,))
             db.execute("DELETE FROM rejected WHERE slice <= ?", (end - 1800,))
-            new_headers, ordered = ordered_rows(db, rows)
+            db.execute("""CREATE TABLE IF NOT EXISTS probes(
+                mid BLOB PRIMARY KEY, layout BLOB, part INTEGER, source BLOB, slice INTEGER) WITHOUT ROWID""")
+            db.execute("DELETE FROM probes WHERE slice <= ?", (end - 1800,))
+            new_headers, ordered = ordered_rows(db, rows, end)
             for (line,) in ordered:
                 fields = line.rstrip(b"\r\n").split(b"\t")
                 if len(fields) != 9:
                     continue
                 group, _, subject, author, date, mid, _, length, _ = fields
+                probe = re.fullmatch(rb"yenc-([0-9]+-[0-9]+-[0-9]+) opaque [(]([0-9]+)/([0-9]+)[)]", subject)
+                if probe:
+                    token = ID.fullmatch(mid)
+                    if token and mid.count(b"@") == 1 and len(mid) <= 258:
+                        db.execute(
+                            "INSERT OR IGNORE INTO probes VALUES(?,?,?,?,?)",
+                            (token[1], probe[1], int(probe[2]), group, end),
+                        )
+                    continue
                 match = SUBJECT.fullmatch(subject)
                 if not match:
                     continue
@@ -105,6 +121,9 @@ def stage(root, schema, end, rows):
                             out.write(digest.encode() + b"\n" + body)
                 db.execute("DELETE FROM parts WHERE name=?", (name,))
                 db.execute("INSERT OR IGNORE INTO rejected VALUES(?,?)", (name, end))
+            leads = db.execute("SELECT count(*), count(distinct layout) FROM probes").fetchone()
+            names = db.execute("SELECT count(distinct name) FROM parts").fetchone()[0]
+        print(f"replay window: {leads[0]} opaque parts, {leads[1]} provisional layouts, {names} partial MKVs", flush=True)
         print(f"remux replay slice {end}: {new_headers} new distinct Message-IDs reached release assembly", flush=True)
     finally:
         db.close()
