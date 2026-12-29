@@ -5,8 +5,8 @@ use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const STEP: i64 = 300;
@@ -49,58 +49,63 @@ pub(super) fn initialize(config: &Config, native: &NativeRuntime) -> Result<()> 
     })
 }
 
-async fn retry<T, F>(stop: &AtomicBool, mut request: impl FnMut() -> F) -> Result<T>
-where
-    F: Future<Output = crate::nntp::Result<T>>,
-{
-    let stopped = || stop.load(Ordering::Acquire);
-    loop {
-        ensure!(!stopped(), "replay stopped");
-        match request().await {
-            Ok(value) => return Ok(value),
-            Err(_) => {
-                crate::ui::warn("holding replay cursor after provider failure");
-                nap(Duration::from_secs(30), stopped).await;
+#[derive(Clone, Copy)]
+struct Position {
+    server: usize,
+    next: u64,
+}
+
+fn resume(cursor: Option<Position>, server: usize, low: u64, high: u64) -> Option<u64> {
+    let pos = cursor?;
+    (pos.server == server && pos.next >= low && pos.next <= high.saturating_add(1)).then_some(pos.next)
+}
+
+// A lone future Date amid older rows must not strand the entire group behind it.
+// Re-read the boundary row next time instead of consuming the rest of the page.
+fn boundary(stamps: &[Option<i64>], end: i64) -> usize {
+    for (i, stamp) in stamps.iter().enumerate() {
+        if stamp.is_some_and(|t| t >= end) {
+            let mut nearby = stamps[i + 1..].iter().take(4).flatten();
+            if nearby.all(|&t| t >= end) {
+                return i;
             }
         }
     }
+    stamps.len()
 }
 
 async fn capture(
     source: (&Pool, usize),
     group: &str,
-    cursor: Option<u64>,
+    cursor: Option<Position>,
     end: i64,
     store: &Arc<Store>,
-    stage: &Mutex<BufWriter<File>>,
+    stage: &mut BufWriter<File>,
     stop: &AtomicBool,
-) -> Result<u64> {
+) -> Result<Position> {
     let (pool, server) = source;
-    let (count, low, high, _) = retry(stop, || pool.group_on(server, group)).await?;
+    let (count, low, high, _) = pool.group_on(server, group).await?;
     if count == 0 || high < low {
-        return Ok(cursor.unwrap_or(0));
+        return Ok(Position { server, next: 0 });
     }
-    let mut next = match cursor {
+    let mut next = match resume(cursor, server, low, high) {
         Some(n) if n > 0 => n,
-        _ => retry(stop, || pool.article_at(server, group, low, high, end - STEP)).await?,
+        _ => pool.article_at(server, group, low, high, end - STEP).await?,
     };
-    ensure!(next >= low && next <= high + 1, "provider numbering changed");
-    if next > high {
-        return Ok(next);
-    }
-    let limit = retry(stop, || pool.article_at(server, group, next, high, end)).await?;
-    while next < limit {
+    let mut width = 4096;
+    while next <= high {
         ensure!(!stop.load(Ordering::Acquire), "stopped");
-        let last = (next + 4095).min(limit - 1);
-        let rows = retry(stop, || async {
-            match pool.xover_on(server, group, next, last).await {
-                Err(e) if e.is_empty_range() => Ok(Vec::new()),
-                result => result,
-            }
-        })
-        .await?;
-        let mut lines = Vec::with_capacity(rows.len());
-        for r in rows {
+        let last = next.saturating_add(width - 1).min(high);
+        let rows = match pool.xover_on(server, group, next, last).await {
+            Err(e) if e.is_empty_range() => Vec::new(),
+            result => result?,
+        };
+        width = if rows.is_empty() { (width * 2).min(32768) } else { 4096 };
+        let stamps: Vec<_> = rows.iter().map(|r| crate::nntp::plausible_post_time(&r.date)).collect();
+        let split = boundary(&stamps, end);
+        let boundary = rows.get(split).map(|r| r.number);
+        let mut lines = Vec::with_capacity(split);
+        for r in rows.into_iter().take(split) {
             let line = format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 r.number, r.subject, r.from, r.date, r.message_id, r.references, r.bytes, r.lines
@@ -109,17 +114,65 @@ async fn capture(
                 && crate::remux::matches(name)
                 && !name.contains(['/', '\\'])
             {
-                writeln!(stage.lock().unwrap(), "{group}\t{line}")?;
+                writeln!(stage, "{group}\t{line}")?;
             }
             lines.push(line.into_bytes());
         }
         if !lines.is_empty() {
-            let clamp = Clamp::Live { now: end };
+            let clamp = Clamp::Replay { start: end - STEP, end };
             store.record_live(&pool.host(server), group, lines, clamp, None).await?;
         }
-        next = last + 1;
+        if let Some(number) = boundary {
+            next = number;
+            break;
+        }
+        next = last.checked_add(1).context("provider numbering exhausted")?;
     }
-    Ok(next)
+    Ok(Position { server, next })
+}
+
+async fn group_slice(
+    pool: &Pool,
+    group: &str,
+    index: usize,
+    cursor: Option<Position>,
+    end: i64,
+    dir: &Path,
+    stop: &AtomicBool,
+) -> Result<Position> {
+    let mut servers = pool.indexing_servers();
+    ensure!(!servers.is_empty(), "missing indexing server");
+    let preferred = cursor.and_then(|pos| servers.iter().position(|&s| s == pos.server));
+    let preferred = preferred.unwrap_or(index % servers.len());
+    servers.rotate_left(preferred);
+    let stopped = || stop.load(Ordering::Acquire);
+    loop {
+        for &server in &servers {
+            ensure!(!stopped(), "stopped");
+            let mut cfg = StoreConfig::new(dir);
+            cfg.bucket_secs = STEP;
+            cfg.memory_budget = 64 << 20;
+            cfg.sealers = 1;
+            let (store, _) = Store::open(cfg, KeepSet::default())?;
+            let mut stage = BufWriter::new(File::create_new(dir.join("parts"))?);
+            let source = (pool, server);
+            let result = capture(source, group, cursor, end, &store, &mut stage, stop).await;
+            stage.flush()?;
+            drop(stage);
+            tokio::task::spawn_blocking(move || store.close()).await??;
+            match result {
+                Ok(pos) => return Ok(pos),
+                Err(error) => {
+                    let Some(err) = error.downcast_ref::<crate::nntp::NntpError>() else { return Err(error) };
+                    let code = err.code().unwrap_or_default();
+                    crate::ui::warn(&format!("replay group {index} provider {server} failed ({code}), retrying"));
+                    // Never mix one provider's partial rows with another's numbering.
+                    fs::remove_dir_all(dir)?;
+                }
+            }
+        }
+        nap(Duration::from_secs(30), stopped).await;
+    }
 }
 
 fn process(path: &Path, schema: &str, end: i64) -> Result<()> {
@@ -139,7 +192,6 @@ fn process(path: &Path, schema: &str, end: i64) -> Result<()> {
 pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime) -> Result<()> {
     ensure!(crate::nxv_store::live::handle().is_none(), "unexpected global header capture");
     let path = root();
-    let server = *pool.indexing_servers().first().context("missing indexing server")?;
     let groups = config.tracked_groups();
     let mut cursors = vec![None; groups.len()];
     let stopped = || native.owner.stop.load(Ordering::Acquire);
@@ -155,26 +207,21 @@ pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime
         if expired.try_exists()? {
             fs::remove_dir_all(expired)?;
         }
-        let mut cfg = StoreConfig::new(path.join(start.to_string()));
-        cfg.bucket_secs = STEP;
-        let (store, _) = Store::open(cfg, KeepSet::default())?;
-        let input = File::create_new(path.join("input"))?;
-        let stage = Arc::new(Mutex::new(BufWriter::new(input)));
+        let slice = path.join(start.to_string());
+        fs::create_dir(&slice)?;
         let mut pending = vec![None; groups.len()];
         let mut tasks = tokio::task::JoinSet::new();
-        let slots = Arc::new(tokio::sync::Semaphore::new(pool.connections(server).clamp(1, 8)));
+        let slots = Arc::new(tokio::sync::Semaphore::new(pool.indexing_connections().clamp(1, 5)));
         for (index, group) in groups.iter().enumerate() {
             let group = group.clone();
             let cursor = cursors[index];
             let stop = native.owner.stop.clone();
             let pool = pool.clone();
-            let store = store.clone();
-            let stage = stage.clone();
+            let dir = slice.join(index.to_string());
             let slots = slots.clone();
             tasks.spawn(async move {
                 let _permit = slots.acquire().await?;
-                let source = (&*pool, server);
-                let next = capture(source, &group, cursor, end, &store, &stage, &stop).await?;
+                let next = group_slice(&pool, &group, index, cursor, end, &dir, &stop).await?;
                 Ok::<_, anyhow::Error>((index, next))
             });
         }
@@ -182,12 +229,17 @@ pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime
             let (index, next) = result??;
             pending[index] = Some(next);
         }
-        stage.lock().unwrap().flush()?;
-        drop(stage);
         let staging = path.clone();
         let schema = native.schema().to_owned();
+        let count = groups.len();
         tokio::task::spawn_blocking(move || {
-            store.close()?;
+            let mut input = File::create_new(staging.join("input"))?;
+            for index in 0..count {
+                let parts = slice.join(index.to_string()).join("parts");
+                std::io::copy(&mut File::open(&parts)?, &mut input)?;
+                fs::remove_file(parts)?;
+            }
+            drop(input);
             process(&staging, &schema, end)
         })
         .await??;
@@ -209,6 +261,24 @@ pub(super) async fn run(config: &Config, pool: Arc<Pool>, native: &NativeRuntime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_boundary_holds_next_page_without_stalling_on_an_outlier() {
+        assert_eq!(boundary(&[Some(900), Some(500), Some(600), Some(601)], 600), 2);
+        assert_eq!(boundary(&[Some(600)], 600), 0);
+        assert_eq!(boundary(&[None, Some(500)], 600), 2);
+    }
+
+    #[test]
+    fn replay_numbers_are_provider_local() {
+        let cursor = Some(Position { server: 1, next: 52 });
+        assert_eq!(resume(cursor, 1, 1, 51), Some(52));
+        assert_eq!(resume(cursor, 0, 1, 51), None);
+        assert_eq!(resume(cursor, 1, 53, 60), None);
+        assert_eq!(resume(cursor, 1, 1, 10), None);
+        let clamp = Clamp::Replay { start: 300, end: 600 };
+        assert_eq!(clamp.bounds(&[1000; 100]), (300, 599));
+    }
 
     #[test]
     fn reset_only_owns_its_private_cache() {

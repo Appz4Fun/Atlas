@@ -122,6 +122,8 @@ pub struct RetentionReport {
 /// What a fetch was reading, for clamping the dates of a slice too small to have a useful median.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clamp {
+    /// Replay owns exactly one synchronized slice regardless of sender clock skew.
+    Replay { start: i64, end: i64 },
     /// live reading at `now` (unix seconds)
     Live { now: i64 },
     /// a backfill chunk of `day` (days since the epoch)
@@ -136,12 +138,16 @@ pub const MEDIAN_MIN_ROWS: usize = 16;
 impl Clamp {
     fn now(self) -> i64 {
         match self {
+            Clamp::Replay { end, .. } => end,
             Clamp::Live { now } | Clamp::Backfill { now, .. } | Clamp::Unknown { now } => now,
         }
     }
 
     /// The (from, to) every row of a slice is clamped into, from the dates it has.
     pub fn bounds(self, dates: &[i64]) -> (i64, i64) {
+        if let Clamp::Replay { start, end } = self {
+            return (start, end - 1);
+        }
         let cap = self.now() + 3600;
         let median_ok = match self {
             Clamp::Unknown { .. } => !dates.is_empty(),
@@ -154,6 +160,7 @@ impl Clamp {
             return (median - DAY, (median + DAY).min(cap));
         }
         match self {
+            Clamp::Replay { .. } => unreachable!(),
             Clamp::Live { now } | Clamp::Unknown { now } => (now - 2 * DAY, cap),
             Clamp::Backfill { day, .. } => (day * DAY - DAY, (day * DAY + 2 * DAY - 1).min(cap)),
         }
