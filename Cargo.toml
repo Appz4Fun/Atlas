@@ -56,11 +56,11 @@ memmap2 = "0.9"
 # the header store: per-file fsync and F_FULLFSYNC, open-file limit (`nxv_store::sync`), slab log records
 libc = "0.2"
 crc32fast = "1"
-zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
-zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "c3cc683cdf7a93b9d22ce226c1fa75075dad2013" }
+zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "35977810471f4d04e781d1775d59eb1ff6fc4ec9" }
+zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "35977810471f4d04e781d1775d59eb1ff6fc4ec9" }
 # PAR2 parsing and GF(2) CRC algebra; atlas::parity wraps it. Only the parsing/algebra side is used, so
 # "parallel" (rayon) and "mmap" (memmap2) stay off until Atlas calls repair.
-par-rs = { git = "https://github.com/xbmc4lyfe/par-rs", rev = "4e91c872882a2e39bb95a96b7dcfc14a6c8959fc", default-features = false }
+par-rs = { git = "https://github.com/xbmc4lyfe/par-rs", rev = "c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3", default-features = false }
 tantivy = "0.27"
 quick-xml = "0.42"
 postgres = "0.19"
@@ -98,6 +98,11 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 # the decoders index their tables the way the format specifications write them
 needless_range_loop = "allow"
+
+# Match the upstream test optimization. The unoptimized AVX-512 MD5
+# kernel can overflow the default test thread stack during PAR2 inspection.
+[profile.dev.package.par-rs]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

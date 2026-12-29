@@ -159,14 +159,16 @@ fn archive_inventory_never_completes_a_capped_prefix() {
 fn archive_inventory_bounds_decoding_before_accepting_large_ifsc() {
     // Encoded input fits two articles, but decoding this IFSC would exceed the
     // adapter's aggregate working-set ledger. Keep descriptors without a CRC claim.
-    let (_, _, set) = two_file_set(2048);
+    // Select exactly one descriptor regardless of how the writer groups packet types.
+    let options = opts(2048, 0, VolumeScheme::Exponential);
+    let set = build_set("bounded", &[("movie.mkv", b"movie".as_slice())], &options).unwrap();
     let inspection = parity::inspect(&set.index);
-    let packet = inspection.packets.iter().find(|packet| packet.kind == parity::PacketKind::Ifsc).unwrap();
+    let packet = inspection.packets.iter().find(|packet| packet.kind == parity::PacketKind::FileDesc).unwrap();
     let body = par_rs::packet::encode_ifsc_body(
         &par_rs::packet::FileId(inspection.ifsc[0].file_id),
         &vec![par_rs::packet::SliceChecksum { md5: [0; 16], crc32: 0 }; 60_000],
     );
-    let mut metadata = set.index[..packet.offset].to_vec();
+    let mut metadata = set.index[packet.offset..packet.offset + packet.length as usize].to_vec();
     metadata.extend(par_rs::packet::encode_packet(
         &par_rs::packet::SetId(packet.set_id),
         &par_rs::packet::TYPE_IFSC,
