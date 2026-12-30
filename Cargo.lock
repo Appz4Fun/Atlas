@@ -2388,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "par-rs"
 version = "0.2.0"
-source = "git+https://github.com/xbmc4lyfe/par-rs?rev=c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3#c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3"
+source = "git+https://github.com/xbmc4lyfe/par-rs?rev=8ea358fd9c78c590f81dcc0cb6fa63febb0bbc9b#8ea358fd9c78c590f81dcc0cb6fa63febb0bbc9b"
 dependencies = [
  "crc32fast",
  "libc",
