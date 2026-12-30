@@ -45,7 +45,52 @@ impl TokenBucket {
     }
 }
 
+// Shared only inside one fetcher. Never cache missing, truncated or failed
+// replies. Cap both the number of retained articles and each allocation.
+struct RecentBody {
+    release: i64,
+    message: String,
+    received: Instant,
+    wire_cap: usize,
+    bytes: Arc<[u8]>,
+}
+
+#[derive(Default)]
+struct RecentBodies(std::collections::VecDeque<RecentBody>);
+
+impl RecentBodies {
+    fn find(&mut self, release: i64, message: &str, cap: usize) -> Option<Arc<[u8]>> {
+        while self.0.front().is_some_and(|item| item.received.elapsed() >= Duration::from_secs(60)) {
+            self.0.pop_front();
+        }
+        self.0
+            .iter()
+            .rev()
+            .find(|item| {
+                item.release == release && item.message == message && item.wire_cap <= cap && item.bytes.len() <= cap
+            })
+            .map(|item| item.bytes.clone())
+    }
+
+    fn remember(&mut self, release: i64, message: &str, wire_cap: usize, bytes: &[u8]) {
+        if bytes.len() > 1024 * 1024 || message.len() > 1024 {
+            return;
+        }
+        if self.0.len() == 32 {
+            self.0.pop_front();
+        }
+        self.0.push_back(RecentBody {
+            release,
+            message: message.to_owned(),
+            received: Instant::now(),
+            wire_cap,
+            bytes: Arc::from(bytes),
+        });
+    }
+}
+
 pub struct BodyFetcher {
+    recent: Mutex<RecentBodies>,
     pool: Arc<Pool>,
     handle: tokio::runtime::Handle,
     stop: Arc<AtomicBool>,
@@ -65,6 +110,7 @@ impl BodyFetcher {
     ) -> BodyFetcher {
         let in_flight = Semaphore::new(config.body_connections.max(1));
         BodyFetcher {
+            recent: Mutex::default(),
             pool,
             handle,
             stop,
@@ -165,6 +211,22 @@ impl BodyFetcher {
         if let Some(why) = self.refusal(release, &request.file, *used, pictures) {
             return Ok(Got::Refused(why));
         }
+        let max_bytes = {
+            let cap = self.config.read().unwrap().body_max_bytes as usize;
+            request.max_bytes.map_or(cap, |m| m.min(cap))
+        };
+        let reusable = matches!(read, BackgroundRead::Capped) && release.id > 0;
+        if reusable {
+            let cached = self.recent.lock().unwrap().find(release.id, &request.message_id, max_bytes);
+            if let Some(body) = cached {
+                if Instant::now() >= deadline || self.config.read().unwrap().body_fetches_per_minute == 0 {
+                    return Err(StepError::OutOfBudget);
+                }
+                // Preserve the per-step limit. Only a wire fetch needs a rate token.
+                *used += 1;
+                return Ok(Got::Body(body.to_vec()));
+            }
+        }
         let token_at = Instant::now();
         {
             let _wait = crate::metrics::span("stage.body_token_wait");
@@ -175,10 +237,6 @@ impl BodyFetcher {
             return Err(StepError::OutOfBudget);
         };
         *used += 1;
-        let max_bytes = {
-            let cap = self.config.read().unwrap().body_max_bytes as usize;
-            request.max_bytes.map_or(cap, |m| m.min(cap))
-        };
         // a fetch slot is waited for until the run's deadline; with one, the body takes what its servers take, each
         // server its own time limit and retries (`Pool::background_read`), and the run's deadline doesnt cut it short
         let span = crate::metrics::span("stage.fetch_body");
@@ -204,6 +262,9 @@ impl BodyFetcher {
         match fetched {
             None => Err(StepError::Stopped),
             Some(Ok(BackgroundBody::Body(body))) => {
+                if reusable {
+                    self.recent.lock().unwrap().remember(release.id, &request.message_id, max_bytes, &body);
+                }
                 self.stats.bodies.fetch_add(1, Ordering::Relaxed);
                 self.stats.body_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
                 Ok(Got::Body(body))
@@ -269,6 +330,50 @@ mod tests {
             config,
             Arc::new(Stats::default()),
         )
+    }
+
+    #[test]
+    fn recent_bodies_bound_storage_and_expire() {
+        let mut recent = RecentBodies::default();
+        recent.remember(1, "large", 2000000, &vec![0; 1024 * 1024 + 1]);
+        assert!(recent.0.is_empty());
+        for id in 1..=33 {
+            recent.remember(id, "m", 4, b"abc");
+        }
+        assert!(recent.find(1, "m", 3).is_none());
+        assert!(recent.find(33, "m", 3).is_none());
+        assert!(recent.find(33, "another", 4).is_none());
+        assert!(recent.find(33, "m", 4).is_some());
+        for item in &mut recent.0 {
+            item.received -= Duration::from_secs(61);
+        }
+        assert!(recent.find(33, "m", 4).is_none());
+    }
+
+    #[test]
+    fn recent_bodies_save_wire_tokens_but_respect_admission() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let f = fetcher(1, &runtime);
+        let release = ReleaseInfo { id: 7, group: "alt.binaries.t".into(), size: 10, ..Default::default() };
+        let mut ask = BodyRequest { message_id: "<a@x>".into(), file: "a.bin".into(), max_bytes: Some(64) };
+        f.recent.lock().unwrap().remember(7, &ask.message_id, 64, b"abc");
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut used = 0;
+        let got = f.fetch(&release, &ask, &mut used, until, BackgroundRead::Capped).unwrap();
+        assert_eq!(got, Got::Body(b"abc".to_vec()));
+        assert_eq!(used, 1);
+        assert_eq!(f.stats.bodies.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            f.fetch(&release, &ask, &mut used, Instant::now(), BackgroundRead::Capped),
+            Err(StepError::OutOfBudget)
+        ));
+        used = f.per_release();
+        assert_eq!(
+            f.fetch(&release, &ask, &mut used, until, BackgroundRead::Capped).unwrap(),
+            Got::Refused(PAST_BUDGET)
+        );
+        ask.file = "cover.jpg".into();
+        assert_eq!(f.fetch(&release, &ask, &mut 0, until, BackgroundRead::Capped).unwrap(), Got::Refused("an image"));
     }
 
     #[test]

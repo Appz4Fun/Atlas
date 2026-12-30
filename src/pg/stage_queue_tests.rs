@@ -346,7 +346,9 @@ fn native_net_claim_records_begin_before_work_and_owns_atomic_completion() {
     assert_eq!(claims.len(), 1);
     let claim = &claims[0];
     assert!(queue.claim_net(12, 1, 60, 1).unwrap().is_empty());
-    assert_eq!(queue.begin_net(claim, 12, 900).unwrap(), super::stage_queue::NetBegin::Started { attempts: 0 });
+    for _ in 0..3 {
+        assert_eq!(queue.begin_net(claim, 12, 900).unwrap(), super::stage_queue::NetBegin::Started { attempts: 0 });
+    }
     runtime
         .owner
         .with(|client| {

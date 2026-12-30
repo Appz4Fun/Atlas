@@ -298,11 +298,17 @@ impl Owner {
 
     #[track_caller]
     fn with_class<T>(&self, class: usize, work: impl FnOnce(&mut postgres::Client) -> Result<T>) -> Result<T> {
+        let wait = crate::metrics::span(match class {
+            0 => "owner.ingest_wait",
+            2 => "owner.selection_wait",
+            _ => "owner.service_wait",
+        });
         let _turn = self.admission.enter(class, &self.stop, &self.accepting).inspect_err(|error| {
             if !super::outage::is_attempt_ended(error) {
                 self.fail(Failure::Fatal);
             }
         })?;
+        drop(wait);
         // Declared after the turn: the original Client guard always drops
         // first, including unwinding. No next callback can bypass its drain.
         let mut held = self.client.lock().map_err(|_| {

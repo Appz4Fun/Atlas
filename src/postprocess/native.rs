@@ -638,8 +638,11 @@ pub(crate) fn run_network_fixture(runtime: &crate::pg::indexer_runtime::Runtime)
     let db = mask(category.id());
     let body_crc: Arc<dyn Step> = Arc::new(crate::probe::body_crc::BodyCrcStep);
     assert!(body_crc.enabled(&config));
-    let net = mask(body_crc.id());
-    let mut ordered = vec![category, body_crc];
+    // No PAR2 files. Its empty result should advance to BodyCrc on this lease.
+    let par2: Arc<dyn Step> = Arc::new(crate::archive::steps::Par2Step::default());
+    assert!(par2.enabled(&config));
+    let net = mask(body_crc.id()) | mask(par2.id());
+    let mut ordered = vec![category, par2, body_crc];
     ordered.sort_by_key(|step| step.rank());
     runner.steps = Steps { ordered, enabled: db | net, database: db, network: net, on_growth: 0, stamps: Vec::new() };
     crate::pg::stage_queue_tests::push(runtime);

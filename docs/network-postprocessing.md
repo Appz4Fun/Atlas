@@ -19,6 +19,21 @@ If several logins hit a provider limit at once, Atlas reduces the connection
 count one permit at a time and keeps at least one permit available for recovery
 after cooldown.
 
+## Work per visit
+
+A fresh NET visit can advance through up to five steps on a single lease.
+It advances only after a read-only miss with no BODY use, pending retry,
+hold or dependent change, and only during the first two seconds. Each step
+rechecks the lease and release revision. A crash before settlement charges
+one interruption for the lease. A visit can still leave work for a later one.
+
+One fetcher can reuse a complete capped BODY response for up to 60 seconds
+for the same release and message ID. It retains at most 32 responses of
+up to 1 MiB each. Prefix reads, errors, missing articles and requests
+with a tighter wire cap bypass reuse. A hit still checks admission and
+uses one unit of the visit's BODY allowance. It needs no provider token
+or connection.
+
 ## Sizing the network workers
 
 In `[postprocess]`, `body_connections` sets the number of network workers and
