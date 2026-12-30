@@ -60,7 +60,7 @@ zipfast = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "35977810471f4d0
 zipview = { git = "https://github.com/xbmc4lyfe/zipfast", rev = "35977810471f4d04e781d1775d59eb1ff6fc4ec9" }
 # PAR2 parsing and GF(2) CRC algebra; atlas::parity wraps it. Only the parsing/algebra side is used, so
 # "parallel" (rayon) and "mmap" (memmap2) stay off until Atlas calls repair.
-par-rs = { git = "https://github.com/xbmc4lyfe/par-rs", rev = "c2c6eab8c80e91ceb94094bba1b75f9afd90c6a3", default-features = false }
+par-rs = { git = "https://github.com/xbmc4lyfe/par-rs", rev = "8ea358fd9c78c590f81dcc0cb6fa63febb0bbc9b", default-features = false }
 tantivy = "0.27"
 quick-xml = "0.42"
 postgres = "0.19"
