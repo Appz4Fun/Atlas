@@ -58,4 +58,4 @@ jobs:
             deps_keys=${{ runner.temp }}/deps_keys.b64
           cache-from: type=gha
           # not mode=max: that also stores the build stage, which has the private dependencies' source
-          cache-to: type=gha,mode=min
+          cache-to: ${{ !startsWith(runner.name, 'spot-') && 'type=gha,mode=min' || '' }}
