@@ -703,15 +703,6 @@ impl Store {
             eprintln!("header store retention: couldnt read the retired list, starting it empty: {e:#}");
             HashMap::new()
         });
-        match cfg.retention {
-            Some(age) => eprintln!(
-                "header store retention: segment files not written for {:.1}h are deleted",
-                age.as_secs_f64() / 3600.0
-            ),
-            None => {
-                eprintln!("header store retention: off (segment files kept until the keep set and linker let them go)")
-            }
-        }
         let mut barrier_identity = [0; 16];
         getrandom::fill(&mut barrier_identity).map_err(|e| anyhow!("barrier identity: {e}"))?;
         let shared = Arc::new(Shared {

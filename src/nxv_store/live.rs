@@ -136,16 +136,18 @@ pub fn spawn(cfg: &crate::config::HeaderStoreConfig) -> anyhow::Result<()> {
     let state_dir: PathBuf = root.join("_state");
     load_claimed(&state_dir);
     use anyhow::Context;
+    let retention = crate::config::header_store_retention();
     let (store, opened) = Store::open(
         StoreConfig {
             bounded_maps: true,
             bucket_secs: crate::config::header_store_segment_secs(),
-            retention: crate::config::header_store_retention(),
+            retention,
             ..StoreConfig::new(&root)
         },
         keep_now(),
     )
     .with_context(|| format!("opening header store {}", root.display()))?;
+    eprintln!("{}", format_retention_policy(retention));
     eprintln!(
         "header store: {} segments, {} blocks; {} logs replayed ({} rows), {} already committed",
         opened.segments, opened.blocks, opened.logs_replayed, opened.rows_replayed, opened.logs_already_committed
@@ -280,6 +282,19 @@ pub fn finish() {
     let Some(s) = m.lock().ok().and_then(|mut g| g.take()) else { return };
     if let Err(e) = s.close() {
         eprintln!("header store: {e:#}");
+    }
+}
+
+/// Format the header-store retention banner emitted once on live startup.
+pub(crate) fn format_retention_policy(retention: Option<Duration>) -> String {
+    match retention {
+        Some(age) => format!(
+            "header store retention: segment files not written for {:.1}h are deleted",
+            age.as_secs_f64() / 3600.0
+        ),
+        None => {
+            "header store retention: off (segment files kept until the keep set and linker let them go)".to_string()
+        }
     }
 }
 
@@ -678,5 +693,42 @@ pub(crate) mod tests {
         assert_eq!(CLAIMED.lock().unwrap().get(&day), Some(&now));
         // past their keep, forgotten
         assert!(!claimed_days(now + CLAIMED_KEEP.as_secs() as i64 + 1).contains(&day));
+    }
+
+    #[test]
+    fn store_open_does_not_repeat_retention_banner_and_live_formatter_matches() {
+        const ENV_DIR: &str = "ATLAS_TEST_STORE_OPEN_SILENT_DIR";
+        if let Some(root) = std::env::var_os(ENV_DIR) {
+            let root = PathBuf::from(root);
+            for sub in ["slice-1", "slice-2"] {
+                let (store, _) = Store::open(StoreConfig::new(root.join(sub)), KeepSet::default()).unwrap();
+                store.close().unwrap();
+            }
+            return;
+        }
+        assert_eq!(
+            format_retention_policy(None),
+            "header store retention: off (segment files kept until the keep set and linker let them go)"
+        );
+        assert_eq!(
+            format_retention_policy(Some(Duration::from_secs(72 * 3600))),
+            "header store retention: segment files not written for 72.0h are deleted"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "nxv_store::live::tests::store_open_does_not_repeat_retention_banner_and_live_formatter_matches",
+                "--nocapture",
+            ])
+            .env(ENV_DIR, dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "child Store::open failed: {}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("header store retention:"),
+            "unexpected retention banner repeated on Store::open: {stderr}"
+        );
     }
 }
