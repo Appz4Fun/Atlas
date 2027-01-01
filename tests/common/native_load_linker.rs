@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(crate) fn run(owner: Arc<Owner>, stop: &AtomicBool) -> usize {
+pub(crate) fn run(owner: Arc<Owner>, stop: &AtomicBool) -> (usize, f64, f64) {
+    let mut pages = Vec::new();
     let dir = tempfile::tempdir().unwrap();
     let day = parse_day_name("2026-11-08").unwrap();
     let (seg, _) = Segment::open(dir.path(), day).unwrap();
@@ -35,18 +36,30 @@ pub(crate) fn run(owner: Arc<Owner>, stop: &AtomicBool) -> usize {
         seg.publish(&reserved).unwrap();
         let snap = seg.bounded_snapshot().unwrap();
         let block = VerifiedBlock::new(&snap, reserved.entry).unwrap();
-        let progress = owner
-            .with(|c| stage_verified_bucket(c, &block, "group.example", day, 86_400, Budget::source_scan()))
-            .unwrap();
-        assert!(progress.complete);
-        assert_eq!(progress.scanned, 9_500);
+        loop {
+            let progress = owner
+                .with(|c| {
+                    let started = Instant::now();
+                    let progress =
+                        stage_verified_bucket(c, &block, "group.example", day, 86_400, Budget::source_scan())?;
+                    pages.push(started.elapsed().as_secs_f64());
+                    Ok(progress)
+                })
+                .unwrap();
+            if !progress.complete {
+                continue;
+            }
+            assert_eq!(progress.scanned, 9_500);
+            break;
+        }
         staged += 950;
         while Instant::now() < next && !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
     let persisted: i64 =
-        owner.with(|c| Ok(c.query_one("select count(*) from linker_staged_rows", &[])?.get(0))).unwrap();
+        owner.with(|c| Ok(c.query_one("select count(*) from linker_staged_rows s join linker_source_blocks b on s.source=b.id where b.group_name='group.example'", &[])?.get(0))).unwrap();
     assert_eq!(persisted as usize, staged);
-    staged
+    pages.sort_by(f64::total_cmp);
+    (staged, pages[pages.len() * 95 / 100], pages.iter().sum())
 }

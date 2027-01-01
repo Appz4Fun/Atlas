@@ -103,7 +103,14 @@ ATLAS_BENCH_NET_WORKERS=6 cargo test --release --locked --lib native_load_throug
 
 Require one passing test and one JSON report per command. Set
 `ATLAS_BENCH_SMALL=1` for a ten-second smoke test with reduced queues.
-Use full runs for performance comparisons.
+Use full runs for performance comparisons. With `ATLAS_BENCH_LONG=1` the
+timed window lasts 30 minutes after seeding 12,000 NET candidates and
+450,000 real DB candidates. Set `ATLAS_BENCH_MINUTES` to 5–30 for a
+different long window. Real candidate counts scale with duration while
+queue padding stays constant. Set `ATLAS_BENCH_NET_WORKERS=6` for the
+higher request budget. The mixed test accepts 1–64 workers. The default
+budget is 120 fetch starts per minute with two workers and 300 otherwise.
+Override it with a positive `ATLAS_BENCH_NET_BUDGET`. Allow extra time and disk space for setup and WAL.
 
 - Four DB workers and either two NET workers at 120 requests per minute or
   six at 300 share a native owner. Remux scheduling is active. Before timing,
@@ -115,7 +122,9 @@ Use full runs for performance comparisons.
   Backdated timestamps allow immediate processing. One in fifty includes an
   opaque file and PAR2 metadata. Large sizes are header values. In parallel
   the linker stages 950 retained tokens per 9,500 generated headers at a target
-  of one page per 350 ms.
+  of one block per 350 ms. Full runs prefill one million retained rows.
+  Each block must finish across as many transactions as required. The
+  fixture checks the committed row count separately from the prefill.
 - Foreground XOVER tasks saturate two loopback providers sharing their
   connection pools with BODY requests. The providers have six and four
   connections and XOVER delays of 150 and 30 ms respectively. Both serve
@@ -135,3 +144,23 @@ sustaining admission, staging and overview rates. Inspect XOVER errors,
 connection refusals, cumulative save time and p95 ingest owner wait when
 comparing revisions. The short window and synthetic mix cannot establish
 sustained production capacity.
+
+`fully_processed` counts distinct touched releases with complete, indexed
+records, a successful step, no failures, no DB queue entry and no pending
+NET work. `net_processed` counts the subset with NET settlement. Compare
+these with `bodies` (successful sends), `net_visits` and `db_recovery`.
+`body_requests`, `article_requests`, `head_requests` and `stat_requests`
+count wire commands including missing replies and retries. The mock has
+PAR2 packets only. Requests for the binary payload miss on both providers.
+`net_states` groups distinct settled IDs by final masks, rank, retry and queue
+state. `page_p95_s` and `page_total_s` time staging after owner admission.
+
+Database Keys reads share the visit's repeatable-read snapshot. A savepoint
+isolates query timeouts from later reads. Without a snapshot the owner
+still performs the bounded read. Linker staging also shares the owner.
+In addition to raw row and byte limits, each verified block starts with a
+512 retained-row limit per transaction. After a commit taking at least
+100 ms including page preparation, the next limit halves to a minimum of
+64. A full page under 25 ms doubles the limit up to 512. Watch
+`linker.stage_page` and the `owner.ingest_wait`, `owner.selection_wait` and
+`owner.service_wait` timers to distinguish staging time from admission delay.

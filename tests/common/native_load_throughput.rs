@@ -19,7 +19,6 @@ mod mock;
 const DB_WORKERS: usize = 4;
 const CONNECTIONS: [u32; 2] = [6, 4];
 const BATCH: i64 = 100;
-const SEED: i64 = 256;
 
 fn packet(id: i64) -> Vec<u8> {
     use md5::{Digest, Md5};
@@ -43,8 +42,8 @@ fn packet(id: i64) -> Vec<u8> {
     main
 }
 
-fn release(id: i64) -> Release {
-    let opaque = id <= SEED || id % 50 == 0;
+fn release(id: i64, seed_count: i64) -> Release {
+    let opaque = id <= seed_count || id % 50 == 0;
     let name = if opaque { format!("b04f79e73bf8d2c7{id:016x}") } else { format!("Example.{id}.S01E02.1080p.WEB-DL") };
     let file = if opaque { format!("{name}.bin") } else { format!("{name}.mkv") };
     let mut articles = (1..=3)
@@ -79,8 +78,8 @@ fn release(id: i64) -> Release {
     }
 }
 
-fn save(f: &Fixture, start: i64, count: i64, stamp: i64) -> Duration {
-    let rows = (start..start + count).map(release).collect::<Vec<_>>();
+fn save(f: &Fixture, start: i64, count: i64, stamp: i64, seed_count: i64) -> Duration {
+    let rows = (start..start + count).map(|id| release(id, seed_count)).collect::<Vec<_>>();
     let before = Instant::now();
     f.runtime()
         .owner
@@ -94,7 +93,7 @@ fn save(f: &Fixture, start: i64, count: i64, stamp: i64) -> Duration {
         .expect("admit native release batch")
 }
 
-fn seed(f: &Fixture, runner: &Runner, small: bool) -> i64 {
+fn seed(f: &Fixture, runner: &Runner, small: bool, seed_count: i64, width: i64) -> i64 {
     let owner = &f.runtime().owner;
     let steps = &runner.steps;
     f.queue().seed(steps.enabled, &steps.stamps, now()).unwrap();
@@ -113,23 +112,27 @@ fn seed(f: &Fixture, runner: &Runner, small: bool) -> i64 {
     let stamp = now() - 86400;
     // Put real work at both ends of the release-id index before filling the
     // middle. Generate NET work through the real DB runner and settlement.
-    save(f, 1, SEED / 2, stamp);
+    for i in (0..seed_count / 2).step_by(128) {
+        save(f, 1 + i, 128.min(seed_count / 2 - i), stamp, seed_count);
+    }
     owner
         .with(|c| {
             c.batch_execute("select setval(pg_get_serial_sequence('releases','id'),8000000)")?;
             Ok(())
         })
         .unwrap();
-    save(f, SEED / 2 + 1, SEED / 2, stamp);
-    for _ in 0..SEED {
+    for i in (0..seed_count / 2).step_by(128) {
+        save(f, seed_count / 2 + 1 + i, 128.min(seed_count / 2 - i), stamp, seed_count);
+    }
+    for _ in 0..seed_count {
         assert!(f.visit(runner));
     }
     let mut db = f.observer.get().unwrap();
-    assert_eq!(count(&mut db, "select count(*) from pp_state where net_wanted"), SEED);
-    let width = if small { 2000 } else { 6000 };
+    assert_eq!(count(&mut db, "select count(*) from pp_state where net_wanted"), seed_count);
+
     for i in (0..width).step_by(100) {
         let age = if i < width / 2 { 3600 } else { -3600 };
-        save(f, SEED + 1 + i, 100, stamp - age);
+        save(f, seed_count + 1 + i, 100, stamp - age + if width > 6000 { i / 100 } else { 0 }, seed_count);
     }
     // No production schema or shared session. All rows are private to the child.
     let (db_rows, net_rows) = if small { (20000, 2000) } else { (6700000, 270000) };
@@ -173,19 +176,19 @@ fn seed(f: &Fixture, runner: &Runner, small: bool) -> i64 {
     "
     ))
     .unwrap();
-    SEED + width + 1
+    seed_count + width + 1
 }
 
 fn count(db: &mut postgres::Client, sql: &str) -> i64 {
     db.query_one(sql, &[]).unwrap().get(0)
 }
 
-fn providers() -> (Arc<Pool>, Vec<Arc<mock::Server>>) {
+fn providers(seed_count: i64, ceiling: i64) -> (Arc<Pool>, Vec<Arc<mock::Server>>) {
     let mut servers = Vec::new();
     let mut config = Vec::new();
     for (i, connections) in CONNECTIONS.into_iter().enumerate() {
-        let posts = (1..=10000)
-            .filter(|&id| id <= SEED || id % 50 == 0)
+        let posts = (1..=ceiling)
+            .filter(|&id| id <= seed_count || id % 50 == 0)
             .filter(|&id| id % 17 != 0)
             .map(|id| {
                 let file = format!("b04f79e73bf8d2c7{id:016x}.par2");
@@ -246,19 +249,55 @@ impl Drop for StopLinker<'_> {
 
 pub fn measure(case: &str) {
     let small = case.contains("small");
-    let window = Duration::from_secs(if small { 10 } else { 30 });
-    let (workers, rpm) = if case.ends_with("six") { (6, 300) } else { (2, 120) };
+    let long = case.contains("long");
+    let minutes = std::env::var("ATLAS_BENCH_MINUTES").map_or(30, |v| v.parse::<i64>().unwrap());
+    assert!((5..=30).contains(&minutes));
+    let seed_count = if long { minutes * 400 } else { 256 };
+    let width = if long {
+        minutes * 15_000
+    } else if small {
+        2000
+    } else {
+        6000
+    };
+    let window = Duration::from_secs(if long {
+        minutes as u64 * 60
+    } else if small {
+        10
+    } else {
+        30
+    });
+    let workers = std::env::var("ATLAS_BENCH_NET_WORKERS").map_or(2, |v| v.parse::<usize>().unwrap());
+    let rpm = std::env::var("ATLAS_BENCH_NET_BUDGET")
+        .map_or(if workers == 2 { 120 } else { 300 }, |v| v.parse::<i64>().unwrap());
+    assert!((1..=64).contains(&workers) && rpm > 0);
     let mut f = Fixture::open_with_workers(300, Some(DB_WORKERS));
     f.config.remux_tiers_only = true;
     f.config.postprocess.body_connections = workers;
     f.config.postprocess.body_fetches_per_minute = rpm;
     f.config.postprocess.body_min_size_bytes = 1 << 30;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-    let (pool, servers) = providers();
+    let (pool, servers) =
+        providers(seed_count, if long { seed_count + width + (window.as_secs() / 2) as i64 * BATCH } else { 10000 });
     let owner = f.runtime().owner.clone();
     let runner = Arc::new(Runner::new(&owner, &f.config, pool.clone(), rt.handle().clone()).unwrap());
-    let first = seed(&f, &runner, small);
+    let first = seed(&f, &runner, small, seed_count, width);
     let mut db = f.observer.get().unwrap();
+    if !small {
+        // Give random digest insertions a pre-existing B-tree rather than a fresh root.
+        db.batch_execute(
+            "with prior as (
+                insert into linker_source_blocks(group_name,day,generation,seq,digest,rows,scanned,complete)
+                values('aged.example',1,sha256('old'),0,sha256('old'),1000000,1000000,true) returning id
+            )
+            insert into linker_staged_rows(source,ordinal,message_key,legacy_hash,message_id,poster,posted,
+                group_id,article_number,bytes,lines)
+            select prior.id,i,sha256(int8send(i)),i,int8send(i),'poster',i,1,i,1024,4
+            from prior cross join generate_series(1::bigint,1000000) i;
+            analyze linker_staged_rows",
+        )
+        .unwrap();
+    }
     let db_count = "select count(*) from pp_queue";
     let net_count = "select count(*) from pp_state where net_wanted";
     let initial_db = count(&mut db, db_count);
@@ -297,7 +336,7 @@ pub fn measure(case: &str) {
     let mut waits = Vec::new();
     let mut save_time = Duration::ZERO;
     let t = Instant::now();
-    let (staged, lanes) = std::thread::scope(|scope| {
+    let ((staged, page_p95, page_total), lanes) = std::thread::scope(|scope| {
         let linker = scope.spawn(|| crate::pg::native_load_linker::run(owner.clone(), &stop_linker));
         let shutdown = StopLinker(&stop_linker);
         let lanes = start(runner.clone());
@@ -309,7 +348,16 @@ pub fn measure(case: &str) {
             }
             assert!(!owner.stop.load(Relaxed));
             let before = Instant::now();
-            waits.push(save(&f, first + batch as i64 * BATCH, BATCH, stamp).as_secs_f64());
+            waits.push(
+                save(
+                    &f,
+                    first + batch as i64 * BATCH,
+                    BATCH,
+                    stamp + if long { (batch * 2) as i64 } else { 0 },
+                    seed_count,
+                )
+                .as_secs_f64(),
+            );
             save_time += before.elapsed();
         }
         std::thread::sleep(window.saturating_sub(t.elapsed()));
@@ -350,6 +398,10 @@ pub fn measure(case: &str) {
     );
     let admitted = waits.len() as i64 * BATCH;
     let served = servers.iter().map(|s| s.bodies_sent.load(Relaxed)).sum::<usize>();
+    let requested = servers.iter().map(|s| s.body_requests.load(Relaxed)).sum::<usize>();
+    let heads = servers.iter().map(|s| s.head_requests.load(Relaxed)).sum::<usize>();
+    let stats = servers.iter().map(|s| s.stat_requests.load(Relaxed)).sum::<usize>();
+    let articles = servers.iter().map(|s| s.article_requests.load(Relaxed)).sum::<usize>();
     let refused = servers.iter().map(|s| s.refused.load(Relaxed)).sum::<usize>();
     let net_finished = counters.net_finished.load(Relaxed);
     waits.sort_by(f64::total_cmp);
@@ -378,14 +430,53 @@ pub fn measure(case: &str) {
     let timings = crate::metrics::render()
         .lines()
         .filter(|line| {
-            line.starts_with("atlas_function_duration_seconds_sum{")
+            (line.starts_with("atlas_function_duration_seconds_sum{")
+                || line.starts_with("atlas_function_duration_seconds_count{"))
                 && (line.contains("nntp.background_")
                     || line.contains("stage.body_")
-                    || line.contains("stage.fetch_body"))
+                    || line.contains("stage.fetch_body")
+                    || line.contains("owner.")
+                    || line.contains("linker.stage_page"))
         })
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // One release can settle multiple visits and return to DB work. Count
+    // only distinct end-state successes, excluding retries and failures.
+    let complete = db
+        .query_one(
+            "with touched as (
+             select id,bool_or(net) as net from (
+                 select id,false as net from discharged union all select id,true from settled_net
+             ) as visits group by id)
+         select count(*),count(*) filter(where t.net)
+         from touched t join releases r using(id)
+         join pp_state s on s.release_id=t.id join release_indexed i on i.release_id=t.id
+         where s.done<>0 and s.failed=0 and r.complete and s.net_wanted is not true
+         and s.net_left is null and not exists(select 1 from pp_queue q where q.release_id=t.id)",
+            &[],
+        )
+        .unwrap();
+    let net_states = db
+        .query(
+            "select done,failed,net_wanted,net_left,net_rank,net_attempts,net_next_at>0 as delayed,
+                exists(select 1 from pp_queue q where q.release_id=s.release_id) as queued,count(*)
+             from pp_state s join (select distinct id from settled_net) n on n.id=s.release_id
+             group by 1,2,3,4,5,6,7,8 order by 9 desc",
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "done": r.get::<_,i64>(0), "failed": r.get::<_,i64>(1), "wanted":r.get::<_,Option<bool>>(2),
+                "left":r.get::<_,Option<i64>>(3), "rank":r.get::<_,Option<i64>>(4), "attempts":r.get::<_,i64>(5),
+                "delayed":r.get::<_,Option<bool>>(6), "queued":r.get::<_,bool>(7), "releases":r.get::<_,i64>(8),
+            })
+        })
+        .collect::<Vec<_>>();
     let report = serde_json::json!({
+        "net_states": net_states, "page_p95_s": page_p95, "page_total_s": page_total,
+        "fully_processed": complete.get::<_,i64>(0), "net_processed": complete.get::<_,i64>(1),
         "seconds_including_stop": elapsed, "workers": workers, "rpm": rpm,
         "db_initial": initial_db, "db_pending": pending_db, "db_claims": counters.queue_taken.load(Relaxed),
         "db_removed": removed, "db_removed_per_s": removed as f64 / elapsed,
@@ -393,7 +484,8 @@ pub fn measure(case: &str) {
         "net_initial": initial_net, "net_pending": pending_net, "net_visits": counters.net_visits.load(Relaxed),
         "net_finished": net_finished, "net_finished_per_s": net_finished as f64 / elapsed,
         "inventories": inventories, "par2_done": net_done, "par2_failed": net_failed,
-        "bodies": served, "refused": refused, "xover_errors": errors.load(Relaxed),
+        "head_requests": heads, "stat_requests": stats, "article_requests": articles,
+        "body_requests": requested, "bodies": served, "refused": refused, "xover_errors": errors.load(Relaxed),
         "xovers_per_s": overviews as f64 / elapsed, "staged": staged,
         "admitted": admitted, "admitted_per_s": admitted as f64 / elapsed,
         "save_s": save_time.as_secs_f64(), "owner_wait_p95_s": waits[waits.len()*95/100],

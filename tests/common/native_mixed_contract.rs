@@ -57,7 +57,7 @@ fn a_walks_request_waits_for_a_release_still_settling() {
 fn fixture_child() {
     let case = std::env::var("ATLAS_NATIVE_MIXED_CASE").expect("select retained native parent oracle");
     match case.as_str() {
-        "load" | "load-six" | "load-small" | "load-small-six" => fixture::load::measure(&case),
+        "load" | "load-small" | "load-long" => fixture::load::measure(&case),
         "paced" | "saturated" => fixture::throughput::measure(case == "paced"),
         "visible" => visible(),
         "name-bits" => name_bits(),
@@ -409,12 +409,13 @@ fn native_db_throughput() {
 #[ignore = "real native Steps under concurrent indexing on disposable PostgreSQL 18"]
 fn native_load_throughput() {
     let small = std::env::var("ATLAS_BENCH_SMALL").as_deref() == Ok("1");
-    let workers = std::env::var("ATLAS_BENCH_NET_WORKERS").unwrap_or_else(|_| "2".into());
-    assert!(matches!(workers.as_str(), "2" | "6"));
-    fixture::run_child(match (small, workers.as_str()) {
-        (true, "6") => "load-small-six",
-        (true, _) => "load-small",
-        (false, "6") => "load-six",
-        _ => "load",
+    let long = std::env::var("ATLAS_BENCH_LONG").as_deref() == Ok("1");
+    assert!(!(small && long));
+    fixture::run_child(if long {
+        "load-long"
+    } else if small {
+        "load-small"
+    } else {
+        "load"
     });
 }

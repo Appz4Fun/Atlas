@@ -89,6 +89,11 @@ pub fn run_child(case: &str) {
             .args(["--exact", CHILD_TEST, "--ignored", "--test-threads=1", "--nocapture"])
             .env_clear()
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
+            .envs(
+                ["ATLAS_BENCH_NET_WORKERS", "ATLAS_BENCH_NET_BUDGET", "ATLAS_BENCH_MINUTES"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
             .env("ATLAS_HOME", home.path())
             .env("ATLAS_NO_KEYRING", "1")
             .env("ATLAS_PG_TEST_URL", url)
@@ -101,7 +106,14 @@ pub fn run_child(case: &str) {
             .expect("start isolated native mixed child"),
     );
     let benchmark = case.starts_with("load") || matches!(case, "paced" | "saturated");
-    let deadline = Instant::now() + Duration::from_secs(if benchmark { 600 } else { 90 });
+    let deadline = Instant::now()
+        + Duration::from_secs(if case.starts_with("load-long") {
+            5400
+        } else if benchmark {
+            600
+        } else {
+            90
+        });
     loop {
         if let Some(status) = child.0.try_wait().expect("observe native mixed child") {
             if !status.success() || std::fs::read(home.path().join(COMPLETED)).ok().as_deref() != Some(case.as_bytes())

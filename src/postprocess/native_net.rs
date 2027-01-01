@@ -5,10 +5,28 @@ use crate::postprocess::{
     apply::{Applied, Lane},
     engine::{self, Ran},
     rules::{self, BodyGate, RowFacts, Rules, Verdict},
-    step::{Needs, StepCtx, StepError, mask},
+    step::{Needs, Outcome, StepCtx, StepError, mask},
 };
 use anyhow::{Context, Result, ensure};
-use std::{sync::atomic::Ordering::Relaxed, time::Instant};
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
+
+// A read-only miss has no dependent writes to make visible before
+// another step. Keep both a step cap and a time cap on these advances.
+fn cheap_miss(index: usize, elapsed: Duration, outcome: &Outcome) -> bool {
+    index < 4
+        && elapsed < Duration::from_secs(2)
+        && outcome.writes.is_empty()
+        && outcome.hold.is_none()
+        && outcome.facts.is_empty()
+        && outcome.name.is_none()
+        && outcome.rerun == 0
+        && outcome.wait_until.is_none()
+        && outcome.junk.is_none()
+        && !outcome.matched
+}
 
 impl Runner {
     pub(crate) fn network_ready(&self, now: i64) -> bool {
@@ -121,7 +139,7 @@ impl Runner {
         let started = Instant::now();
         let clock = || now.saturating_add(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX));
         let mut waiting: Option<i64> = None;
-        for step in left {
+        for (index, step) in left.into_iter().enumerate() {
             match queue.begin_net(claim, clock(), engine::NET_CRASH_RETRY)? {
                 NetBegin::Started { .. } => {}
                 NetBegin::Superseded | NetBegin::LeaseLost | NetBegin::Gone => return Ok(None),
@@ -143,6 +161,11 @@ impl Runner {
             match ran {
                 Ran::Outcome(mut outcome) => {
                     self.net_troubles.store(0, Relaxed);
+                    let advance = waiting.is_none()
+                        && row.net_attempts == 0
+                        && row.net_transient == 0
+                        && ctx.used_bodies == 0
+                        && cheap_miss(index, started.elapsed(), &outcome);
                     holds.extend(outcome.hold.take());
                     if let Some(reason) = outcome.junk {
                         return Ok(Some((
@@ -191,6 +214,9 @@ impl Runner {
                         a.rename_clears |= on_rename;
                         a.net_mask |= on_rename & a.net_steps;
                         a.names.push((bit, name));
+                    }
+                    if advance {
+                        continue;
                     }
                 }
                 // a release past an admission limit fails this step for good; anything else native ends the visit
@@ -263,4 +289,16 @@ impl Runner {
         self.owner.with(|_| Ok(()))?;
         Ok(Some((a, input)))
     }
+}
+
+#[test]
+fn native_net_advances_only_on_bounded_read_only_misses() {
+    let mut miss = Outcome::default();
+    assert!(cheap_miss(3, Duration::ZERO, &miss));
+    assert!(!cheap_miss(4, Duration::ZERO, &miss));
+    assert!(!cheap_miss(0, Duration::from_secs(2), &miss));
+    miss.facts.push(("archive", "pending".into()));
+    assert!(!cheap_miss(0, Duration::ZERO, &miss));
+    assert!(!cheap_miss(0, Duration::ZERO, &Outcome { rerun: 1, ..Outcome::default() }));
+    assert!(!cheap_miss(0, Duration::ZERO, &Outcome { wait_until: Some(123), ..Outcome::default() }));
 }

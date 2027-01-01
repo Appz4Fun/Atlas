@@ -1,5 +1,5 @@
-//! One bounded Keys snapshot on its original owner. Local read expiry is a
-//! scheduling outcome only after the read-only transaction actually rolls back.
+//! Bounded Keys reads on the DB visit snapshot or its original owner. Expiry
+//! is a scheduling outcome only after savepoint or transaction rollback.
 use super::{PROBE_QUERY, STORED_QUERY, StepReads, TIMING_QUERY, decode_probe, folded_in_with_budget, stored_key_row};
 use crate::keys::{FileCrc, Keys};
 use anyhow::{Result, ensure};
@@ -121,57 +121,104 @@ impl StepReads<'_> {
         let cap = super::tests::query_budget().map_or(cap, |test| test.min(cap));
         // One absolute budget includes queue time; it is never restarted per query/file.
         let budget = Budget { until: until.min(Instant::now() + cap), stop: &self.owner.stop };
+        let read = |tx: &mut Transaction<'_>| self.keys_in(tx, id, parts, cached, &budget);
+        let finish = |result: Result<KeysSnapshot>| match result {
+            Ok(snapshot) => match budget.check() {
+                Ok(()) => Ok(KeysRead::Complete(snapshot)),
+                Err(error) if error.is::<LocalKeysDeadline>() => Ok(KeysRead::Deferred(error)),
+                Err(error) => Err(error),
+            },
+            Err(error) if error.is::<LocalKeysDeadline>() => {
+                budget.stopped()?;
+                Ok(KeysRead::Deferred(error))
+            }
+            Err(error) => Err(error),
+        };
+
+        if self.snapshot.is_some() {
+            // The DB visit already has a proven repeatable-read transaction.
+            // Keep the Keys result inside the callback value so that only the
+            // bounded SELECTs can defer, and only after the savepoint rolls
+            // back their timeout settings or an aborted statement.
+            return finish(self.read(|tx| Ok(read(tx)))?);
+        }
+
         self.owner.with(|client| {
-            ensure!(self.owner.epoch().is_some_and(|epoch|epoch.id()==&self.epoch),"native Step read epoch changed");
-            let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
-            let result:Result<KeysSnapshot>=(|| {
-                budget.check()?;
-                let salt:i64=budget.one(&mut tx,"select value from meta where key='key_salt'",&[])?.try_get(0)?;
-                ensure!(cached.is_none_or(|old|old==salt),"native key salt changed within its Step instance");
-                let raw=budget.optional(&mut tx,PROBE_QUERY,&[&id])?;
-                budget.check()?;
-                let (probe,_)=decode_probe(raw)?;
-                budget.check()?;
-                let timing=budget.rows(&mut tx,TIMING_QUERY,&[&id])?.into_iter()
-                    .map(|row|Ok((row.try_get(0)?,row.try_get(1)?))).collect::<Result<Vec<_>>>()?;
-                budget.check()?;
-                let mut computed=crate::keys::keys_of(probe.as_ref(),&timing,parts,Some(salt));
-                budget.check()?;
-                if computed.file_crc.is_none() {
-                    let local=self.local_in(&mut tx)?;
-                    budget.check()?;
-                    computed.file_crc=folded_in_with_budget(&mut tx,id,&self.owner.stop,Some(&budget),local.as_deref())?.first().copied().map(FileCrc::key);
-                }
-                if probe.as_ref().and_then(|p|p.archive.as_ref()).is_some_and(|a|a.encrypted||a.headers_encrypted) {
-                    let metadata=budget.one(&mut tx,"select count(*),coalesce(sum(octet_length(name)),0)::bigint from par2_files where release_id=$1 and bound<>0 and complete<>0",&[&id])?;
-                    ensure!(metadata.try_get::<_,i64>(0)?<=10000 && metadata.try_get::<_,i64>(1)?<=64*1024*1024,"native volume keys exceed read admission");
-                    let mut files=Vec::new();
-                    for row in budget.rows(&mut tx,"select name,size from par2_files where release_id=$1 and bound<>0 and complete<>0",&[&id])? {
-                        budget.check()?;files.push((row.try_get::<_,String>(0)?,row.try_get::<_,i64>(1)?));
-                    }
-                    computed.volumes=crate::keys::volumes_text(&files).map(|text|crate::keys::as_key(crate::keys::digest8(text.as_bytes())));
-                }
-                budget.check()?;
-                let stored=budget.optional(&mut tx,STORED_QUERY,&[&id])?.map(stored_key_row).transpose()?;
-                budget.check()?;
-                Ok(KeysSnapshot {salt,computed,stored})
-            })();
-            // Read-only success also rolls back, matching the bounded observation path.
-            // No successful result/deferral can escape an unconfirmed transaction drain.
-            let rollback=tx.rollback();
-            match (result,rollback) {
-                (Ok(snapshot),Ok(()))=>match budget.check() {
-                    Ok(())=>Ok(KeysRead::Complete(snapshot)),
-                    Err(error) if error.is::<LocalKeysDeadline>()=>Ok(KeysRead::Deferred(error)),
-                    Err(error)=>Err(error),
-                },
-                (Err(error),Ok(())) if error.is::<LocalKeysDeadline>()=>{
-                    budget.stopped()?;Ok(KeysRead::Deferred(error))
-                },
-                (Err(error),Ok(()))=>Err(error),
-                (Ok(_),Err(error))=>Err(error.into()),
-                (Err(read),Err(rollback))=>Err(ReadRollback {read,rollback}.into()),
+            ensure!(
+                self.owner.epoch().is_some_and(|epoch| epoch.id() == &self.epoch),
+                "native Step read epoch changed"
+            );
+            let mut tx = client
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                .read_only(true)
+                .start()?;
+            let result = read(&mut tx);
+            match (result, tx.rollback()) {
+                (result, Ok(())) => finish(result),
+                (Ok(_), Err(error)) => Err(error.into()),
+                (Err(read), Err(rollback)) => Err(ReadRollback { read, rollback }.into()),
             }
         })
+    }
+
+    fn keys_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        id: i64,
+        parts: Option<i64>,
+        cached: Option<i64>,
+        budget: &Budget<'_>,
+    ) -> Result<KeysSnapshot> {
+        budget.check()?;
+        let salt: i64 = budget.one(tx, "select value from meta where key='key_salt'", &[])?.try_get(0)?;
+        ensure!(cached.is_none_or(|old| old == salt), "native key salt changed within its Step instance");
+        let raw = budget.optional(tx, PROBE_QUERY, &[&id])?;
+        budget.check()?;
+        let (probe, _) = decode_probe(raw)?;
+        budget.check()?;
+        let timing = budget
+            .rows(tx, TIMING_QUERY, &[&id])?
+            .into_iter()
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect::<Result<Vec<_>>>()?;
+        budget.check()?;
+        let mut computed = crate::keys::keys_of(probe.as_ref(), &timing, parts, Some(salt));
+        budget.check()?;
+        if computed.file_crc.is_none() {
+            let local = self.local_in(tx)?;
+            budget.check()?;
+            computed.file_crc = folded_in_with_budget(tx, id, &self.owner.stop, Some(budget), local.as_deref())?
+                .first()
+                .copied()
+                .map(FileCrc::key);
+        }
+        if probe.as_ref().and_then(|p| p.archive.as_ref()).is_some_and(|a| a.encrypted || a.headers_encrypted) {
+            let metadata = budget.one(
+                tx,
+                "select count(*),coalesce(sum(octet_length(name)),0)::bigint
+                 from par2_files where release_id=$1 and bound<>0 and complete<>0",
+                &[&id],
+            )?;
+            ensure!(
+                metadata.try_get::<_, i64>(0)? <= 10000 && metadata.try_get::<_, i64>(1)? <= 64 * 1024 * 1024,
+                "native volume keys exceed read admission"
+            );
+            let mut files = Vec::new();
+            for row in budget.rows(
+                tx,
+                "select name,size from par2_files where release_id=$1 and bound<>0 and complete<>0",
+                &[&id],
+            )? {
+                budget.check()?;
+                files.push((row.try_get::<_, String>(0)?, row.try_get::<_, i64>(1)?));
+            }
+            computed.volumes = crate::keys::volumes_text(&files)
+                .map(|text| crate::keys::as_key(crate::keys::digest8(text.as_bytes())));
+        }
+        budget.check()?;
+        let stored = budget.optional(tx, STORED_QUERY, &[&id])?.map(stored_key_row).transpose()?;
+        budget.check()?;
+        Ok(KeysSnapshot { salt, computed, stored })
     }
 }

@@ -164,3 +164,27 @@ fn contended_net_throughput() {
     }
     runtime.owner.close();
 }
+
+#[test]
+fn recent_bodies_reuse_only_complete_reads_of_the_same_release() {
+    let server =
+        mock::Server::new(vec![mock::post(1, r#""a.bin" yEnc (1/1)"#, 8192, mock::yenc_lined("a.bin", &[1; 8192]))]);
+    let mut provider = mock::mock(mock::spawn_server(server.clone()), "secret", CONNECTIONS, 1);
+    provider.compress = Some(false);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let fetcher = BodyFetcher::new(
+        Arc::new(Pool::new(&[provider])),
+        rt.handle().clone(),
+        Default::default(),
+        crate::config::PostprocessConfig { body_fetches_per_minute: 6000, ..Default::default() },
+        Default::default(),
+    );
+    let request = BodyRequest { message_id: "<msg1@mock>".into(), file: "a.bin".into(), max_bytes: None };
+    for (id, expected) in [(1, 1), (1, 1), (2, 2)] {
+        let release = ReleaseInfo { id, group: mock::GROUP.into(), size: 1 << 24, ..Default::default() };
+        let got =
+            fetcher.fetch(&release, &request, &mut 0, Instant::now() + Duration::from_secs(10), BackgroundRead::Capped);
+        assert_eq!(got.unwrap(), Got::Body(vec![1; 8192]));
+        assert_eq!(server.bodies_sent.load(Ordering::Relaxed), expected);
+    }
+}

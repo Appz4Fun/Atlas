@@ -574,6 +574,72 @@ mod tests {
     }
 
     #[test]
+    fn database_keys_use_the_visit_snapshot_while_the_owner_is_busy() {
+        use std::time::{Duration, Instant};
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        crate::pg::stage_queue_tests::push(&runtime);
+        let before = runtime.owner.reader_reads();
+        let id = StepReads::database(&runtime.owner, |reads| {
+            assert!(reads.snapshot.is_some());
+            let id: i64 = reads.read(|tx| Ok(tx.query_one("select id from releases", &[])?.get(0)))?;
+            let salt = reads.key_salt(None)?;
+            assert!(reads.stored_release_keys(id)?.is_none());
+            // A separately opened transaction would see the new key.
+            runtime.owner.with(|client| {
+                client.execute("insert into release_keys(release_id,video) values($1,99)", &[&id])?;
+                Ok(())
+            })?;
+            let (release, held) = held_owner(&runtime.owner);
+            let result = reads.keys_snapshot(id, Some(1), Some(salt), Instant::now() + Duration::from_secs(3));
+            release.send(()).unwrap();
+            held.join().unwrap()?;
+            let super::KeysRead::Complete(snapshot) = result? else { panic!("Keys waited behind the owner") };
+            assert!(snapshot.stored.is_none(), "the visit must see the original key state");
+            assert_eq!(snapshot.salt, salt);
+            Ok(id)
+        })
+        .unwrap();
+        assert_eq!(runtime.owner.reader_reads() - before, 1);
+        let next = StepReads::for_owner(&runtime.owner).unwrap();
+        assert_eq!(next.stored_release_keys(id).unwrap().unwrap().video, Some(99));
+        assert_eq!(runtime.owner.failure(), None);
+        runtime.owner.close();
+    }
+
+    #[test]
+    fn database_keys_defer_a_blocked_select_and_restore_the_visit() {
+        use std::time::{Duration, Instant};
+        let Some(schema) = crate::pg::testing::Schema::new() else { return };
+        let runtime = crate::pg::stage_queue_tests::runtime(&schema);
+        let mut blocker = schema.pool.get().unwrap();
+        let mut held = blocker.transaction().unwrap();
+        held.batch_execute("lock table release_probe in access exclusive mode").unwrap();
+        StepReads::database(&runtime.owner, |reads| {
+            assert!(reads.snapshot.is_some());
+            let timeout = || reads.read(|tx| Ok(tx.query_one("show statement_timeout", &[])?.get::<_, String>(0)));
+            let initial = timeout()?;
+            let salt = reads.key_salt(None)?;
+            let result = reads.keys_snapshot(1, Some(1), Some(salt), Instant::now() + Duration::from_millis(500))?;
+            held.rollback()?;
+            let super::KeysRead::Deferred(error) = result else { panic!("blocked Keys read must defer") };
+            assert!(error.is::<super::budget::LocalKeysDeadline>());
+            assert!(crate::pg::outage::is_statement_timeout(&error), "{error:#}");
+            assert_eq!(timeout()?, initial);
+            assert!(matches!(
+                reads.keys_snapshot(1, Some(1), Some(salt), Instant::now() + Duration::from_secs(3))?,
+                super::KeysRead::Complete(_)
+            ));
+            assert_eq!(timeout()?, initial);
+            Ok(())
+        })
+        .unwrap();
+        drop(blocker);
+        assert_eq!(runtime.owner.failure(), None);
+        runtime.owner.close();
+    }
+
+    #[test]
     #[ignore = "requires explicit isolated PostgreSQL and actual original-owner queue contention"]
     fn keys_deadline_expiring_in_owner_queue_defers_before_payload_reads() {
         use std::{

@@ -7,6 +7,8 @@ use nntp_rs::xover::container::NxvBlockView;
 use nntp_rs::xover::streamer::FieldCursor;
 use postgres::Client;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use crate::nxv_store::segment::{BlockMap, Entry, Snapshot};
 
@@ -36,6 +38,22 @@ pub(crate) struct Progress {
     pub complete: bool,
 }
 
+// Unlike the sequential NXV scan, each retained message digest can miss
+// a different B-tree leaf. Bound the number of those writes per owner turn
+// independently from the raw scan and byte limits. Only confirmed commits
+// tune the next page. A restart can discard this hint without losing progress.
+const MAX_RETAINED: usize = 512;
+const MIN_RETAINED: usize = 64;
+fn next_retained(limit: usize, inserted: usize, elapsed: Duration) -> usize {
+    if elapsed >= Duration::from_millis(100) {
+        (limit / 2).max(MIN_RETAINED)
+    } else if inserted == limit && elapsed < Duration::from_millis(25) {
+        (limit * 2).min(MAX_RETAINED)
+    } else {
+        limit
+    }
+}
+
 /// A verified immutable block prefix. Retaining one mapping and digest avoids
 /// rehashing the entire block at each database page boundary. Recreated files
 /// and a different manifest entry cannot reuse this verification.
@@ -44,6 +62,7 @@ pub(crate) struct VerifiedBlock {
     pub(crate) entry: Entry,
     map: BlockMap,
     digest: [u8; 32],
+    retained_limit: Cell<usize>,
 }
 impl VerifiedBlock {
     pub(crate) fn new(snapshot: &Snapshot, entry: Entry) -> Result<Self> {
@@ -53,7 +72,7 @@ impl VerifiedBlock {
         let digest = Sha256::digest(bytes).into();
         let view = NxvBlockView::from_mmap_slice(bytes).context("reading native linker source block")?;
         ensure!(view.verify_body(), "native linker source block checksum failed");
-        Ok(Self { identity: snapshot.identity, entry, map, digest })
+        Ok(Self { identity: snapshot.identity, entry, map, digest, retained_limit: Cell::new(MAX_RETAINED) })
     }
 }
 
@@ -79,6 +98,9 @@ pub(crate) fn stage_verified_bucket(
 ) -> Result<Progress> {
     ensure!(budget.rows > 0 && budget.bytes > 0, "native linker staging budget must be positive");
     ensure!(seg_span > 0, "native linker segment span must be positive");
+    let _stage = crate::metrics::span("linker.stage_page");
+    let started = Instant::now();
+    let limit = block.retained_limit.get();
     let entry = &block.entry;
     let view = NxvBlockView::from_mmap_slice(&block.map).context("reading verified native source block")?;
     let mut tx = super::linker::durable_transaction(client)?;
@@ -116,7 +138,7 @@ pub(crate) fn stage_verified_bucket(
     // The page's rows, inserted with one statement: one round trip a row held the owner session's transaction open
     // for the whole page, and on prod staging was its biggest user.
     let mut rows = StagedRows::default();
-    while read < budget.rows && retained_bytes < budget.bytes {
+    while read < budget.rows && retained_bytes < budget.bytes && rows.ordinal.len() < limit {
         let Some(r) = cursor.next_row() else {
             ended = true;
             break;
@@ -199,6 +221,7 @@ pub(crate) fn stage_verified_bucket(
     }
     tx.execute("update linker_source_blocks set scanned=$2,complete=$3 where id=$1", &[&id, &scanned, &ended])?;
     tx.commit()?;
+    block.retained_limit.set(next_retained(limit, rows.ordinal.len(), started.elapsed()));
     Ok(Progress { source: id, scanned, complete: ended })
 }
 
@@ -346,12 +369,23 @@ mod tests {
     }
 
     #[test]
+    fn slow_staging_yields_more_often_and_only_full_fast_pages_grow() {
+        let slow = Duration::from_millis(125);
+        assert_eq!(next_retained(MAX_RETAINED, MAX_RETAINED, slow), MAX_RETAINED / 2);
+        assert_eq!(next_retained(MIN_RETAINED, MIN_RETAINED, slow), MIN_RETAINED);
+        assert_eq!(next_retained(128, 127, Duration::ZERO), 128);
+        assert_eq!(next_retained(128, 128, Duration::ZERO), 256);
+        assert_eq!(next_retained(128, 128, Duration::from_millis(50)), 128);
+        assert_eq!(next_retained(MAX_RETAINED, MAX_RETAINED, Duration::ZERO), MAX_RETAINED);
+    }
+
+    #[test]
     fn source_scan_batches_mixed_headers_and_resumes_at_byte_boundary() {
         let Some(schema) = crate::pg::testing::Schema::new() else { return };
         let dir = tempfile::tempdir().unwrap();
         let day = parse_day_name("2026-11-08").unwrap();
         let (seg, _) = Segment::open(dir.path(), day).unwrap();
-        let rows: Vec<_> = (1..=1024).map(|n| {
+        let rows: Vec<_> = (1..=2048).map(|n| {
             let id=format!("{:032x}",n);
             let subject=if n%2==0 {"[1/1] - \"file.part01.rar\" yEnc (1/3)".to_string()}else{id.clone()};
             format!("{n}\t{subject}\tposter@example.invalid\tSun, 08 Nov 2026 10:00:00 +0000\t<{id}@example.invalid>\t\t700000\t5000").into_bytes()
@@ -372,15 +406,21 @@ mod tests {
         let first = page(&mut client, Budget { bytes: 1, ..scan });
         assert_eq!(first.scanned, 1);
         assert!(!first.complete);
+        // Dense pages must yield to indexing and post-processing before
+        // completing the block even when retained bytes fit in one page.
+        let middle = page(&mut client, scan);
+        assert_eq!(middle.source, first.source);
+        assert!(!middle.complete);
+        assert_eq!(middle.scanned, 1025);
         let last = page(&mut client, scan);
         assert_eq!(last.source, first.source);
-        assert_eq!(last.scanned, 1024);
+        assert_eq!(last.scanned, 2048);
         assert!(last.complete);
         let count: i64 = client
             .query_one("select count(*) from linker_staged_rows where source=$1", &[&first.source])
             .unwrap()
             .get(0);
-        assert_eq!(count, 512);
+        assert_eq!(count, 1024);
     }
 
     #[test]

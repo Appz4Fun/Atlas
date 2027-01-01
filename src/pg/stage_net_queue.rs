@@ -110,13 +110,20 @@ impl Queue {
         self.owner.with(|client| {
             let mut tx=client.transaction()?;crate::pg::history_gate::native(&mut tx)?;
             let Some(release)=tx.query_opt("select native_work_revision from releases where id=$1 for update",&[&claim.id])? else {tx.commit()?;return Ok(NetBegin::Gone)};
-            let Some(row)=tx.query_opt("select native_net_token,native_net_until,native_net_epoch,native_net_operation_id,native_net_serial,native_net_revision,rerun_gen,net_attempts,native_net_rerun from pp_state where release_id=$1 for update",&[&claim.id])? else {tx.commit()?;return Ok(NetBegin::LeaseLost)};
+            let Some(row)=tx.query_opt("select native_net_token,native_net_until,native_net_epoch,native_net_operation_id,native_net_serial,native_net_revision,rerun_gen,net_attempts,native_net_rerun,native_net_before from pp_state where release_id=$1 for update",&[&claim.id])? else {tx.commit()?;return Ok(NetBegin::LeaseLost)};
             if row.try_get::<_,Option<i64>>(0)?!=Some(claim.token) || row.try_get::<_,Option<i64>>(1)?!=Some(claim.until) || claim.until<=now || row.try_get::<_,Option<Vec<u8>>>(2)?.as_deref()!=Some(&self.epoch[..]) {
                 tx.commit()?;return Ok(NetBegin::LeaseLost)
             }
             let current=row.try_get::<_,Option<Vec<u8>>>(3)?.as_deref()==Some(&claim.operation[..]) && row.try_get::<_,i64>(4)?==claim.serial
                 && row.try_get::<_,Option<i64>>(5)?==Some(claim.revision) && row.try_get::<_,i64>(6)?==claim.rerun && row.try_get::<_,Option<i64>>(8)?==Some(claim.rerun) && release.try_get::<_,i64>(0)?==claim.revision;
             if !current {clear_claim(&mut tx,claim,now)?;tx.commit()?;return Ok(NetBegin::Superseded)}
+            // Each step rechecks the lease and revision. A crash loses the whole
+            // uncommitted visit, so charge a single interruption per lease.
+            if let Some(attempts)=row.try_get::<_,Option<i64>>(9)? {
+                if self.owner.stop.load(std::sync::atomic::Ordering::Acquire) {return Err(crate::pg::outage::AttemptEnded.into())}
+                tx.commit()?;
+                return Ok(NetBegin::Started {attempts});
+            }
             let attempts:i64=row.try_get(7)?;
             ensure!(attempts>=0,"native NET attempt count is invalid");
             tx.execute("update pp_state set native_net_before=coalesce(native_net_before,net_attempts),net_attempts=net_attempts+1,net_next_at=$2 where release_id=$1",&[&claim.id,&next])?;

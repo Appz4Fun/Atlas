@@ -73,6 +73,11 @@ pub struct Server {
     pub stalled: AtomicUsize,
     /// connections ever accepted
     pub accepted: AtomicUsize,
+    /// Background commands including misses and errors
+    pub stat_requests: AtomicUsize,
+    pub head_requests: AtomicUsize,
+    pub article_requests: AtomicUsize,
+    pub body_requests: AtomicUsize,
     /// BODYs answered with the article, and how long each takes
     pub bodies_sent: AtomicUsize,
     /// ARTICLEs answered with the article
@@ -138,6 +143,10 @@ impl Server {
             stalls_left: AtomicUsize::new(0),
             stalled: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
+            stat_requests: AtomicUsize::new(0),
+            head_requests: AtomicUsize::new(0),
+            article_requests: AtomicUsize::new(0),
+            body_requests: AtomicUsize::new(0),
             bodies_sent: AtomicUsize::new(0),
             articles_sent: AtomicUsize::new(0),
             heads_sent: AtomicUsize::new(0),
@@ -272,9 +281,20 @@ pub fn serve(stream: TcpStream, state: &Server, over_limit: bool) {
         let cmd = line.trim_end().to_string();
         line.clear();
         let (verb, arg) = cmd.split_once(' ').unwrap_or((&cmd, ""));
+        let verb = verb.to_ascii_uppercase();
+        let counter = match verb.as_str() {
+            "BODY" => Some(&state.body_requests),
+            "ARTICLE" => Some(&state.article_requests),
+            "STAT" => Some(&state.stat_requests),
+            "HEAD" => Some(&state.head_requests),
+            _ => None,
+        };
+        if let Some(counter) = counter {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
         let posts_lock = || state.posts.lock().unwrap();
 
-        match verb.to_uppercase().as_str() {
+        match verb.as_str() {
             "AUTHINFO" if arg.starts_with("USER") => send(&mut out, b"381 more"),
             "AUTHINFO" if over_limit => {
                 state.refused.fetch_add(1, Ordering::SeqCst);
