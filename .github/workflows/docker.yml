@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: [self-hosted, home-linux]
+    runs-on: [self-hosted, home-linux-any]
     steps:
       - uses: actions/checkout@v4
 

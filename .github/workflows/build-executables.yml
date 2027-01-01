@@ -55,7 +55,7 @@ jobs:
           - os: macos-latest
             suffix: ""
             artifact: atlas-macos
-    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.select-macos-runner.outputs.runs_on || '["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux"]') }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(needs.select-macos-runner.outputs.runs_on || '["self-hosted","macOS","ARM64","macos-latest"]') || fromJSON('["self-hosted","home-linux-any"]') }}
     steps:
       # tests/privacy_guardrails.rs reads the commit history
       - uses: actions/checkout@v4
