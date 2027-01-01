@@ -778,7 +778,7 @@ fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> Option<[u8; 32]> 
 }
 
 /// `version, flags, kdf, salt, [iv,] check`. A check is only there with flag 1, and its sum has to be right.
-fn password_check(body: &[u8], has_iv: bool) -> Option<PasswordCheck> {
+pub fn password_check(body: &[u8], has_iv: bool) -> Option<PasswordCheck> {
     use sha2::Digest;
     let mut p = 0usize;
     let _version = vint(body, &mut p)?;
@@ -846,7 +846,7 @@ fn encrypted_record(area: &[u8]) -> bool {
 }
 
 /// Parses `(kdf, salt, iv)` from a RAR5 encryption header (`has_iv = false`) or file crypt record (`has_iv = true`).
-pub(crate) fn crypt_kdf_salt_iv(body: &[u8], has_iv: bool) -> Option<(u8, [u8; 16], Option<[u8; 16]>)> {
+pub fn crypt_kdf_salt_iv(body: &[u8], has_iv: bool) -> Option<(u8, [u8; 16], Option<[u8; 16]>)> {
     let mut p = 0usize;
     let version = vint(body, &mut p)?;
     if version != 0 {
@@ -865,7 +865,7 @@ pub(crate) fn crypt_kdf_salt_iv(body: &[u8], has_iv: bool) -> Option<(u8, [u8; 1
 pub type Rar5CryptParams = (u8, [u8; 16], [u8; 16], Option<PasswordCheck>);
 
 /// Extracts `(kdf, salt, iv, check)` from a RAR5 file block's extra area (record type 1).
-pub(crate) fn rar5_record_params(area: &[u8]) -> Option<Rar5CryptParams> {
+pub fn rar5_record_params(area: &[u8]) -> Option<Rar5CryptParams> {
     let mut p = 0usize;
     while p < area.len() {
         let size = usize::try_from(vint(area, &mut p)?).ok().filter(|s| *s > 0)?;
@@ -883,12 +883,7 @@ pub(crate) fn rar5_record_params(area: &[u8]) -> Option<Rar5CryptParams> {
 }
 
 /// Derives RAR5's 32-byte AES-256 key, verifying `check` in the same PBKDF2 pass when present.
-pub(crate) fn derive_rar5_key(
-    password: &str,
-    kdf: u8,
-    salt: &[u8; 16],
-    check: Option<PasswordCheck>,
-) -> Option<[u8; 32]> {
+pub fn derive_rar5_key(password: &str, kdf: u8, salt: &[u8; 16], check: Option<PasswordCheck>) -> Option<[u8; 32]> {
     if kdf > MAX_KDF {
         return None;
     }
@@ -908,7 +903,8 @@ fn sha256_first4(data: &[u8]) -> [u8; 4] {
 
 /// Decrypts one RAR5 `-hp` encrypted block header at `pos` (where the 16-byte IV sits).
 /// Returns `Ok(Some((16 + enc_hdr_len, inner_header_bytes)))`, `Ok(None)` on truncation, or `Err(())` on CRC/format failure.
-pub(crate) fn decrypt_rar5_header(data: &[u8], pos: usize, key: &[u8; 32]) -> Result<Option<(usize, Vec<u8>)>, ()> {
+#[allow(clippy::result_unit_err)]
+pub fn decrypt_rar5_header(data: &[u8], pos: usize, key: &[u8; 32]) -> Result<Option<(usize, Vec<u8>)>, ()> {
     let Some(first_end) = pos.checked_add(32) else { return Ok(None) };
     let (Some(iv_slice), Some(first_ct)) = (data.get(pos..pos + 16), data.get(pos + 16..first_end)) else {
         return Ok(None);
@@ -952,6 +948,460 @@ pub(crate) fn decrypt_rar5_header(data: &[u8], pos: usize, key: &[u8; 32]) -> Re
     }
     let Some(inner) = body.get(size_len..) else { return Err(()) };
     Ok(Some((total_hdr, inner.to_vec())))
+}
+
+const MAX_RAR5_KDF_DERIVATIONS: usize = 8;
+
+/// Ciphertext read window needed to seek-decrypt a byte range within an encrypted RAR5 member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rar5CipherWindow {
+    /// Absolute byte offset in the volume where the required ciphertext slice starts.
+    pub volume_offset: u64,
+    /// Number of ciphertext bytes to read (always a multiple of 16; 0 when `plain_len == 0`).
+    pub cipher_len: usize,
+    /// Byte offset (`0..16`) inside the decrypted plaintext blocks where the requested slice begins.
+    pub trim_start: usize,
+    /// Requested plaintext byte count.
+    pub plain_len: usize,
+    /// `true` when the first 16 bytes of the read window are the preceding ciphertext block (`C_{i-1}`).
+    pub includes_prev_block: bool,
+}
+
+/// Layout and per-file encryption parameters for one RAR5 member in a volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rar5Member {
+    /// Normalized member path/name within the archive.
+    pub name: String,
+    /// Absolute offset in the volume where this member's packed/ciphertext data begins.
+    pub data_start: u64,
+    /// Packed/ciphertext byte length in this volume.
+    pub packed_len: u64,
+    /// Unpacked file length when known (`file_flags & 8 == 0`).
+    pub unpacked_len: Option<u64>,
+    /// RAR5 compression method (`0` = stored).
+    pub method: u8,
+    /// Block header flag `0x08`: data continues from the previous volume.
+    pub split_before: bool,
+    /// Block header flag `0x10`: data continues in the next volume.
+    pub split_after: bool,
+    /// Per-file 16-byte AES-CBC IV from extra record type 1, or `None` when unencrypted.
+    pub iv: Option<[u8; 16]>,
+    /// PBKDF2 work-factor exponent from extra record type 1.
+    pub kdf: Option<u8>,
+    /// PBKDF2 16-byte salt from extra record type 1.
+    pub salt: Option<[u8; 16]>,
+    /// Optional RAR5 password verification check from extra record type 1.
+    pub password_check: Option<PasswordCheck>,
+}
+
+impl Rar5Member {
+    pub fn is_encrypted(&self) -> bool {
+        self.iv.is_some()
+    }
+
+    pub fn is_stored(&self) -> bool {
+        self.method == 0
+    }
+
+    /// Plaintext byte length readable from this single volume slice.
+    pub fn readable_len(&self) -> u64 {
+        if !self.split_before && !self.split_after && self.method == 0 {
+            self.unpacked_len.map_or(self.packed_len, |u| u.min(self.packed_len))
+        } else {
+            self.packed_len
+        }
+    }
+
+    /// Computes the aligned AES-CBC ciphertext window covering member-relative `offset..offset + len`.
+    pub fn cipher_window(&self, offset: u64, len: usize) -> Option<Rar5CipherWindow> {
+        self.iv?;
+        if !self.packed_len.is_multiple_of(16) {
+            return None;
+        }
+        let max_len = self.readable_len();
+        if len == 0 {
+            if offset > max_len {
+                return None;
+            }
+            return Some(Rar5CipherWindow {
+                volume_offset: self.data_start.checked_add(offset)?,
+                cipher_len: 0,
+                trim_start: 0,
+                plain_len: 0,
+                includes_prev_block: false,
+            });
+        }
+        let end = offset.checked_add(len as u64)?;
+        if end > max_len {
+            return None;
+        }
+        let first_block = offset / 16;
+        let end_block = end.div_ceil(16);
+        if end_block.checked_mul(16)? > self.packed_len {
+            return None;
+        }
+        let includes_prev_block = first_block > 0;
+        let read_start_block = if includes_prev_block { first_block - 1 } else { 0 };
+        let volume_offset = self.data_start.checked_add(read_start_block.checked_mul(16)?)?;
+        let cipher_len = usize::try_from(end_block.checked_sub(read_start_block)?.checked_mul(16)?).ok()?;
+        let trim_start = (offset % 16) as usize;
+        Some(Rar5CipherWindow { volume_offset, cipher_len, trim_start, plain_len: len, includes_prev_block })
+    }
+}
+
+#[derive(Clone)]
+struct DerivedRar5Key {
+    kdf: u8,
+    salt: [u8; 16],
+    check: Option<[u8; 8]>,
+    key: [u8; 32],
+}
+
+/// Streaming-friendly RAR5 header layout and cached AES-256-CBC decryption state.
+#[derive(Clone)]
+pub struct Rar5Crypt {
+    header_key: Option<[u8; 32]>,
+    keys: Vec<DerivedRar5Key>,
+    members: Vec<Rar5Member>,
+    pub headers_encrypted: bool,
+    pub password_check: Option<PasswordCheck>,
+    pub complete: bool,
+    pub damaged: bool,
+}
+
+impl std::fmt::Debug for Rar5Crypt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rar5Crypt")
+            .field("header_key_present", &self.header_key.is_some())
+            .field("derived_keys", &self.keys.len())
+            .field("members", &self.members)
+            .field("headers_encrypted", &self.headers_encrypted)
+            .field("password_check", &self.password_check)
+            .field("complete", &self.complete)
+            .field("damaged", &self.damaged)
+            .finish()
+    }
+}
+
+struct FailedRar5Kdf {
+    kdf: u8,
+    salt: [u8; 16],
+    check: Option<[u8; 8]>,
+}
+
+struct Rar5KdfCache {
+    keys: Vec<DerivedRar5Key>,
+    failed: Vec<FailedRar5Kdf>,
+    attempts: usize,
+}
+
+impl Rar5KdfCache {
+    fn new() -> Self {
+        Self { keys: Vec::new(), failed: Vec::new(), attempts: 0 }
+    }
+}
+
+fn derive_cached_key<F>(
+    cache: &mut Rar5KdfCache,
+    password: &str,
+    kdf: u8,
+    salt: [u8; 16],
+    check: Option<PasswordCheck>,
+    derive_fn: &mut F,
+) -> Option<[u8; 32]>
+where
+    F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+{
+    let want_check = check.map(|c| c.check);
+    if cache.failed.iter().any(|f| f.kdf == kdf && f.salt == salt && (want_check.is_none() || f.check == want_check)) {
+        return None;
+    }
+    if let Some(existing) =
+        cache.keys.iter().find(|e| e.kdf == kdf && e.salt == salt && (want_check.is_none() || e.check == want_check))
+    {
+        return Some(existing.key);
+    }
+    if cache.attempts >= MAX_RAR5_KDF_DERIVATIONS {
+        return None;
+    }
+    cache.attempts += 1;
+    let Some(key) = derive_fn(password, kdf, &salt, check) else {
+        if !cache.failed.iter().any(|f| f.kdf == kdf && f.salt == salt && f.check == want_check) {
+            cache.failed.push(FailedRar5Kdf { kdf, salt, check: want_check });
+        }
+        return None;
+    };
+    if let Some(chk) = want_check
+        && let Some(existing) = cache.keys.iter_mut().find(|e| e.kdf == kdf && e.salt == salt && e.check.is_none())
+    {
+        existing.check = Some(chk);
+        existing.key = key;
+        return Some(key);
+    }
+    cache.keys.push(DerivedRar5Key { kdf, salt, check: want_check, key });
+    Some(key)
+}
+
+impl Rar5Crypt {
+    /// Parses RAR5 headers (including `-hp` encrypted headers when `password` matches), collecting member offsets,
+    /// per-file IVs, and derived key material. Works on complete volumes or header-only volume prefixes.
+    pub fn parse(data: &[u8], password: Option<&str>) -> Option<Self> {
+        Self::parse_with_derive(data, password, derive_rar5_key)
+    }
+
+    fn parse_with_derive<F>(data: &[u8], password: Option<&str>, mut derive_fn: F) -> Option<Self>
+    where
+        F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+    {
+        if !data.starts_with(MARK5) {
+            return None;
+        }
+        let mut out = Rar5Crypt {
+            header_key: None,
+            keys: Vec::new(),
+            members: Vec::new(),
+            headers_encrypted: false,
+            password_check: None,
+            complete: false,
+            damaged: false,
+        };
+        let mut cache = Rar5KdfCache::new();
+        let mut pos = MARK5.len();
+        for _ in 0..MAX_BLOCKS {
+            let (hdr_bytes, inner) = if let Some(key) = &out.header_key {
+                match decrypt_rar5_header(data, pos, key) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => break,
+                    Err(()) => {
+                        if out.password_check.is_some() {
+                            out.damaged = true;
+                        }
+                        if out.members.is_empty() && out.password_check.is_none() {
+                            out.header_key = None;
+                            cache.keys.clear();
+                        }
+                        break;
+                    }
+                }
+            } else {
+                let Some(rest) = data.get(pos..).filter(|rest| rest.len() >= 4) else { break };
+                let (mut size, mut size_len) = (0usize, 0usize);
+                loop {
+                    let Some(byte) = rest.get(4 + size_len).copied() else {
+                        out.keys = cache.keys;
+                        return Some(out);
+                    };
+                    size |= usize::from(byte & 0x7f) << (7 * size_len);
+                    size_len += 1;
+                    if byte & 0x80 == 0 {
+                        break;
+                    }
+                    if size_len == 3 {
+                        out.damaged = true;
+                        out.keys = cache.keys;
+                        return Some(out);
+                    }
+                }
+                if size == 0 {
+                    out.damaged = true;
+                    break;
+                }
+                let Some(hdr_bytes) = (4usize + size_len).checked_add(size) else {
+                    out.damaged = true;
+                    break;
+                };
+                let Some(body) = rest.get(4..hdr_bytes) else { break };
+                if le32(rest, 0) != Some(crc32(body)) {
+                    out.damaged = true;
+                    break;
+                }
+                let Some(inner) = body.get(size_len..) else {
+                    out.damaged = true;
+                    break;
+                };
+                (hdr_bytes, inner.to_vec())
+            };
+
+            let Some(data_start) = (pos as u64).checked_add(hdr_bytes as u64) else { break };
+            let Some(block_data) =
+                Self::parse_block(&mut out, &inner, password, data_start, &mut cache, &mut derive_fn)
+            else {
+                out.damaged = true;
+                break;
+            };
+            if out.complete
+                || (out.headers_encrypted && out.header_key.is_none())
+                || out.members.len() >= super::MAX_ENTRIES
+            {
+                break;
+            }
+            let next = data_start.saturating_add(block_data);
+            match usize::try_from(next).ok().filter(|n| *n <= data.len()) {
+                Some(n) => pos = n,
+                None => break,
+            }
+        }
+        out.keys = cache.keys;
+        Some(out)
+    }
+
+    fn parse_block<F>(
+        out: &mut Rar5Crypt,
+        inner: &[u8],
+        password: Option<&str>,
+        data_start: u64,
+        cache: &mut Rar5KdfCache,
+        derive_fn: &mut F,
+    ) -> Option<u64>
+    where
+        F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+    {
+        let mut p = 0usize;
+        let ty = vint(inner, &mut p)?;
+        let flags = vint(inner, &mut p)?;
+        let extra = if flags & 1 != 0 { usize::try_from(vint(inner, &mut p)?).ok()? } else { 0 };
+        let data_size = if flags & 2 != 0 { vint(inner, &mut p)? } else { 0 };
+        let end = inner.len().checked_sub(extra)?;
+        if end < p {
+            return None;
+        }
+        match ty {
+            1 => {
+                let _main = vint(inner, &mut p)?;
+            }
+            4 => {
+                out.headers_encrypted = true;
+                let body = inner.get(p..end)?;
+                let check = password_check(body, false);
+                out.password_check = check.or(out.password_check);
+                if out.header_key.is_none()
+                    && let Some(pw) = password.filter(|pw| !pw.is_empty())
+                    && let Some((kdf, salt, _)) = crypt_kdf_salt_iv(body, false)
+                {
+                    out.header_key = derive_cached_key(cache, pw, kdf, salt, check, derive_fn);
+                }
+            }
+            5 => out.complete = true,
+            2 | 3 => {
+                let file_flags = vint(inner, &mut p)?;
+                let unpacked = vint(inner, &mut p)?;
+                let _attributes = vint(inner, &mut p)?;
+                if file_flags & 2 != 0 {
+                    p = p.checked_add(4)?;
+                }
+                if file_flags & 4 != 0 {
+                    p = p.checked_add(4)?;
+                }
+                let compression = vint(inner, &mut p)?;
+                let _host = vint(inner, &mut p)?;
+                let name_len = usize::try_from(vint(inner, &mut p)?).ok()?;
+                let name_end = p.checked_add(name_len)?;
+                if name_end > end {
+                    return None;
+                }
+                let name_bytes = inner.get(p..name_end)?;
+                if ty == 2 {
+                    let area = inner.get(end..)?;
+                    let crypt_params = rar5_record_params(area);
+                    let mut iv = None;
+                    let mut kdf = None;
+                    let mut salt = None;
+                    let mut rec_check = None;
+                    if let Some((k, s, file_iv, chk)) = crypt_params {
+                        iv = Some(file_iv);
+                        kdf = Some(k);
+                        salt = Some(s);
+                        rec_check = chk;
+                        out.password_check = out.password_check.or(chk);
+                        if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
+                            let _ = derive_cached_key(cache, pw, k, s, chk, derive_fn);
+                        }
+                    }
+                    if file_flags & 1 == 0 && out.members.len() < super::MAX_ENTRIES {
+                        let raw = String::from_utf8_lossy(name_bytes).into_owned();
+                        let name = super::names::clean_name(&raw).unwrap_or(raw);
+                        out.members.push(Rar5Member {
+                            name,
+                            data_start,
+                            packed_len: data_size,
+                            unpacked_len: (file_flags & 8 == 0).then_some(unpacked),
+                            method: ((compression >> 7) & 7) as u8,
+                            split_before: flags & 0x08 != 0,
+                            split_after: flags & 0x10 != 0,
+                            iv,
+                            kdf,
+                            salt,
+                            password_check: rec_check,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(data_size)
+    }
+
+    pub fn members(&self) -> &[Rar5Member] {
+        &self.members
+    }
+
+    pub fn member(&self, name: &str) -> Option<&Rar5Member> {
+        if let Some(found) = self.members.iter().find(|m| m.name == name) {
+            return Some(found);
+        }
+        let cleaned = super::names::clean_name(name)?;
+        self.members.iter().find(|m| m.name == cleaned)
+    }
+
+    pub fn header_key(&self) -> Option<&[u8; 32]> {
+        self.header_key.as_ref()
+    }
+
+    pub fn member_key(&self, member: &Rar5Member) -> Option<&[u8; 32]> {
+        let kdf = member.kdf?;
+        let salt = member.salt?;
+        let want_check = member.password_check.map(|c| c.check);
+        self.keys
+            .iter()
+            .find(|e| e.kdf == kdf && e.salt == salt && (want_check.is_none() || e.check == want_check))
+            .map(|e| &e.key)
+    }
+
+    /// Decrypts a caller-supplied ciphertext slice described by [`Rar5Member::cipher_window`].
+    pub fn decrypt_window(&self, member: &Rar5Member, window: Rar5CipherWindow, cipher: &[u8]) -> Option<Vec<u8>> {
+        let key = self.member_key(member)?;
+        let member_iv = member.iv?;
+        if window.plain_len == 0 {
+            return (window.cipher_len == 0 && cipher.is_empty()).then(Vec::new);
+        }
+        if cipher.len() != window.cipher_len || !window.cipher_len.is_multiple_of(16) || window.trim_start >= 16 {
+            return None;
+        }
+        let plain = if window.includes_prev_block {
+            if cipher.len() < 32 {
+                return None;
+            }
+            let iv: [u8; 16] = cipher.get(..16)?.try_into().ok()?;
+            let ct = cipher.get(16..)?;
+            super::aes::decrypt_cbc(key, &iv, ct)?
+        } else {
+            if cipher.len() < 16 {
+                return None;
+            }
+            super::aes::decrypt_cbc(key, &member_iv, cipher)?
+        };
+        let end = window.trim_start.checked_add(window.plain_len)?;
+        plain.get(window.trim_start..end).map(|s| s.to_vec())
+    }
+
+    /// Seek-decrypts `len` plaintext bytes from `member` at member-relative `offset` inside full-volume `data`.
+    pub fn decrypt_at(&self, data: &[u8], member: &Rar5Member, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let window = member.cipher_window(offset, len)?;
+        let start = usize::try_from(window.volume_offset).ok()?;
+        let end = start.checked_add(window.cipher_len)?;
+        let cipher = data.get(start..end)?;
+        self.decrypt_window(member, window, cipher)
+    }
 }
 
 /// RAR3 / RAR4 key and IV derivation (`SetKey30`: 262,144 SHA-1 rounds over UTF-16LE password + 8-byte salt).
@@ -1008,15 +1458,19 @@ mod zipfast_header_tests {
     const KEY: [u8; 32] = [0x11; 32];
     const IV: [u8; 16] = [0x22; 16];
 
-    fn encrypted_header(inner: &[u8]) -> Vec<u8> {
+    fn encrypted_header_with(inner: &[u8], key: &[u8; 32], iv: &[u8; 16]) -> Vec<u8> {
         let mut body = super::super::testkit::vint(inner.len() as u64);
         body.extend_from_slice(inner);
         let mut plain = crc32fast::hash(&body).to_le_bytes().to_vec();
         plain.extend(body);
         plain.resize(plain.len().next_multiple_of(16), 0);
-        let mut wire = IV.to_vec();
-        wire.extend(zipfast::crypto::encrypt_cbc(&KEY, &IV, &plain).unwrap());
+        let mut wire = iv.to_vec();
+        wire.extend(zipfast::crypto::encrypt_cbc(key, iv, &plain).unwrap());
         wire
+    }
+
+    fn encrypted_header(inner: &[u8]) -> Vec<u8> {
+        encrypted_header_with(inner, &KEY, &IV)
     }
 
     #[test]
@@ -1108,5 +1562,280 @@ mod zipfast_header_tests {
         assert_eq!(listing.files.len(), 1);
         assert_eq!(listing.files[0].name, "movie.mkv");
         assert_eq!(listing.files[0].size, Some(3));
+    }
+
+    fn rar5_check_for(password: &str, kdf: u8, salt: &[u8; 16]) -> PasswordCheck {
+        let hash = pbkdf2_sha256(password.as_bytes(), salt, (1u32 << kdf) + 32).unwrap();
+        let mut check = [0u8; 8];
+        for (i, b) in hash.iter().enumerate() {
+            check[i % 8] ^= b;
+        }
+        PasswordCheck::new(kdf, *salt, check)
+    }
+
+    fn rar5_crypt_header_with(kdf: u8, salt: &[u8; 16], check: Option<PasswordCheck>) -> Vec<u8> {
+        use super::super::testkit::r5_block;
+
+        let mut fields = vec![0u8, u8::from(check.is_some()), kdf];
+        fields.extend_from_slice(salt);
+        if let Some(c) = check {
+            fields.extend_from_slice(&c.check);
+            fields.extend_from_slice(&sha256_first4(&c.check));
+        }
+        r5_block(4, &fields, &[], None)
+    }
+
+    fn rar5_crypt_record_with(kdf: u8, salt: &[u8; 16], iv: &[u8; 16], check: Option<PasswordCheck>) -> Vec<u8> {
+        use super::super::testkit::vint;
+
+        let mut b = vec![1u8, 0, u8::from(check.is_some()), kdf];
+        b.extend_from_slice(salt);
+        b.extend_from_slice(iv);
+        if let Some(c) = check {
+            b.extend_from_slice(&c.check);
+            b.extend_from_slice(&sha256_first4(&c.check));
+        }
+        [vint(b.len() as u64), b].concat()
+    }
+
+    fn rar5_encrypted_file_block(
+        name: &[u8],
+        plaintext: &[u8],
+        key: &[u8; 32],
+        kdf: u8,
+        salt: &[u8; 16],
+        iv: &[u8; 16],
+        check: Option<PasswordCheck>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        use super::super::testkit::{r5_block, r5_file_fields};
+
+        let mut padded = plaintext.to_vec();
+        if !padded.len().is_multiple_of(16) {
+            let rem = padded.len() % 16;
+            padded.resize(padded.len() + (16 - rem), 0xa7);
+        }
+        let cipher = zipfast::crypto::encrypt_cbc(key, iv, &padded).unwrap();
+        let fields = r5_file_fields(0, name, plaintext.len() as u64);
+        let extra = rar5_crypt_record_with(kdf, salt, iv, check);
+        let header_only = r5_block(2, &fields, &extra, None);
+        // Replace empty data flag with data_size = cipher.len(), without touching r5_block data embedding yet:
+        let _ = header_only;
+        let wire = r5_block(2, &fields, &extra, Some(&cipher));
+        (wire, cipher)
+    }
+
+    #[test]
+    fn rar5_crypt_hp_seek_and_header_key_reuse() {
+        let pw = "hunter2";
+        let kdf = 1u8;
+        let salt = [0x42; 16];
+        let iv = [0x24; 16];
+        let hdr_iv = [0x55; 16];
+        let check = rar5_check_for(pw, kdf, &salt);
+        let key = derive_rar5_key(pw, kdf, &salt, Some(check)).unwrap();
+
+        let plaintext: Vec<u8> = (0u8..85).map(|i| i.wrapping_mul(3).wrapping_add(7)).collect();
+        let (_file_block, cipher) =
+            rar5_encrypted_file_block(b"dir\\movie.mkv", &plaintext, &key, kdf, &salt, &iv, Some(check));
+        let mut inner_file = Vec::new();
+        {
+            use super::super::testkit::r5_file_fields;
+            let fields = r5_file_fields(0, b"dir\\movie.mkv", plaintext.len() as u64);
+            let extra = rar5_crypt_record_with(kdf, &salt, &iv, Some(check));
+            inner_file.extend(super::super::testkit::vint(2));
+            inner_file.extend(super::super::testkit::vint(3)); // extra + data flags
+            inner_file.extend(super::super::testkit::vint(extra.len() as u64));
+            inner_file.extend(super::super::testkit::vint(cipher.len() as u64));
+            inner_file.extend(fields);
+            inner_file.extend(extra);
+        }
+
+        // Build inner payloads properly for main (ty=1), file (ty=2), end (ty=5).
+        let enc_main_inner =
+            [&super::super::testkit::vint(1)[..], &super::super::testkit::vint(0), &super::super::testkit::vint(0)]
+                .concat();
+        let enc_end_inner =
+            [&super::super::testkit::vint(5)[..], &super::super::testkit::vint(0), &super::super::testkit::vint(0)]
+                .concat();
+
+        let mut volume = super::super::testkit::R5_MARK.to_vec();
+        volume.extend(rar5_crypt_header_with(kdf, &salt, Some(check)));
+        volume.extend(encrypted_header_with(&enc_main_inner, &key, &hdr_iv));
+        volume.extend(encrypted_header_with(&inner_file, &key, &hdr_iv));
+        let expected_data_start = volume.len() as u64;
+        volume.extend(&cipher);
+        volume.extend(encrypted_header_with(&enc_end_inner, &key, &hdr_iv));
+
+        let listing = list5_with_password(&volume, Some(pw));
+        assert!(listing.complete && listing.headers_encrypted && listing.files.len() == 1);
+
+        let crypt = Rar5Crypt::parse(&volume, Some(pw)).unwrap();
+        assert!(crypt.headers_encrypted);
+        assert!(crypt.complete);
+        assert!(!crypt.damaged);
+        assert_eq!(crypt.keys.len(), 1);
+        assert_eq!(crypt.header_key(), Some(&key));
+        assert_eq!(crypt.members().len(), 1);
+
+        let member = crypt.member("dir\\movie.mkv").unwrap();
+        assert_eq!(member.name, "dir/movie.mkv");
+        assert_eq!(member.data_start, expected_data_start);
+        assert_eq!(member.packed_len, 96);
+        assert_eq!(member.unpacked_len, Some(85));
+        assert!(member.is_encrypted() && member.is_stored());
+        assert_eq!(member.readable_len(), 85);
+        assert_eq!(crypt.member_key(member), Some(&key));
+
+        // Offset 0 full read
+        assert_eq!(crypt.decrypt_at(&volume, member, 0, plaintext.len()).as_deref(), Some(plaintext.as_slice()));
+        // Unaligned read within first block + spanning second block
+        assert_eq!(crypt.decrypt_at(&volume, member, 5, 20).as_deref(), Some(&plaintext[5..25]));
+        // Block-aligned read >= 16 uses C_{i-1} as IV
+        let w_aligned = member.cipher_window(16, 32).unwrap();
+        assert!(w_aligned.includes_prev_block);
+        assert_eq!(w_aligned.volume_offset, expected_data_start);
+        assert_eq!(w_aligned.cipher_len, 48);
+        assert_eq!(crypt.decrypt_at(&volume, member, 16, 32).as_deref(), Some(&plaintext[16..48]));
+        // Deep seek: blocks 2..4 never read block 0
+        let w_deep = member.cipher_window(37, 18).unwrap();
+        assert!(w_deep.includes_prev_block);
+        assert_eq!(w_deep.volume_offset, expected_data_start + 16);
+        assert_eq!(w_deep.cipher_len, 48);
+        assert_eq!(w_deep.trim_start, 5);
+        assert_eq!(crypt.decrypt_at(&volume, member, 37, 18).as_deref(), Some(&plaintext[37..55]));
+        // Zero-length read
+        assert_eq!(crypt.decrypt_at(&volume, member, 85, 0), Some(Vec::new()));
+
+        // Debug must redact keys
+        let dbg = format!("{crypt:?}");
+        let hex_key: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!dbg.contains(&hex_key));
+
+        // Streaming prefix (header only, ciphertext not in prefix) still yields member offsets and decrypt_window works!
+        let prefix = &volume[..expected_data_start as usize];
+        let stream_crypt = Rar5Crypt::parse(prefix, Some(pw)).unwrap();
+        let stream_member = stream_crypt.member("dir/movie.mkv").unwrap();
+        let w = stream_member.cipher_window(37, 18).unwrap();
+        let s = w.volume_offset as usize;
+        let decrypted = stream_crypt.decrypt_window(stream_member, w, &volume[s..s + w.cipher_len]).unwrap();
+        assert_eq!(decrypted, &plaintext[37..55]);
+    }
+
+    #[test]
+    fn rar5_crypt_p_multi_file_and_negative_cases() {
+        use super::super::testkit::{r5_end, r5_file, r5_main, rar5};
+
+        let pw = "secret-p";
+        let kdf = 1u8;
+        let salt = [0x71; 16];
+        let iv1 = [0x12; 16];
+        let iv2 = [0x34; 16];
+        let check = rar5_check_for(pw, kdf, &salt);
+        let key = derive_rar5_key(pw, kdf, &salt, Some(check)).unwrap();
+
+        let p1 = b"first member payload over sixteen bytes!!";
+        let p2 = b"second member payload also over sixteen bytes!!";
+        let (b1, _) = rar5_encrypted_file_block(b"a.bin", p1, &key, kdf, &salt, &iv1, Some(check));
+        let (b2, _) = rar5_encrypted_file_block(b"b.bin", p2, &key, kdf, &salt, &iv2, Some(check));
+        let plain_file = r5_file(2, 0, b"plain.txt", &[], b"hello plain");
+        let vol = rar5(&[r5_main(), b1, b2, plain_file, r5_end()]);
+
+        let crypt = Rar5Crypt::parse(&vol, Some(pw)).unwrap();
+        assert!(!crypt.headers_encrypted);
+        assert!(crypt.complete);
+        assert_eq!(crypt.header_key(), None);
+        assert_eq!(crypt.keys.len(), 1);
+        assert_eq!(crypt.members().len(), 3);
+
+        let m1 = crypt.member("a.bin").unwrap();
+        let m2 = crypt.member("b.bin").unwrap();
+        let m3 = crypt.member("plain.txt").unwrap();
+        assert_eq!(crypt.decrypt_at(&vol, m1, 0, p1.len()).as_deref(), Some(p1.as_slice()));
+        assert_eq!(crypt.decrypt_at(&vol, m2, 7, p2.len() - 7).as_deref(), Some(&p2[7..]));
+        assert!(!m3.is_encrypted());
+        assert_eq!(m3.iv, None);
+        assert_eq!(m3.cipher_window(0, 5), None);
+        assert_eq!(crypt.decrypt_at(&vol, m3, 0, 5), None);
+
+        // Bounds checks
+        assert_eq!(crypt.decrypt_at(&vol, m1, p1.len() as u64, 1), None);
+        assert_eq!(crypt.decrypt_at(&vol, m1, 0, p1.len() + 1), None);
+        assert_eq!(crypt.decrypt_at(&vol, m1, p1.len() as u64 + 1, 0), None);
+
+        // Wrong password must yield no key and refuse decryption
+        let bad = Rar5Crypt::parse(&vol, Some("wrong")).unwrap();
+        let bad_m1 = bad.member("a.bin").unwrap();
+        assert_eq!(bad.member_key(bad_m1), None);
+        assert_eq!(bad.decrypt_at(&vol, bad_m1, 0, 5), None);
+
+        // Missing password yields layout metadata without keys
+        let none = Rar5Crypt::parse(&vol, None).unwrap();
+        let none_m1 = none.member("a.bin").unwrap();
+        assert!(none_m1.data_start > 0 && none_m1.iv == Some(iv1));
+        assert_eq!(none.member_key(none_m1), None);
+        assert!(Rar5Crypt::parse(b"not-a-rar5", Some(pw)).is_none());
+    }
+
+    #[test]
+    fn rar5_crypt_wrong_password_caches_failure_and_caps_kdf_budget() {
+        use super::super::testkit::{r5_end, r5_main};
+
+        let kdf = 1u8;
+        let salt = [0x61; 16];
+        let iv = [0x12; 16];
+        let check = rar5_check_for("right-password", kdf, &salt);
+        let key = derive_rar5_key("right-password", kdf, &salt, Some(check)).unwrap();
+
+        // 12 members sharing identical encryption parameters: wrong password must run PBKDF2 once.
+        let mut same_blocks = vec![r5_main()];
+        for i in 0..12u8 {
+            let name = format!("same_{i}.bin");
+            let (b, _) =
+                rar5_encrypted_file_block(name.as_bytes(), b"payload-sixteen!", &key, kdf, &salt, &iv, Some(check));
+            same_blocks.push(b);
+        }
+        same_blocks.push(r5_end());
+        let same_vol = super::super::testkit::rar5(&same_blocks);
+
+        let mut derivations = 0usize;
+        let bad_same = Rar5Crypt::parse_with_derive(&same_vol, Some("wrong"), |p, k, s, c| {
+            derivations += 1;
+            derive_rar5_key(p, k, s, c)
+        })
+        .unwrap();
+        assert_eq!(derivations, 1);
+        assert_eq!(bad_same.members().len(), 12);
+        assert!(bad_same.members().iter().all(|m| bad_same.member_key(m).is_none()));
+
+        // 15 members with distinct salts: failed derivations still count toward MAX_RAR5_KDF_DERIVATIONS.
+        let mut distinct_blocks = vec![r5_main()];
+        for i in 0..15u8 {
+            let member_salt = [i; 16];
+            let member_check = rar5_check_for("right-password", kdf, &member_salt);
+            let member_key = derive_rar5_key("right-password", kdf, &member_salt, Some(member_check)).unwrap();
+            let name = format!("dist_{i}.bin");
+            let (b, _) = rar5_encrypted_file_block(
+                name.as_bytes(),
+                b"payload-sixteen!",
+                &member_key,
+                kdf,
+                &member_salt,
+                &iv,
+                Some(member_check),
+            );
+            distinct_blocks.push(b);
+        }
+        distinct_blocks.push(r5_end());
+        let distinct_vol = super::super::testkit::rar5(&distinct_blocks);
+
+        let mut distinct_derivations = 0usize;
+        let bad_distinct = Rar5Crypt::parse_with_derive(&distinct_vol, Some("wrong"), |p, k, s, c| {
+            distinct_derivations += 1;
+            derive_rar5_key(p, k, s, c)
+        })
+        .unwrap();
+        assert_eq!(distinct_derivations, MAX_RAR5_KDF_DERIVATIONS);
+        assert_eq!(bad_distinct.members().len(), 15);
+        assert!(bad_distinct.members().iter().all(|m| bad_distinct.member_key(m).is_none()));
     }
 }
