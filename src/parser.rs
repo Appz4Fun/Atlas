@@ -54,6 +54,8 @@ pub struct Release {
     pub group: String,
     pub poster: String,
     pub date: String,
+    /// Original header's explicit UTC instant, captured before `date` drops the zone.
+    pub posted_utc: Option<i64>,
     /// the post it belongs to when that says more than its name (`collections.rs`)
     pub collection: Option<String>,
 }

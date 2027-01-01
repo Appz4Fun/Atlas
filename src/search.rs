@@ -8,6 +8,7 @@ pub struct ReleaseRow {
     pub group_name: String,
     pub poster: Option<String>,
     pub posted_date: Option<String>,
+    pub posted_at: Option<i64>,
     pub size: Option<i64>,
     pub complete: bool,
     pub parts: Option<i64>,

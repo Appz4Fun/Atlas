@@ -93,7 +93,17 @@ fn parse_zone(z: &str) -> Option<Option<i32>> {
     }
 
     let hours = match upper.as_str() {
-        "UT" | "UTC" | "GMT" | "Z" => 0,
+        "UT" | "UTC" | "GMT" | "Z" | "WET" => 0,
+        "WEST" | "BST" | "CET" | "MET" => 1,
+        "CEST" | "MEST" | "EET" => 2,
+        "EEST" | "MSK" => 3,
+        "JST" => 9,
+        "AEST" => 10,
+        "AEDT" => 11,
+        "NZST" => 12,
+        "NZDT" => 13,
+        "AST" => -4,
+        "ADT" => -3,
         "EST" => -5,
         "EDT" => -4,
         "CST" => -6,
@@ -102,6 +112,9 @@ fn parse_zone(z: &str) -> Option<Option<i32>> {
         "MDT" => -6,
         "PST" => -8,
         "PDT" => -7,
+        "AKST" => -9,
+        "AKDT" => -8,
+        "HST" => -10,
         _ => return None,
     };
 
@@ -169,6 +182,28 @@ pub fn pub_date(value: &str) -> String {
     }
 
     format_rfc2822(&Utc::now().fixed_offset(), false)
+}
+
+/// Stored release timestamp / date -> Newznab `<pubDate>`. Prefers the resolved UTC `posted_at`
+/// epoch so timezone-stripped `posted_date` wall-clock text never shifts RSS dates.
+pub fn pub_date_for(posted_at: Option<i64>, posted_date: Option<&str>) -> String {
+    if let Some(dt) = posted_at.and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0)) {
+        return format_rfc2822(&dt.fixed_offset(), false);
+    }
+    pub_date(posted_date.unwrap_or(""))
+}
+
+/// Allowed future clock skew (seconds) on poster `Date:` headers during live ingest.
+pub const FUTURE_SKEW_TOLERANCE_SECS: i64 = 300;
+/// Epochs below this threshold identify synthetic test clocks rather than live wall time.
+const REAL_EPOCH_FLOOR: i64 = 1_000_000_000;
+
+/// Resolve a release's UTC `posted_at` epoch from its captured explicit UTC timestamp (or fallback
+/// `date` string), clamping future-skewed poster headers (`> now + 300s`) back to `now` when
+/// running against a real wall clock.
+pub fn resolve_posted_at(posted_utc: Option<i64>, date: &str, now: i64) -> i64 {
+    let ts = posted_utc.unwrap_or_else(|| article_timestamp(date));
+    if now >= REAL_EPOCH_FLOOR && ts > now.saturating_add(FUTURE_SKEW_TOLERANCE_SECS) { now } else { ts }
 }
 
 /// Stored release date -> unix timestamp for the nzb `date` attribute, now
@@ -288,5 +323,57 @@ mod tests {
         assert_eq!(to_iso_date("03 Nov 26 03:20:32 GMT"), "2026-11-03 03:20:32");
         assert_eq!(to_iso_date("Tue, 03 Nov 26 03:20:33 +0000"), "2026-11-03 03:20:33");
         assert_eq!(naive_timestamp("03 Nov 26 03:20:32 GMT"), naive_timestamp("Tue, 03 Nov 2026 03:20:32 +0000"));
+    }
+
+    #[test]
+    fn named_international_zones_preserve_utc_instant() {
+        for (date, expected) in [
+            ("Fri, 25 Dec 2026 09:18:25 +0100", 1_798_186_705),
+            ("Fri, 25 Dec 2026 09:18:25 CET", 1_798_186_705),
+            ("Fri, 25 Dec 2026 03:18:25 -0500", 1_798_186_705),
+            ("Fri, 25 Dec 2026 08:18:25 WET", 1_798_186_705),
+            ("Fri, 25 Dec 2026 09:18:25 WEST", 1_798_186_705),
+            ("Fri, 25 Dec 2026 09:18:25 BST", 1_798_186_705),
+            ("Fri, 25 Dec 2026 09:18:25 MET", 1_798_186_705),
+            ("Fri, 25 Dec 2026 10:18:25 CEST", 1_798_186_705),
+            ("Fri, 25 Dec 2026 10:18:25 EET", 1_798_186_705),
+            ("Fri, 25 Dec 2026 11:18:25 EEST", 1_798_186_705),
+            ("Fri, 25 Dec 2026 17:18:25 JST", 1_798_186_705),
+            ("Fri, 25 Dec 2026 18:18:25 AEST", 1_798_186_705),
+        ] {
+            assert_eq!(explicit_utc_timestamp(date), Some(expected), "failed for {date}");
+        }
+    }
+
+    #[test]
+    fn resolve_posted_at_prefers_explicit_utc_and_clamps_future_skew() {
+        let now = 1_798_186_705;
+        for (date, expected) in [
+            ("Fri, 25 Dec 2026 09:18:25 +0100", now),
+            ("Fri, 25 Dec 2026 03:18:25 -0500", now),
+            ("Fri, 25 Dec 2026 09:18:25 CET", now),
+            ("Fri, 25 Dec 2026 15:00:00 +0100", now),
+        ] {
+            let article = crate::nntp::Overview { date: date.into(), ..Default::default() }.into_article();
+            let release = crate::parser::Release {
+                date: article.date.clone(),
+                posted_utc: article.posted_utc,
+                ..Default::default()
+            };
+            assert_eq!(resolve_posted_at(release.posted_utc, &release.date, now), expected, "failed for {date}");
+        }
+        // Within 5-minute tolerance is kept untouched.
+        assert_eq!(resolve_posted_at(Some(now + 120), "2026-12-25 08:20:25", now), now + 120);
+        // Future clock past tolerance is clamped back to now.
+        assert_eq!(resolve_posted_at(Some(now + 3600), "2026-12-25 09:18:25", now), now);
+        // Synthetic unit-test epochs (< REAL_EPOCH_FLOOR) are never clamped.
+        assert_eq!(resolve_posted_at(None, "Thu, 02 Jan 2020 00:00:00 +0000", 1), 1_577_923_200);
+        assert_eq!(resolve_posted_at(None, "2020-01-02 00:00:00", 1), article_timestamp("2020-01-02 00:00:00"));
+    }
+
+    #[test]
+    fn pub_date_for_prefers_posted_at_over_stripped_wall_clock() {
+        assert_eq!(pub_date_for(Some(1_798_186_705), Some("2026-12-25 09:18:25")), "Fri, 25 Dec 2026 08:18:25 +0000");
+        assert_eq!(pub_date_for(None, Some("2026-10-02 10:11:12")), "Fri, 02 Oct 2026 10:11:12 +0000");
     }
 }

@@ -2726,6 +2726,7 @@ mod tests {
             group_name: GROUP.into(),
             poster: Some("poster <p@example.com>".into()),
             posted_date: Some("2026-10-03 17:41:49".into()),
+            posted_at: None,
             size: Some(47 * 50 * MIB),
             complete: true,
             parts: Some(47 * 50),

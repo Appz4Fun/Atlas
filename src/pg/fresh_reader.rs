@@ -271,7 +271,7 @@ impl<'client> ReadView<'client> {
         self.before_query()?;
         let rows = self.tx.borrow_mut().query(
             &format!(
-                "select id,coalesce(display_name,name),group_name,poster,posted_date,size,complete,parts
+                "select id,coalesce(display_name,name),group_name,poster,posted_date,size,complete,parts,posted_at
             from releases r where id=any($1) and {} order by id",
                 self.visibility()
             ),
@@ -286,6 +286,7 @@ impl<'client> ReadView<'client> {
                 group_name: row.try_get(2)?,
                 poster: row.try_get(3)?,
                 posted_date: row.try_get(4)?,
+                posted_at: row.try_get(8)?,
                 size: row.try_get(5)?,
                 complete: row.try_get(6)?,
                 parts: row.try_get(7)?,

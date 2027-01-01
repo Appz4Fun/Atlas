@@ -641,11 +641,10 @@ mod tests {
             id: 1,
             name: "Rel".into(),
             group_name: "alt.binaries.test".into(),
-            poster: None,
-            posted_date: None,
             size: Some(3),
             complete: true,
             parts: Some(3),
+            ..Default::default()
         };
         let art = |file: &str, part: i64, id: &str| ArticleRow {
             message_id: id.into(),

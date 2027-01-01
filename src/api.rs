@@ -9,7 +9,7 @@ use std::time::Duration;
 use tiny_http::{Header, Request, Response, Server};
 
 use crate::config::{Config, get_api_key};
-use crate::dates::pub_date;
+use crate::dates::pub_date_for;
 use crate::ui;
 pub(crate) mod fresh;
 pub(crate) mod lookup;
@@ -331,7 +331,7 @@ fn rss_item(
         escape(&r.name),
         r.id,
         escape(&nzb_url),
-        pub_date(r.posted_date.as_deref().unwrap_or("")),
+        pub_date_for(r.posted_at, r.posted_date.as_deref()),
         escape(&nzb_url),
     )
 }
@@ -862,11 +862,8 @@ mod tests {
             id,
             name: format!("r{id}"),
             group_name: "g".into(),
-            poster: None,
-            posted_date: None,
-            size: None,
             complete: true,
-            parts: None,
+            ..Default::default()
         };
         let passwords = HashMap::from([(1, Password::Yes), (2, Password::Maybe)]);
         let body = rss(
@@ -917,11 +914,8 @@ mod tests {
             id,
             name: format!("r{id}"),
             group_name: "g".into(),
-            poster: None,
-            posted_date: None,
-            size: None,
             complete: true,
-            parts: None,
+            ..Default::default()
         };
         let categories = HashMap::from([(1, 5040)]);
         let body = rss(
@@ -937,6 +931,37 @@ mod tests {
         .body;
         assert!(body.contains(r#"name="category" value="5040""#), "{body}");
         assert!(body.contains(r#"name="category" value="8000""#), "{body}");
+    }
+
+    #[test]
+    fn rss_pubdate_uses_posted_at_over_timezone_stripped_posted_date() {
+        let row = crate::search::ReleaseRow {
+            id: 1,
+            name: "Euro.Show-GRP".into(),
+            group_name: "alt.binaries.test".into(),
+            posted_date: Some("2026-12-25 09:18:25".into()),
+            posted_at: Some(1_798_186_705),
+            size: Some(1024),
+            complete: true,
+            ..Default::default()
+        };
+        let item = rss_item(
+            "http://x",
+            "k",
+            &row,
+            &Default::default(),
+            RssItemFacts {
+                size: 1024,
+                complete: true,
+                repair: false,
+                category: 8000,
+                password: None,
+                media: None,
+                copies: None,
+                spot: None,
+            },
+        );
+        assert!(item.contains("<pubDate>Fri, 25 Dec 2026 08:18:25 +0000</pubDate>"), "{item}");
     }
 
     #[test]

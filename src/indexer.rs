@@ -2788,6 +2788,7 @@ async fn parse_and_save(
         release.group = group.to_string();
         release.poster = release.articles[0].author.clone();
         release.date = release.articles[0].date.clone();
+        release.posted_utc = release.articles[0].posted_utc;
 
         bytes += release.articles.iter().map(|a| a.bytes).filter(|b| *b > 0).sum::<i64>();
     }

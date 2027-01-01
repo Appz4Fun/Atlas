@@ -75,6 +75,7 @@ pub fn release_of(spot: &FullSpot, nzb: &Parsed) -> Option<Release> {
         group,
         poster,
         date,
+        posted_utc: None,
         collection: None,
         articles,
     })

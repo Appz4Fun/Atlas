@@ -379,7 +379,7 @@ fn save_grouped(
             // A single marker retracts a release with a program. Other
             // releases stage only articles with IDs, as the shard writer does.
             let original_name_key: [u8; 32] = Sha256::digest(release.name.as_bytes()).into();
-            let posted_at = crate::dates::article_timestamp(&release.date);
+            let posted_at = crate::dates::resolve_posted_at(release.posted_utc, &release.date, time.now);
             let posted_clock = crate::dates::naive_timestamp(&release.date);
             let rows = std::iter::once(None)
                 .filter(|_| marker)
@@ -953,7 +953,7 @@ fn flush_local(
                 subject: article.subject.as_bytes().to_vec(),
                 poster: row.release.poster.as_bytes().to_vec(),
                 posted_date: row.release.date.as_bytes().to_vec(),
-                nzb_timestamp: crate::dates::article_timestamp(&row.release.date),
+                nzb_timestamp: row.posted_at,
                 expected: article.total_parts,
                 subject_file_index: article.file_index,
                 subject_file_total: article.file_total,
@@ -1149,7 +1149,7 @@ fn copy_input(tx: &mut Transaction<'_>, batch: &[Incoming<'_>], timing_key: Opti
             &nameless.map(|article| article.subject.as_bytes()),
             &nameless.map(|_| r.poster.as_bytes()),
             &nameless.map(|_| r.date.as_bytes()),
-            &nameless.map(|_| crate::dates::article_timestamp(&r.date)),
+            &nameless.map(|_| row.posted_at),
             &nameless.and_then(|article| article.file_index),
             &facts.as_ref().and_then(|facts| facts.date),
             &facts.as_ref().and_then(|facts| facts.utc),
