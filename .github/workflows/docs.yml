@@ -34,7 +34,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login == 'xbmc4lyfe' &&
       github.actor == 'xbmc4lyfe' && github.triggering_actor == 'xbmc4lyfe'
-    runs-on: [self-hosted, home-linux-small]
+    runs-on: [self-hosted, home-linux-light]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -47,7 +47,7 @@ jobs:
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     environment: cloudflare
-    runs-on: [self-hosted, home-linux-small]
+    runs-on: [self-hosted, home-linux-light]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
