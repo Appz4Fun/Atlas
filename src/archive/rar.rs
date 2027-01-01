@@ -1083,40 +1083,62 @@ impl std::fmt::Debug for Rar5Crypt {
     }
 }
 
-fn derive_cached_key(
-    keys: &mut Vec<DerivedRar5Key>,
-    failed: &mut Vec<(u8, [u8; 16])>,
+struct FailedRar5Kdf {
+    kdf: u8,
+    salt: [u8; 16],
+    check: Option<[u8; 8]>,
+}
+
+struct Rar5KdfCache {
+    keys: Vec<DerivedRar5Key>,
+    failed: Vec<FailedRar5Kdf>,
+    attempts: usize,
+}
+
+impl Rar5KdfCache {
+    fn new() -> Self {
+        Self { keys: Vec::new(), failed: Vec::new(), attempts: 0 }
+    }
+}
+
+fn derive_cached_key<F>(
+    cache: &mut Rar5KdfCache,
     password: &str,
     kdf: u8,
     salt: [u8; 16],
     check: Option<PasswordCheck>,
-) -> Option<[u8; 32]> {
+    derive_fn: &mut F,
+) -> Option<[u8; 32]>
+where
+    F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+{
     let want_check = check.map(|c| c.check);
-    if check.is_none() && failed.contains(&(kdf, salt)) {
+    if cache.failed.iter().any(|f| f.kdf == kdf && f.salt == salt && (want_check.is_none() || f.check == want_check)) {
         return None;
     }
     if let Some(existing) =
-        keys.iter().find(|e| e.kdf == kdf && e.salt == salt && (want_check.is_none() || e.check == want_check))
+        cache.keys.iter().find(|e| e.kdf == kdf && e.salt == salt && (want_check.is_none() || e.check == want_check))
     {
         return Some(existing.key);
     }
-    if keys.len() >= MAX_RAR5_KDF_DERIVATIONS {
+    if cache.attempts >= MAX_RAR5_KDF_DERIVATIONS {
         return None;
     }
-    let Some(key) = derive_rar5_key(password, kdf, &salt, check) else {
-        if check.is_some() && !failed.contains(&(kdf, salt)) {
-            failed.push((kdf, salt));
+    cache.attempts += 1;
+    let Some(key) = derive_fn(password, kdf, &salt, check) else {
+        if !cache.failed.iter().any(|f| f.kdf == kdf && f.salt == salt && f.check == want_check) {
+            cache.failed.push(FailedRar5Kdf { kdf, salt, check: want_check });
         }
         return None;
     };
     if let Some(chk) = want_check
-        && let Some(existing) = keys.iter_mut().find(|e| e.kdf == kdf && e.salt == salt && e.check.is_none())
+        && let Some(existing) = cache.keys.iter_mut().find(|e| e.kdf == kdf && e.salt == salt && e.check.is_none())
     {
         existing.check = Some(chk);
         existing.key = key;
         return Some(key);
     }
-    keys.push(DerivedRar5Key { kdf, salt, check: want_check, key });
+    cache.keys.push(DerivedRar5Key { kdf, salt, check: want_check, key });
     Some(key)
 }
 
@@ -1124,6 +1146,13 @@ impl Rar5Crypt {
     /// Parses RAR5 headers (including `-hp` encrypted headers when `password` matches), collecting member offsets,
     /// per-file IVs, and derived key material. Works on complete volumes or header-only volume prefixes.
     pub fn parse(data: &[u8], password: Option<&str>) -> Option<Self> {
+        Self::parse_with_derive(data, password, derive_rar5_key)
+    }
+
+    fn parse_with_derive<F>(data: &[u8], password: Option<&str>, mut derive_fn: F) -> Option<Self>
+    where
+        F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+    {
         if !data.starts_with(MARK5) {
             return None;
         }
@@ -1136,29 +1165,32 @@ impl Rar5Crypt {
             complete: false,
             damaged: false,
         };
-        let mut failed: Vec<(u8, [u8; 16])> = Vec::new();
+        let mut cache = Rar5KdfCache::new();
         let mut pos = MARK5.len();
         for _ in 0..MAX_BLOCKS {
             let (hdr_bytes, inner) = if let Some(key) = &out.header_key {
                 match decrypt_rar5_header(data, pos, key) {
                     Ok(Some(v)) => v,
-                    Ok(None) => return Some(out),
+                    Ok(None) => break,
                     Err(()) => {
                         if out.password_check.is_some() {
                             out.damaged = true;
                         }
                         if out.members.is_empty() && out.password_check.is_none() {
                             out.header_key = None;
-                            out.keys.clear();
+                            cache.keys.clear();
                         }
-                        return Some(out);
+                        break;
                     }
                 }
             } else {
-                let Some(rest) = data.get(pos..).filter(|rest| rest.len() >= 4) else { return Some(out) };
+                let Some(rest) = data.get(pos..).filter(|rest| rest.len() >= 4) else { break };
                 let (mut size, mut size_len) = (0usize, 0usize);
                 loop {
-                    let Some(byte) = rest.get(4 + size_len).copied() else { return Some(out) };
+                    let Some(byte) = rest.get(4 + size_len).copied() else {
+                        out.keys = cache.keys;
+                        return Some(out);
+                    };
                     size |= usize::from(byte & 0x7f) << (7 * size_len);
                     size_len += 1;
                     if byte & 0x80 == 0 {
@@ -1166,56 +1198,64 @@ impl Rar5Crypt {
                     }
                     if size_len == 3 {
                         out.damaged = true;
+                        out.keys = cache.keys;
                         return Some(out);
                     }
                 }
                 if size == 0 {
                     out.damaged = true;
-                    return Some(out);
+                    break;
                 }
                 let Some(hdr_bytes) = (4usize + size_len).checked_add(size) else {
                     out.damaged = true;
-                    return Some(out);
+                    break;
                 };
-                let Some(body) = rest.get(4..hdr_bytes) else { return Some(out) };
+                let Some(body) = rest.get(4..hdr_bytes) else { break };
                 if le32(rest, 0) != Some(crc32(body)) {
                     out.damaged = true;
-                    return Some(out);
+                    break;
                 }
                 let Some(inner) = body.get(size_len..) else {
                     out.damaged = true;
-                    return Some(out);
+                    break;
                 };
                 (hdr_bytes, inner.to_vec())
             };
 
-            let Some(data_start) = (pos as u64).checked_add(hdr_bytes as u64) else { return Some(out) };
-            let Some(block_data) = Self::parse_block(&mut out, &inner, password, data_start, &mut failed) else {
+            let Some(data_start) = (pos as u64).checked_add(hdr_bytes as u64) else { break };
+            let Some(block_data) =
+                Self::parse_block(&mut out, &inner, password, data_start, &mut cache, &mut derive_fn)
+            else {
                 out.damaged = true;
-                return Some(out);
+                break;
             };
             if out.complete
                 || (out.headers_encrypted && out.header_key.is_none())
                 || out.members.len() >= super::MAX_ENTRIES
             {
-                return Some(out);
+                break;
             }
             let next = data_start.saturating_add(block_data);
             match usize::try_from(next).ok().filter(|n| *n <= data.len()) {
                 Some(n) => pos = n,
-                None => return Some(out),
+                None => break,
             }
         }
+        out.keys = cache.keys;
         Some(out)
     }
 
-    fn parse_block(
+    fn parse_block<F>(
         out: &mut Rar5Crypt,
         inner: &[u8],
         password: Option<&str>,
         data_start: u64,
-        failed: &mut Vec<(u8, [u8; 16])>,
-    ) -> Option<u64> {
+        cache: &mut Rar5KdfCache,
+        derive_fn: &mut F,
+    ) -> Option<u64>
+    where
+        F: FnMut(&str, u8, &[u8; 16], Option<PasswordCheck>) -> Option<[u8; 32]>,
+    {
         let mut p = 0usize;
         let ty = vint(inner, &mut p)?;
         let flags = vint(inner, &mut p)?;
@@ -1238,7 +1278,7 @@ impl Rar5Crypt {
                     && let Some(pw) = password.filter(|pw| !pw.is_empty())
                     && let Some((kdf, salt, _)) = crypt_kdf_salt_iv(body, false)
                 {
-                    out.header_key = derive_cached_key(&mut out.keys, failed, pw, kdf, salt, check);
+                    out.header_key = derive_cached_key(cache, pw, kdf, salt, check, derive_fn);
                 }
             }
             5 => out.complete = true,
@@ -1274,7 +1314,7 @@ impl Rar5Crypt {
                         rec_check = chk;
                         out.password_check = out.password_check.or(chk);
                         if let Some(pw) = password.filter(|pw| !pw.is_empty()) {
-                            let _ = derive_cached_key(&mut out.keys, failed, pw, k, s, chk);
+                            let _ = derive_cached_key(cache, pw, k, s, chk, derive_fn);
                         }
                     }
                     if file_flags & 1 == 0 && out.members.len() < super::MAX_ENTRIES {
@@ -1734,5 +1774,68 @@ mod zipfast_header_tests {
         assert!(none_m1.data_start > 0 && none_m1.iv == Some(iv1));
         assert_eq!(none.member_key(none_m1), None);
         assert!(Rar5Crypt::parse(b"not-a-rar5", Some(pw)).is_none());
+    }
+
+    #[test]
+    fn rar5_crypt_wrong_password_caches_failure_and_caps_kdf_budget() {
+        use super::super::testkit::{r5_end, r5_main};
+
+        let kdf = 1u8;
+        let salt = [0x61; 16];
+        let iv = [0x12; 16];
+        let check = rar5_check_for("right-password", kdf, &salt);
+        let key = derive_rar5_key("right-password", kdf, &salt, Some(check)).unwrap();
+
+        // 12 members sharing identical encryption parameters: wrong password must run PBKDF2 once.
+        let mut same_blocks = vec![r5_main()];
+        for i in 0..12u8 {
+            let name = format!("same_{i}.bin");
+            let (b, _) =
+                rar5_encrypted_file_block(name.as_bytes(), b"payload-sixteen!", &key, kdf, &salt, &iv, Some(check));
+            same_blocks.push(b);
+        }
+        same_blocks.push(r5_end());
+        let same_vol = super::super::testkit::rar5(&same_blocks);
+
+        let mut derivations = 0usize;
+        let bad_same = Rar5Crypt::parse_with_derive(&same_vol, Some("wrong"), |p, k, s, c| {
+            derivations += 1;
+            derive_rar5_key(p, k, s, c)
+        })
+        .unwrap();
+        assert_eq!(derivations, 1);
+        assert_eq!(bad_same.members().len(), 12);
+        assert!(bad_same.members().iter().all(|m| bad_same.member_key(m).is_none()));
+
+        // 15 members with distinct salts: failed derivations still count toward MAX_RAR5_KDF_DERIVATIONS.
+        let mut distinct_blocks = vec![r5_main()];
+        for i in 0..15u8 {
+            let member_salt = [i; 16];
+            let member_check = rar5_check_for("right-password", kdf, &member_salt);
+            let member_key = derive_rar5_key("right-password", kdf, &member_salt, Some(member_check)).unwrap();
+            let name = format!("dist_{i}.bin");
+            let (b, _) = rar5_encrypted_file_block(
+                name.as_bytes(),
+                b"payload-sixteen!",
+                &member_key,
+                kdf,
+                &member_salt,
+                &iv,
+                Some(member_check),
+            );
+            distinct_blocks.push(b);
+        }
+        distinct_blocks.push(r5_end());
+        let distinct_vol = super::super::testkit::rar5(&distinct_blocks);
+
+        let mut distinct_derivations = 0usize;
+        let bad_distinct = Rar5Crypt::parse_with_derive(&distinct_vol, Some("wrong"), |p, k, s, c| {
+            distinct_derivations += 1;
+            derive_rar5_key(p, k, s, c)
+        })
+        .unwrap();
+        assert_eq!(distinct_derivations, MAX_RAR5_KDF_DERIVATIONS);
+        assert_eq!(bad_distinct.members().len(), 15);
+        assert!(bad_distinct.members().iter().all(|m| bad_distinct.member_key(m).is_none()));
     }
 }
