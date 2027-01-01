@@ -494,6 +494,7 @@ impl Service {
             release.group = group.clone();
             release.poster = article.author.clone();
             release.date = article.date.clone();
+            release.posted_utc = article.posted_utc;
             release.complete = crate::parser::is_complete(&release.articles);
         }
         Some(releases)

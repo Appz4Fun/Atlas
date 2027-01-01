@@ -93,6 +93,7 @@ impl<'a> Plan<'a> {
             group,
             poster: first.author.to_owned(),
             date: first.date.clone(),
+            posted_utc: None,
             size,
             complete: false,
             is_obfuscated: false,

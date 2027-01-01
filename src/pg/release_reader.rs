@@ -60,7 +60,7 @@ impl Inventory {
 pub fn inventory(client: &mut Client, id: i64) -> Result<Option<Inventory>> {
     let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
     let row = tx.query_opt(
-        "select id, coalesce(display_name, name), group_name, poster, posted_date, size, complete, parts
+        "select id, coalesce(display_name, name), group_name, poster, posted_date, size, complete, parts, posted_at
          from releases where id = $1",
         &[&id],
     )?;
@@ -71,6 +71,7 @@ pub fn inventory(client: &mut Client, id: i64) -> Result<Option<Inventory>> {
         group_name: row.try_get(2)?,
         poster: row.try_get(3)?,
         posted_date: row.try_get(4)?,
+        posted_at: row.try_get(8)?,
         size: row.try_get(5)?,
         complete: row.try_get(6)?,
         parts: row.try_get(7)?,

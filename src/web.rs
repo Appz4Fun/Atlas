@@ -3462,11 +3462,10 @@ mod tests {
             id: 7,
             name: "<img src=x onerror=alert(1)>".into(),
             group_name: "<b>g</b>".into(),
-            poster: None,
             posted_date: Some("<i>2026</i>".into()),
             size: Some(2048),
             complete: false,
-            parts: None,
+            ..Default::default()
         };
         let passwords = HashMap::from([(7, Password::Maybe)]);
         let html = row(&release, &HashMap::from([(7, 5040)]), &passwords, &HashMap::new(), &RowExtras::default());
@@ -3482,11 +3481,10 @@ mod tests {
             id: 7,
             name: "Some.Show.S01E01-GRP".into(),
             group_name: "alt.binaries.g".into(),
-            poster: None,
             posted_date: Some("2026-10-03 17:41:49".into()),
             size: Some(2048),
             complete: false,
-            parts: None,
+            ..Default::default()
         };
         let html = row(&release, &HashMap::new(), &HashMap::new(), &HashMap::new(), &RowExtras::default());
         assert_eq!(html.matches("class=\"icon-button drawer-toggle\"").count(), 1, "{html}");
@@ -3507,11 +3505,9 @@ mod tests {
             id: 7,
             name: name.into(),
             group_name: "alt.binaries.r2d2".into(),
-            poster: None,
-            posted_date: None,
             size: Some(2048),
             complete: true,
-            parts: None,
+            ..Default::default()
         };
         let media =
             HashMap::from([(7, MediaAttrs { kind: Kind::Movie as i64, year: Some(2026), ..MediaAttrs::default() })]);
@@ -3895,16 +3891,7 @@ mod tests {
     }
 
     fn release(id: i64, name: &str, size: Option<i64>) -> ReleaseRow {
-        ReleaseRow {
-            id,
-            name: name.into(),
-            group_name: format!("g{id}"),
-            poster: None,
-            posted_date: None,
-            size,
-            complete: true,
-            parts: None,
-        }
+        ReleaseRow { id, name: name.into(), group_name: format!("g{id}"), size, complete: true, ..Default::default() }
     }
 
     #[test]
